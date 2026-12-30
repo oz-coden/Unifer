@@ -43,7 +43,7 @@ class Knight(int limit = 30, int strength = 12) extends Fighter(limit, strength)
 Knight k = new Knight();
 Knight a = k.heal();
 Fighter base = k;
-auto b = base.heal(5);  ;; 静的型は Fighter、具体型は Knight
+auto b = base.heal(5);  静的型は Fighter、具体型は Knight
 ```
 
 ## デフォルト引数
@@ -52,8 +52,8 @@ auto b = base.heal(5);  ;; 静的型は Fighter、具体型は Knight
 
 ```text
 int scale(int x, int factor = 2) = x * factor;
-auto twice = scale(_);       ;; twice(3) は 6
-auto timesThree = scale(3, _); ;; timesThree(4) は 12
+auto twice = scale(_);       twice(3) は 6
+auto timesThree = scale(3, _); timesThree(4) は 12
 ```
 
 省略は既定式を選び、明示した _ は関数値の引数を残します。部分適用では固定引数だけを生成時に評価し、既定式は呼び出しまで実行しません。既定式の効果も生成時には発生しません。

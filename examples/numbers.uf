@@ -1,9 +1,9 @@
 rat mean(int a, int b) where {} = (a + b) / 2;
 
 void main() {
-    println(mean(1, 2) === 1.5);  ;; true
-    println(0.1 + 0.2 === 0.3);  ;; true
-    println(2 ** -3 == 1 / 8);   ;; true
-    println(-7 // 3);            ;; -3
-    println(-7 % 3);             ;; 2
+    println(mean(1, 2) === 1.5);  true
+    println(0.1 + 0.2 === 0.3);  true
+    println(2 ** -3 == 1 / 8);   true
+    println(-7 // 3);            -3
+    println(-7 % 3);             2
 }

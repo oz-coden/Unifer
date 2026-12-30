@@ -59,7 +59,8 @@ int positiveX = x where positiveX > 0;
 
 ```text
 int x = readInt();
-where x > 0;  ;; コンパイルエラー
+; コンパイルエラー
+where x > 0;
 ```
 
 関数内では、宣言を閉じた後に独立した where 文を置くことはできません。既存の値が条件を満たしていても同じです。
@@ -128,7 +129,7 @@ NonZeroInt(0) は構築に失敗します。構築済みの値はそのまま渡
 ```text
 rat checked(int x, int y) where {} where y != 0 = x / y;
 rat forward(int x, int y) where {} where y != 0 = checked(x, y);
-rat invalid(int x, int y) where {} = checked(x, y); ;; 事前条件違反が残るため拒否
+rat invalid(int x, int y) where {} = checked(x, y); 事前条件違反が残るため拒否
 ```
 
 ## 開発用の検査
@@ -149,9 +150,12 @@ int square(int x)
 関数の値条件では、最上位の `&&` の各項と、連鎖比較の隣接する各比較について、戻り値を参照するかを区別します。両方の種類が混在すればコンパイルエラーです。括弧を外しても同じ式になる場合も同様です。論理和や含意に相当する分岐は分配しません。
 
 ```text
-where x > 0 && return > x   ;; エラー
-where 0 < x < return        ;; エラー
-where low <= return <= high ;; 両方とも戻り値を参照するので有効
+; エラー
+where x > 0 && return > x
+; エラー
+where 0 < x < return
+; 両方とも戻り値を参照するので有効
+where low <= return <= high
 ```
 
 最初の2例には「事前条件と事後条件を別の where に分けてください」と診断し、次の形を提示します。

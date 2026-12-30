@@ -59,7 +59,7 @@ if unknown:
 # Keep > as individual tokens. A shift consumes two contiguous tokens.
 operators = sorted((s for s in LITERALS if not s.isalpha() and s != ">>"), key=len, reverse=True)
 lexer = re.compile(
-    r'(?P<skip>\s+|;;[^\r\n]*)|(?P<STRING>"(?:[^"\\\r\n]|\\["\\nrt])*")'
+    r'(?P<skip>\s+)|(?P<end>;[^\r\n]*)|(?P<STRING>"(?:[^"\\\r\n]|\\["\\nrt])*")'
     r'|(?P<REAL>[0-9]+(?:\.[0-9]+(?:f32|f64)?|f32|f64))'
     r'|(?P<INT>[0-9]+)|(?P<ID>[a-zA-Z_][a-zA-Z_0-9]*)'
     r'|(?P<op>' + '|'.join(map(re.escape, operators)) + ')'
@@ -78,7 +78,12 @@ def check(source, start="program"):
         if not m:
             raise SyntaxError(f"{location(source, i)} unknown token {source[i:i+12]!r}")
         word = m.group()
-        if m.lastgroup != "skip":
+        if m.lastgroup == "end":
+            # Leading semicolons start comment-only lines, even inside a multiline expression.
+            line_start = max(source.rfind("\n", 0, i), source.rfind("\r", 0, i)) + 1
+            if source[line_start:i].strip():
+                tokens.append((";", "lit", i))
+        elif m.lastgroup != "skip":
             category = "lit" if word in LITERALS else m.lastgroup
             tokens.append((word, category, i))
         i = m.end()
@@ -98,6 +103,13 @@ def check(source, start="program"):
         nonlocal farthest
         kind, value = node
         if kind == "ref" and value in RULES:
+            if value == "nameUse":
+                # Prefer a complete generic call over a comparison plus shift.
+                for alternative in RULES[value][1]:
+                    ends = match(alternative, pos, allow_result)
+                    if ends:
+                        return ends
+                return {}
             if value == "contract":
                 allow_result = True
             elif value == "block":
@@ -158,28 +170,44 @@ def regression():
         "bool between(int x) = 0 < x < 10;",
         "typeOf(x) copy() = x;",
         "U apply<T, U>((T) -> U f, T x) where {effectOf(f)} = f(x);",
-        "void f() { auto x = new(3); auto g = add(1, _); _ = g(4); }",
+        "void f() { auto x = new(3);\nauto g = add(1, _);\n_ = g(4);\n}",
         "int f() = match (x) { Some(y) if y > 0 => y, _ => 0 };",
-        "int f() where {} { return 1; }",
+        "int f() where {} { return 1;\n}",
         "int f() where debug return >= 0 = 2 ** -3 ** 2;",
-        'String f() = ";; //"; ;; a comment',
+        'String f() = "; //"; a comment',
         "int f() = 7 // 2;",
         "int f() = a ? b : c ? d : e;",
-        "class C { private int n = 1 where n > 0; }",
-        "void f() { auto a = [...b, ...c]; g(...a); }",
-        "void f() { int g(int a) = a; _ = g(0); }",
+        "class C { private int n = 1 where n > 0;\n}",
+        "void f() { auto a = [...b, ...c];\ng(...a);\n}",
+        "void f() { int g(int a) = a;\n_ = g(0);\n}",
+        "int f() = 1; 日本語のコメント @",
+        "int f() = 1;; old spelling",
+        "; comment\nint f() = 1\n  ; between lines\n + 2;",
+        "bool f() = a <= b < c <= d;",
+        "bool f() = a > b >= c > d;",
+        "int g() = f<T>(x);",
+        "int g() = f < T > (x);",
+        "int g() = f<Array<int>>(x);",
+        "int g() = a.f<T, U>(x, y);",
+        "int g() = outer(f<A, B>(x));",
+        "int g() = a < b >> (c);",
     ]
     invalid = [
-        "int f() = 1", "int f() = 1;; misplaced terminator",
+        "int f() = 1", "int f() { return 1; }",
         "int f() = a > > b;", "Array<Array<int> f() = [];",
-        "void f() { where x > 0; }", "int f() where {IO,} = 1;",
+        "void f() { where x > 0;\n}", "int f() where {IO,} = 1;",
         "int f() where {} where {} = 1;", "int f() = return;",
-        "int f() = 2 ** ;", "void f() { auto (x,) = pair; }",
+        "int f() = 2 ** ;", "void f() { auto (x,) = pair;\n}",
         "int f() = match (x) { _ -> 0 };", "int f() = 1.;",
-        "int f() = 1; garbage", "int f() = 1; @",
-        "void f() { foreach (int x in xs) print(x); }",
-        "void f() { auto a = ; }", "void f() {",
+        "int f() = 1;\ngarbage", "int f() = 1;\n@",
+        "bool f() = a < b > c;", "bool f() = a >= b < c;",
+        "bool f() = a < b <= c >= d;", "bool f() = a > b > c <= d;",
+        "int g() = f<>(x);", "int f() = 1\n; comment",
+        "void f() { foreach (int x in xs) print(x);\n}",
+        "void f() { auto a = ;\n}", "void f() {",
     ]
+    if check("void f() {\n attack(); heal();\n}") != check("void f() {\n attack();\n}"):
+        raise AssertionError("text after semicolon was tokenized")
     for source in valid:
         check(source)
     for source in invalid:

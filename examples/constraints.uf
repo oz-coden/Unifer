@@ -11,9 +11,9 @@ T clamp<T>(T x, T low, T high)
 
 void main() {
     int limit = 10 where limit > 0;
-    println(clamp(15, 0, limit));      ;; 10
-    println(reciprocal(NonZeroInt(4))); ;; 0.25
+    println(clamp(15, 0, limit));      10
+    println(reciprocal(NonZeroInt(4))); 0.25
 
     auto invalid = try clamp(5, 10, 0);
-    println(invalid.orElse(-1));       ;; -1
+    println(invalid.orElse(-1));       -1
 }

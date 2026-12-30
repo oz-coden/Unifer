@@ -19,6 +19,6 @@ void main() {
     Player start = makePlayer(100);
     auto before = () => start.getHp();
     auto after = damage(start, 10).damage(20);
-    println(before());       ;; 100
-    println(after.getHp());  ;; 70
+    println(before());       100
+    println(after.getHp());  70
 }

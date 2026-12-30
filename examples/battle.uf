@@ -1,4 +1,4 @@
-;; 騎士と魔獣の決闘。派生クラスの構文は暫定。
+; 騎士と魔獣の決闘。派生クラスの構文は暫定。
 enum Move { Strike, Potion }
 
 class Fighter(private int maxHp, private int power) {
@@ -63,17 +63,17 @@ void show(Duel state) {
 void main() {
     auto start = new Duel();
     auto fork = start.turn(Strike).turn(Strike);
-    show(fork);                            ;; 8, 14
+    show(fork);                            8, 14
 
     auto loss = fork.turn(Strike);
-    show(loss);                            ;; 0, 2
+    show(loss);                            0, 2
 
     auto saved = fork.turn(Potion);
-    show(saved);                           ;; 17, 14
+    show(saved);                           17, 14
     auto win = saved.turn(Strike).turn(Strike);
-    show(win);                             ;; 6, 0
+    show(win);                             6, 0
 
-    show(fork);                            ;; 8, 14
+    show(fork);                            8, 14
     auto illegal = try saved.turn(Potion);
-    show(illegal.orElse(saved));           ;; 17, 14
+    show(illegal.orElse(saved));           17, 14
 }

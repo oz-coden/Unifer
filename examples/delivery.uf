@@ -13,6 +13,6 @@ String describe(Delivery state) where {} = match (state) {
 void main() {
     Delivery first = Pending;
     Delivery second = Sent("UF-42");
-    println(first.describe());   ;; pending
-    println(describe(second));   ;; UF-42
+    println(first.describe());   pending
+    println(describe(second));   UF-42
 }

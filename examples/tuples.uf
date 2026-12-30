@@ -12,13 +12,13 @@
 
 void main() {
     auto (low, _) = ordered(9, 4);
-    println(low);             ;; 4
+    println(low);             4
 
     auto pair = divmod(17, 5);
-    println(pair.quotient);   ;; 3
-    println(pair[1]);         ;; 2
+    println(pair.quotient);   3
+    println(pair[1]);         2
 
     auto (q, r) = divmod(-17, 5);
-    println(q);               ;; -4
-    println(r);               ;; 3
+    println(q);               -4
+    println(r);               3
 }
