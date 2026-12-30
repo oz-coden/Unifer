@@ -98,3 +98,15 @@
 | 未検証の除数で checked を呼び出す関数に空の効果上限を指定 | 事前条件違反を処理しなければ拒否 |
 | 上記の呼び出し元に同じ通常の事前条件を指定 | 非ゼロを利用して受理 |
 | MathError だけ許す関数で DivisionByZero が発生し得る | 受理。SystemError が伝播する場合は拒否 |
+
+## 型と効果の組み合わせ
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| `0.1f64 == 0.1` | 偽。警告は許容し、比較自体は合法 |
+| `(int x, int y) a = (10, 20);` から `(int y, int x) b = a;` | 暗黙の名前変更を拒否 |
+| 同じ a から `(int y, int x) b = (a.y, a.x);` | b.x は 10、b.y は 20 |
+| int を返す readNumber に対し `typeOf(readNumber()) n = 0;` | n は int。入力を読まない |
+| apply に、未検証の整数を除数として使う関数を渡す | effectOf(f) に DivisionByZero を含む |
+| 失敗なしで 1 増やす親に偶数制約の子を追加 | 契約を維持できない子の宣言を拒否 |
+| int の結果と FileRead、FileNotFound、DivisionByZero を持つ式に try | 失敗型は FileNotFound と DivisionByZero の和。FileRead は残る |
