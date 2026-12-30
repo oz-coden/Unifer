@@ -20,21 +20,34 @@ auto c = makePlayer(100);
 ## where による効果の上限
 
 ```text
-rat divide(int x, int y) where pure = x / y;
-rat ratio(int x, int y) where effect Failure where y != 0 = x / y;
-int identity(int x) where effect {} = x;
+rat divide(int x, int y) where {DivisionByZero} = x / y;
+rat ratio(int x, int y) where {} where y != 0 = x / y;
+int identity(int x) where {} = x;
 ```
 
-| 表記 | 許容する効果の上限 |
+関数ごとに一つの集合を指定できます。集合は許容する効果の上限で、列挙した各効果の下位型も許可します。省略時は実装から推論します。実装のない抽象宣言で省略すると上限を課しません。効果はオーバーロードの選択に使いません。
+
+| 指定 | 許容範囲 |
 |---|---|
-| 省略 | 実装から推論。抽象宣言では上限を指定しない |
-| `where pure` | `where effect Failure` と同じ。SideEffect を許さない |
-| `where effect DivisionByZero` | 指定した失敗とその派生だけ |
-| `where effect {}` | 副作用も失敗も許さない |
+| `where {}` | 事前条件を満たす入力に対して外部効果も未処理の失敗も許さない。停止は保証しない |
+| `where {DivisionByZero}` | ゼロ除算とその派生 |
+| `where {MathError}` | 数学的な失敗全般 |
+| `where {Failure}` | 失敗全般。外部効果は禁止 |
+| `where {FileRead, SystemError}` | ファイル読み取りとシステム上の失敗。書き込みは禁止 |
 
-効果の上限は関数ごとに一つだけ指定できます。複数の効果を許す場合は `where effect {FileRead, ConstraintViolation}` のように列挙します。条件の検査で起こり得る失敗も上限に含めます。
+| 上位分類 | 下位分類の例 |
+|---|---|
+| Effect | Failure、SideEffect |
+| Failure | MathError、SystemError、ContractError |
+| MathError | DivisionByZero、Overflow、DomainError |
+| SystemError | FileNotFound、PermissionDenied |
+| ContractError | PreconditionViolation、PostconditionViolation、InvariantViolation、ConstraintViolation |
+| SideEffect | IO、Network、Random、Clock |
+| IO | FileRead、FileWrite、Console |
 
-上限と推論結果は区別します。divide のゼロ除算は許容され、ratio は本体の評価前に条件違反で失敗できます。pure は無失敗や停止の保証を意味しません。効果はオーバーロードの選択に使いません。
+FileRead は読み取りそのもの、FileNotFound は読み取りが失敗する可能性を表します。try で失敗を捕捉しても FileRead は残ります。SystemError は言語が報告できる失敗を扱います。
+
+divide はゼロ除算を自身の効果に含めます。ratio は入口で除数の非ゼロを確認するため、本体にゼロ除算は残りません。代わりに呼び出し式の側で事前条件を満たすか、違反を処理するか、違反の伝播を許す必要があります。[契約とデバッグ検査](where.md)も参照してください。
 
 ## enum と match
 

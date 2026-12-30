@@ -66,18 +66,18 @@ where x > 0;  ;; コンパイルエラー
 
 ## 関数の入口と出口
 
-[clamp](../examples/constraints.uf) は x を指定した範囲に収めます。この例では Comparable<T> が提供する比較は全順序を定め、外部効果も失敗もない（`where effect {}`）と仮定します。
+[clamp](../examples/constraints.uf) は x を指定した範囲に収めます。この例では Comparable<T> が提供する比較は全順序を定め、外部効果も失敗もない（`where {}`）と仮定します。
 
 ```text
 T clamp<T>(T x, T low, T high)
     where T: Comparable<T>
-    where pure
+    where {PostconditionViolation}
     where low <= high
     where low <= return <= high
     = x < low ? low : (x > high ? high : x);
 ```
 
-`clamp(15, 0, 10)` では T は int です。コンパイル時に型と純粋性を確認します。入口で 0 <= 10 が成立し、本体が 10 を選び、出口で 0 <= 10 <= 10 が成立するので 10 を返します。`clamp(5, 10, 0)` は入口で失敗します。
+`clamp(15, 0, 10)` では T は int です。コンパイル時に型と効果の上限を確認します。入口で 0 <= 10 が成立し、本体が 10 を選び、出口で 0 <= 10 <= 10 が成立するので 10 を返します。`clamp(5, 10, 0)` は入口で失敗します。
 
 - where は複数回書けます。関数では型制約、[効果の上限](forms.md)、事前条件、事後条件の順に並べます。
 - 値条件のうち、戻り値を指す return を参照する節全体が事後条件です。入口で保証したい条件は別の節に書きます。void に return は使えません。
@@ -89,7 +89,7 @@ T clamp<T>(T x, T low, T high)
 
 ```text
 int doubleScore(int result)
-    where pure
+    where {PostconditionViolation}
     where result >= 0
     where return == result * 2
 {
@@ -105,7 +105,7 @@ int doubleScore(int result)
 
 ```text
 distinct type NonZeroInt = int where value != 0;
-rat reciprocal(NonZeroInt n) where pure = 1 / int(n);
+rat reciprocal(NonZeroInt n) where {} = 1 / int(n);
 ```
 
 NonZeroInt(0) は構築に失敗します。構築済みの値はそのまま渡せます。int(n) は基底値を明示的に取り出す変換です。無検査で逆方向に変換することはできません。型エイリアス type に追加の値条件は付けません。
@@ -114,9 +114,35 @@ NonZeroInt(0) は構築に失敗します。構築済みの値はそのまま渡
 
 値条件は bool 型で、外部効果と未処理の Failure を持たない式に限ります。最初の不成立で検査を終了します。条件式の型違反とジェネリクスの制約違反はコンパイルエラーです。
 
-実行時に値条件が偽なら Failure を発生させます。フィールドには既存の InvariantViolation を使い、それ以外には暫定的に ConstraintViolation を使います。通常の式では定数でも try で捕捉できます。必須定数の評価失敗はコンパイルエラーです。
+通常の値条件が偽なら、以下の Failure が発生します。通常の式では定数でも try で捕捉できます。必須定数の評価失敗はコンパイルエラーです。
 
-pure はこの失敗を許します。効果の上限が空なら、検査の成功を静的に保証するか失敗を処理する必要があります。除数の非ゼロが分かればその除算の DivisionByZero を除外できますが、入口での制約違反の可能性は別に残ります。
+| 検査 | 失敗 | 効果を計上する場所 |
+|---|---|---|
+| 事前条件 | PreconditionViolation | 呼び出し式 |
+| 事後条件 | PostconditionViolation | 関数自身 |
+| フィールド | InvariantViolation | 構築・更新を行う処理 |
+| ローカル変数・独立型 | ConstraintViolation | 束縛・変換を行う処理 |
+
+関数自身の上限には、本体で呼び出す別の関数の事前条件違反も含めます。関数値や部分適用を経由する場合も入口の検査を保持します。成功を証明できればその失敗を除外できます。通常の検査はリリース時も有効で、評価の省略には停止や失敗を含む観測結果の保存が必要です。
+
+```text
+rat checked(int x, int y) where {} where y != 0 = x / y;
+rat forward(int x, int y) where {} where y != 0 = checked(x, y);
+rat invalid(int x, int y) where {} = checked(x, y); ;; 事前条件違反が残るため拒否
+```
+
+## 開発用の検査
+
+```text
+int square(int x)
+    where {}
+    where debug return >= 0
+    = x * x;
+```
+
+関数の値条件に `debug` を付けると、開発用ビルドでのみ同じ検査時点に式を評価します。リリース用では式の評価を丸ごと省略します。どちらでも名前解決・型検査・効果検査を行い、通常の条件と同じく外部効果や未処理の失敗を含む式を拒否します。
+
+有効時に偽なら検査位置を報告してその実行を停止する、という診断方式を草案の既定とします。try で捕捉できる Failure には含めず、公開する効果上限も変えません。通常の条件や関数本体、呼び出し側の安全性の証明にデバッグ条件を利用できません。入力の妥当性や安全性に必要な条件は通常の where に残します。
 
 ## 入口と出口の分離
 
@@ -146,7 +172,7 @@ rat ratio(int x)
     = 100 / x;
 ```
 
-条件は記述順に検査します。成立した条件は後続の検査に利用できます。事前条件は本体と事後条件でも利用できます。同じ不変の整数の非ゼロが先行条件で確定した場合、その整数による除算から DivisionByZero を除きます。上の例で x が 0 なら最初の検査で終了します。逆順では最初の除算の安全性を保証できず、条件式を拒否します。後続の条件を先取りしてはいけません。
+条件は記述順に検査します。成立した通常の条件は後続の検査に利用できます。通常の事前条件は本体と事後条件でも利用できます。同じ不変の整数の非ゼロが先行条件で確定した場合、その整数による除算から DivisionByZero を除きます。上の例で x が 0 なら最初の検査で終了します。逆順では最初の除算の安全性を保証できず、条件式を拒否します。後続の条件を先取りしてはいけません。
 
 ## override の契約
 

@@ -10,7 +10,7 @@
 | N3 | i8 の −128 と −1 で // と % を別々に評価 | 商は Overflow、余りは 0 |
 | N4 | `0.1 + 0.2 === 0.3` | true |
 | N5 | `0.5f64 == 0.5` と `0.5f64 === 0.5` | true と false |
-| E1 | pure な関数内で Console を伴う関数を受け取り実行 | 呼び出しを拒否 |
+| E1 | where {Failure} を指定した関数内で Console を伴う関数を受け取り実行 | 呼び出しを拒否 |
 | E3 | `try (1 / 0)` | DivisionByZero を保持する Err |
 | V1 | 偶数制約のある子で親の with による奇数への更新 | InvariantViolation が許可されていれば失敗。失敗禁止なら安全性を証明できない実装を拒否 |
 | V2 | [player.uf](../examples/player.uf) | 100、70 の順。最適化で旧値を壊さない |
@@ -32,16 +32,16 @@
 | void 関数に `where return >= 0` | 戻り値がないためコンパイル時に拒否 |
 | `where x > 0 && return > x` または `where 0 < x < return` | 入口と出口の分離を求めるコンパイルエラー |
 | `where low <= return <= high` | 両比較とも事後条件として許可 |
-| ratio(0)（先行条件の例） | 除算の前に ConstraintViolation |
+| ratio(0)（先行条件の例） | 除算の前に PreconditionViolation |
 | ratio の事前条件を逆順にする | 除算の失敗を排除できずコンパイルエラー |
 | override に新しい事前条件を追加 | コンパイルエラー |
 | override で事後条件を追加 | 親、子の順で検査し、親の効果上限を守る |
 | clamp(15, 0, 10) | 10 |
 | clamp(5, 3, 3) | 3 |
 | Comparable<T> を満たさない型で clamp を呼ぶ | 型制約違反 |
-| where pure と where effect Failure を併記 | 効果上限の重複で拒否 |
+| where {} と where {Failure} を併記 | 効果上限の重複で拒否 |
 | try clamp(5, 10, 0) | 本体実行前に失敗し Err |
-| clamp の本体だけを x に変え、clamp(15, 0, 10) | 出口で ConstraintViolation |
+| clamp の本体だけを x に変え、clamp(15, 0, 10) | 出口で PostconditionViolation |
 | try NonZeroInt(0) | Err。除算は実行されない |
 | reciprocal(NonZeroInt(4)) | 正確な 1/4 |
 | int n = 0 where n; | bool 以外の条件を拒否 |
@@ -65,7 +65,7 @@
 |---|---|
 | new Player(_) を取得 | 取得時には Player の初期化を実行しない |
 | Player(new, 100) | new を値として使えないため拒否 |
-| where pure の関数に Console を追加 | where effect Failure と同様に拒否 |
+| where {Failure} の関数に Console を追加 | 外部効果のため拒否 |
 | [配送状態](../examples/delivery.uf)の describe | pending、UF-42 の順に出力 |
 | describe から Failed の枝を削除 | 網羅性エラー |
 | クラス内の独立した where を旧キーワード invariant に変更 | 構文エラー |
@@ -83,3 +83,18 @@
 | divmod の戻り値で位置 2 または未知の名前を参照 | コンパイルエラー |
 | 戻り値の要素名が重複、または分解の個数が不一致 | コンパイルエラー |
 | divmod の余りを誤って -1 に固定し、呼び出し側が余りを破棄 | 事後条件の違反を検出 |
+
+## 効果の上限と開発用の検査
+
+[除算の例](../examples/effects.uf)では有効な入力で検査の有無によらず同じ結果を返します。
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| try divide(6, 0) | DivisionByZero を含む Err |
+| try checked(6, 0) | どちらのビルドでも PreconditionViolation を含む Err |
+| checked の事前条件だけに debug を付ける | 非ゼロを証明できず、両ビルドで空の効果上限に違反 |
+| checked の本体を 0 / 1 に変更し、try checked(6, 2) | 開発時は診断して停止し、Err には変換しない。リリース時は成功値 0 |
+| debug の条件で Console を使用 | 両ビルドで拒否 |
+| 未検証の除数で checked を呼び出す関数に空の効果上限を指定 | 事前条件違反を処理しなければ拒否 |
+| 上記の呼び出し元に同じ通常の事前条件を指定 | 非ゼロを利用して受理 |
+| MathError だけ許す関数で DivisionByZero が発生し得る | 受理。SystemError が伝播する場合は拒否 |

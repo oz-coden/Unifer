@@ -1,4 +1,4 @@
-rat mean(int a, int b) where pure = (a + b) / 2;
+rat mean(int a, int b) where {} = (a + b) / 2;
 
 void main() {
     println(mean(1, 2) === 1.5);  ;; true

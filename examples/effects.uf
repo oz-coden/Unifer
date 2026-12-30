@@ -1,4 +1,10 @@
-rat divide(int n, int d) where pure = n / d;
+rat divide(int n, int d) where {DivisionByZero} = n / d;
+
+rat checked(int x, int y)
+    where {}
+    where y != 0
+    where debug return * y == x
+    = x / y;
 
 void main() {
     auto reciprocal = divide(1, _);
@@ -6,5 +12,8 @@ void main() {
         auto result = try reciprocal(d);
         println(result.orElse(0 / 1));
     }
+    println(checked(6, 2));
+    auto invalid = try checked(6, 0);
+    println(invalid.orElse(-1 / 1));
 }
-;; 0.5, 0, 0.25 の順に出力
+;; 0.5, 0, 0.25, 3, -1 の順に出力
