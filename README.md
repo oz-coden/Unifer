@@ -27,6 +27,7 @@ void main() {
 | ファイル | 読みどころ |
 |---|---|
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |
+| [tuples.uf](examples/tuples.uf) | 複数戻り値・名前付きタプル・分解 |
 | [constraints.uf](examples/constraints.uf) | 範囲の検査・非ゼロ整数・失敗の捕捉 |
 | [player.uf](examples/player.uf) | 条件を維持した更新と旧状態の保持 |
 | [effects.uf](examples/effects.uf) | 関数値、部分適用、失敗の捕捉 |

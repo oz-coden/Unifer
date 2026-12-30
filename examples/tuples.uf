@@ -1,0 +1,24 @@
+(int, int) ordered(int a, int b)
+    where return[0] <= return[1]
+    = a <= b ? (a, b) : (b, a);
+
+(int quotient, int remainder) divmod(int x, int y)
+    where y != 0
+    where x == return.quotient * y + return.remainder
+    where 0 <= return.remainder < abs(y)
+{
+    return (x // y, x % y);
+}
+
+void main() {
+    auto (low, _) = ordered(9, 4);
+    println(low);             ;; 4
+
+    auto pair = divmod(17, 5);
+    println(pair.quotient);   ;; 3
+    println(pair[1]);         ;; 2
+
+    auto (q, r) = divmod(-17, 5);
+    println(q);               ;; -4
+    println(r);               ;; 3
+}

@@ -97,6 +97,10 @@ int doubleScore(int result)
 }
 ```
 
+### 複数戻り値の検査
+
+[タプルを返す関数](../examples/tuples.uf)では `return` はタプル全体を指します。`where return[0] <= return[1]` のように位置を指定でき、名前付きなら `where x == return.quotient * y + return.remainder` とも書けます。要素名だけでは戻り値を参照できません。すべての要素が揃った後、呼び出し側が分解する前に検査します。
+
 ## 独立型で検査を再利用する
 
 ```text
