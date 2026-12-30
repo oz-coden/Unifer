@@ -130,7 +130,7 @@
 - 初手の回復は上限 30 で止まり、反撃後の HP は 19。薬は消費する。
 - Knight 型の hero は with や heal の後も被ダメージを 4 軽減する。最後の攻撃では反撃がない。
 
-同じクラスの別インスタンスに対する private アクセスと super.incoming の表記はこの例での仮定です。hero は Knight 型なので、hitBy と heal の結果をそのまま代入するには Self の保証が必要です。
+この例では同じクラスの別インスタンスに対する private アクセスと super.incoming を使用します。hero は Knight 型なので、hitBy と heal の結果をそのまま代入するには Self の保証が必要です。
 
 ## Self・初期化・デフォルト引数
 

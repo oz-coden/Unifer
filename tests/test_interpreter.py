@@ -22,6 +22,8 @@ class InterpreterTests(unittest.TestCase):
         expected = {
             "status": ["HP 10/10; OK", "HP 5/10; LOW", "HP 0/10; KO",
                        "Knight: LOW", "値を埋め込む例は {hp}"],
+            "player": ["100", "70"],
+            "battle": "8 14 0 2 17 14 6 0 8 14 17 14".split(),
             "delivery": ["pending", "UF-42"],
             "numbers": ["true", "true", "true", "-3", "2"],
             "effects": ["0.5", "0", "0.25", "3", "-1"],
@@ -127,9 +129,84 @@ class InterpreterTests(unittest.TestCase):
         with self.assertRaisesRegex(Unsupported, "invalid argument"):
             run("int f(int a) = a;\nvoid main() {\n println(f(1, a: 2));\n}")
 
-    def test_unsupported_class(self):
-        with self.assertRaisesRegex(Unsupported, "classDecl"):
-            run("class C {}\nvoid main() {}")
+    def test_construction_and_atomic_updates(self):
+        src = """
+            class Gauge(private int limit) {
+                private int hp = limit where 0 <= hp <= limit;
+                public Self set(int n) = this.with(hp: n, limit: n);
+                public Self shrink() = this.with(limit: 0);
+                public int read() = hp;
+            }
+            void main() {
+                auto old = new Gauge(5);
+                println(old.set(10).read());
+                auto rejected = try old.shrink();
+                println(rejected.orElse(old).read());
+                println(old.read());
+            }
+        """
+        self.assertEqual(run(src), ["10", "5", "5"])
+        with self.assertRaisesRegex(Fault, "InvariantViolation"):
+            run(src.replace("new Gauge(5)", "new Gauge(-1)"))
+
+    def test_child_invariant_on_inherited_update(self):
+        with self.assertRaisesRegex(Fault, "InvariantViolation"):
+            run("""
+                class Base(protected int n) {
+                    public Self next() = this.with(n: n + 1);
+                }
+                class Even extends Base(2) {
+                    where n % 2 == 0;
+                }
+                void main() {
+                    _ = new Even().next();
+                }
+            """)
+
+    def test_inherited_contract_and_self(self):
+        src = """
+            class Base(private int n) {
+                public int get() where return == n = n;
+                public Self copy() = new Base(1);
+            }
+            class Child extends Base(7) {
+                public override int get() = 0;
+            }
+            void main() {
+                _ = new Child().get();
+            }
+        """
+        with self.assertRaisesRegex(Fault, "PostconditionViolation"):
+            run(src)
+        with self.assertRaisesRegex(Unsupported, "Self"):
+            run(src.replace("Child().get()", "Child().copy()"))
+
+    def test_hidden_members(self):
+        for suffix, reason in [("n", "private"), ("with(n: 3)", "private"), ("read()", "protected")]:
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(Unsupported, reason):
+                run("class A(private int n) {\n protected int read() = n;\n}\n"
+                    "void main() {\n _ = new A(1)." + suffix + ";\n}")
+
+    def test_invalid_classes(self):
+        for source, reason in [
+            ("class A extends B {} class B extends A {}", "cyclic"),
+            ("class A {\n public override int f() = 1;\n}", "override"),
+            ("class A {\n private int n;\n}\nvoid main() {\n _ = new A();\n}", "uninitialized"),
+        ]:
+            with self.subTest(source=source), self.assertRaisesRegex(Unsupported, reason):
+                run(source)
+
+    def test_battle_boundaries(self):
+        src = (ROOT / "examples/battle.uf").read_text(encoding="utf-8").split("void main()")[0]
+        def battle(body):
+            return run(src + "void main() {\n" + body + "\n}")
+        self.assertEqual(battle("show(new Duel().turn(Potion));"), ["19", "38"])
+        with self.assertRaisesRegex(Fault, "PreconditionViolation"):
+            battle("_ = new Duel().turn(Potion).turn(Potion);")
+        with self.assertRaisesRegex(Fault, "PreconditionViolation"):
+            battle("_ = new Duel().turn(Strike).turn(Strike).turn(Strike).turn(Potion);")
+        self.assertEqual(battle("println(new Knight(strength: 20).health());"), ["30"])
+
 
 
 if __name__ == "__main__":

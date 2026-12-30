@@ -9,14 +9,7 @@ from pathlib import Path
 
 from grammar.parser import Node, check, location
 
-
-class Fault(Exception):
-    """A failure catchable by Unifer try."""
-
-
-class Unsupported(Exception):
-    pass
-
+from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
     pass
@@ -38,6 +31,13 @@ class TupleValue:
 class Function:
     name: str
     fixed: tuple = ()
+
+
+@dataclass
+class Closure:
+    params: list
+    body: Node
+    env: dict
 
 
 HOLE = object()
@@ -121,6 +121,7 @@ class Machine:
         self.enums, self.tags = {}, {}
         self.offset = 0
         self.constant = False
+        self.objects = Objects(self)
 
     def run(self):
         root = check(self.source, tree=True)
@@ -132,6 +133,8 @@ class Machine:
                 if name in self.functions:
                     raise Unsupported("overloading: " + name)
                 self.functions[name] = item
+            elif item.kind == "classDecl":
+                self.objects.declare(item)
             elif item.kind == "enumDecl":
                 self.declare_enum(item)
             elif item.kind == "alias" and item.parts[0] == "distinct":
@@ -141,6 +144,8 @@ class Machine:
         collisions = self.tags.keys() & (self.functions.keys() | self.aliases.keys())
         if collisions:
             raise Unsupported(f"conflicting enum case: {min(collisions)}")
+        for name in self.objects.decls:
+            self.objects.layout(name)
         self.check_direct_matches()
         for decl in root.parts:
             if decl.get("constant"):
@@ -230,6 +235,14 @@ class Machine:
         return given
 
     def call(self, fn, args):
+        if isinstance(fn, Method):
+            env = self.objects.environment(fn.receiver, fn.owner)
+            return self.invoke(fn.function, args, env)
+        if isinstance(fn, Closure):
+            if len(fn.params) != len(args) or any(k for k, _ in args):
+                raise Unsupported("lambda arguments")
+            env = {**fn.env, **dict(zip(fn.params, (v for _, v in args)))}
+            return self.expr(fn.body, env)
         if not isinstance(fn, Function):
             raise Unsupported("expected function")
         if fn.fixed:
@@ -241,6 +254,12 @@ class Machine:
             return Function(fn.name, tuple(args))
         name = fn.name
         values = [v for _, v in args]
+        if name.startswith("new "):
+            return self.objects.construct(name[4:], args)
+        if name.startswith("method "):
+            if not values or not isinstance(values[0], Instance):
+                raise Unsupported("expected method receiver")
+            return self.call(self.objects.member(values[0], name[7:], None), args[1:])
         if name in self.tags:
             enum = self.tags[name]
             fields = self.enums[enum][name]
@@ -261,17 +280,35 @@ class Machine:
             return builtins[name](*values)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)
-        f = self.functions[name]
-        params = f.get("parameters").all("parameter")
+        return self.invoke(self.functions[name], args, self.globals.copy())
+
+    def parameters(self, name, params, args, env):
         names = [p.parts[1] for p in params]
         given = self.bind_args(name, names, args)
-        env = self.globals.copy()
         for p, key in zip(params, names):
             if key not in given and not p.get("expr"):
                 raise Unsupported("missing argument " + key)
             env[key] = given[key] if key in given else self.expr(p.get("expr"), env)
-        contracts = f.get("contracts").all("contract")
-        self.contracts(contracts, env, False)
+        return env
+
+    def invoke(self, f, args, env):
+        params = f.get("parameters").all("parameter")
+        env = self.parameters(f.parts[1], params, args, env)
+        owner = env.get("@owner")
+        signatures = [(owner, f)]
+        while owner:
+            parent = self.objects.layouts[owner].parent
+            if not parent or f.parts[1] not in self.objects.layouts[parent].methods:
+                break
+            owner, _, inherited = self.objects.layouts[parent].methods[f.parts[1]]
+            signatures.append((owner, inherited))
+
+        def verify(post):
+            for scope, signature in reversed(signatures):
+                rules = signature.get("contracts").all("contract")
+                self.contracts(rules, {**env, "@owner": scope}, post)
+
+        verify(False)
         if f.get("block"):
             try:
                 self.block(f.get("block"), env.copy())
@@ -285,8 +322,11 @@ class Machine:
             if typ:
                 value = TupleValue(value.items, tuple(
                     e.parts[1] if len(e.parts) > 1 else None for e in typ.all("element")))
+        if any(sig.get("type") and list(sig.get("type").words()) == ["Self"] for _, sig in signatures):
+            if not isinstance(value, Instance) or value.kind != env["this"].kind:
+                raise Unsupported("Self must preserve the receiver class")
         env["return"] = value
-        self.contracts(contracts, env, True)
+        verify(True)
         return value
 
     def contracts(self, rules, env, post):
@@ -354,10 +394,22 @@ class Machine:
         for suffix in rest:
             if suffix == ".":
                 member = next(rest)
-                if not isinstance(member, Node):
-                    raise Unsupported("with")
+                if member == "with":
+                    next(rest)
+                    updates = []
+                    for part in rest:
+                        if part == ")":
+                            break
+                        if isinstance(part, Node):
+                            updates.append(part)
+                    value = self.objects.update(value, updates, env)
+                    continue
                 key = member.parts[0]
-                if isinstance(value, Result) and key == "orElse":
+                if (isinstance(value, Super) or isinstance(value, Instance) and
+                        (key in self.objects.layouts[value.kind].fields or
+                         key in self.objects.layouts[value.kind].methods)):
+                    value = self.objects.member(value, key, env.get("@owner"))
+                elif isinstance(value, Result) and key == "orElse":
                     fallback = self.arguments(next(rest), env)[0][1]
                     value = fallback if value.error else value.value
                 elif isinstance(key, str) and key in self.functions and not (
@@ -383,6 +435,16 @@ class Machine:
     def expr(self, node, env):
         k, p = node.kind, node.parts
         self.offset = node.offset
+        if k == "creation":
+            cls = node.get("namedType")
+            if not cls:
+                raise Unsupported("new requires an explicit class")
+            return self.call(Function("new " + cls.parts[0]), self.arguments(node.get("arguments"), env))
+        if k == "lambda":
+            if not node.get("expr"):
+                raise Unsupported("lambda block")
+            keys = [p[0]] if p[0] != "(" else [a.parts[-1] for a in node.all("lambdaArg")]
+            return Closure(keys, node.get("expr"), env.copy())
         if k == "matchExpr":
             return self.match_expr(node, env)
         if k == "nameUse":
@@ -391,9 +453,15 @@ class Machine:
             name = p[0]
             if name in env:
                 return env[name]
+            if "this" in env:
+                layout = self.objects.layouts[env["this"].kind]
+                if name in layout.fields or name in layout.methods:
+                    return self.objects.member(env["this"], name, env["@owner"])
             if name in self.functions or name in self.aliases or name in (
                     "println", "int", "abs", "min", "max", "String"):
                 return Function(name)
+            if any(name in table.methods for table in self.objects.layouts.values()):
+                return Function("method " + name)
             raise Unsupported("unknown identifier " + name)
         if k == "interpolated":
             return "".join(display(self.expr(x, env)) if isinstance(x, Node) else unescape(x)
@@ -407,6 +475,13 @@ class Machine:
             return [self.expr(v.get("expr"), env) for v in node.all("argValue")]
         if k == "atom" and isinstance(p[0], str):
             x = p[0]
+            if x == "this":
+                return env[x]
+            if x == "super":
+                parent = self.objects.layouts[env["@owner"]].parent
+                if not parent:
+                    raise Unsupported("no superclass")
+                return Super(env["this"], parent)
             if x == "return":
                 return env[x]
             if x in ("true", "false"):

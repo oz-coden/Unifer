@@ -27,14 +27,36 @@ Knight: LOW
 
 | 対応状況 | サンプル |
 |---|---|
-| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery |
-| 構文検査のみ | battle、player、tasks |
+| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle |
+| 構文検査のみ | tasks |
 
 [インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 tests/test_interpreter.py` で確認できます。
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - 型注釈、ジェネリクス、効果上限の静的な保証はありません。distinct type は構築条件を検査して基底値を使います。const は宣言の評価時に処理し、コンパイル時評価は保証しません。
-- クラス、ジェネリック enum、非同期処理、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+- ジェネリッククラス、ジェネリック enum、非同期処理、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+
+### 騎士と魔獣の決闘
+
+```sh
+python3 unifer.py examples/player.uf
+python3 unifer.py examples/battle.uf
+```
+
+[player.uf](examples/player.uf) はクロージャが保持する旧 HP の 100 と更新後の 70 を表示します。[battle.uf](examples/battle.uf) は同じ状態から行動を変えた場合の勝敗を比較します。出力は騎士、魔獣の順に 1 行ずつです。
+
+| 状態 | 騎士の HP | 魔獣の HP |
+|---|---:|---:|
+| 2 回攻撃した分岐点 | 8 | 14 |
+| 続けて攻撃 | 0 | 2 |
+| 分岐点に戻って回復 | 17 | 14 |
+| 回復後に 2 回攻撃 | 6 | 0 |
+| 元の分岐点 | 8 | 14 |
+| 2 本目の薬を使えず回復直後の状態を採用 | 17 | 14 |
+
+[クラスの実行処理](objects.py)はプライマリコンストラクタ、単一継承、親の初期化、override と super、private と protected の実行時検査に対応します。with は更新全体をまとめて親子の不変条件を検査します。Self の具体型維持と事前・事後条件は実行時に確認します。
+
+試作版では通常のコンストラクタは public の 1 個までで、本体は this.field への初期代入だけを扱います。親への引数は extends で指定します。コンストラクタのオーバーロード、型を省略した new、ブロック形式のラムダ、派生型の契約に関する静的な証明は未対応です。
 
 ### enum と match の実行範囲
 
