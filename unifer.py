@@ -5,6 +5,7 @@ import re
 import sys
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cache
 from pathlib import Path
 
 from grammar.parser import Node, check, location
@@ -16,12 +17,6 @@ from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
     pass
-
-
-@dataclass
-class Result:
-    value: object = None
-    error: Fault | None = None
 
 
 @dataclass
@@ -97,10 +92,8 @@ def equal(a, b, strict=False):
         return a.kind == b.kind and all(equal(v, b.fields[k], strict) for k, v in a.fields.items())
     if isinstance(a, Case):
         return a.enum == b.enum and a.tag == b.tag and equal(a.fields, b.fields, strict)
-    if isinstance(a, Result):
-        if a.error or b.error:
-            return bool(a.error and b.error and a.error.args == b.error.args)
-        return equal(a.value, b.value, strict)
+    if isinstance(a, Fault):
+        return a.args == b.args
     return a == b
 
 
@@ -148,6 +141,12 @@ class Case:
     fields: tuple
 
 
+@cache
+def core_declarations():
+    path = Path(__file__).with_name("stdlib") / "core.uf"
+    return tuple(check(path.read_text(encoding="utf-8"), tree=True).parts)
+
+
 class Machine:
     def __init__(self, source, debug=False, *, fetch_text=None):
         self.fetch_text = fetch_text
@@ -160,6 +159,9 @@ class Machine:
 
     def run(self, check_only=False):
         root = check(self.source, tree=True)
+        # Identical local declarations from standalone examples need no second copy.
+        local = {tuple(d.words()) for d in root.parts if d.get("enumDecl")}
+        root.parts[:0] = [d for d in core_declarations() if tuple(d.words()) not in local]
         for decl in root.parts:
             item = decl.parts[-1]
             self.offset = item.offset
@@ -199,8 +201,8 @@ class Machine:
 
     def declare_enum(self, item):
         name = item.parts[1]
-        if name in self.enums or item.get("typeParams"):
-            raise Unsupported(f"duplicate or generic enum {name}")
+        if name in self.enums:
+            raise Unsupported(f"duplicate enum {name}")
         self.enums[name] = {}
         for variant in item.all("variant"):
             tag = variant.parts[0]
@@ -266,6 +268,8 @@ class Machine:
         return given
 
     def call(self, fn, args):
+        if isinstance(fn, Case) and not fn.fields and not args:
+            return fn
         if isinstance(fn, Method):
             env = self.objects.environment(fn.receiver, fn.owner)
             return self.invoke(fn.function, args, env)
@@ -454,7 +458,7 @@ class Machine:
                         (key in self.objects.layouts[value.kind].fields or
                          key in self.objects.layouts[value.kind].methods)):
                     value = self.objects.member(value, key, env.get("@owner"))
-                elif isinstance(value, Result) and key == "orElse":
+                elif isinstance(value, Case) and value.enum in ("Option", "Result") and key == "orElse":
                     args_node = next(rest, None)
                     if not isinstance(args_node, Node) or args_node.kind != "arguments":
                         raise Unsupported("orElse requires one argument")
@@ -462,7 +466,7 @@ class Machine:
                     if len(args) != 1:
                         raise Unsupported("orElse requires one argument")
                     fallback = args[0][1]
-                    value = fallback if value.error else value.value
+                    value = value.fields[0] if value.tag in ("Some", "Ok") else fallback
                 elif isinstance(key, str) and key in self.functions and not (
                         isinstance(value, TupleValue) and key in value.labels):
                     args = next(rest, None)
@@ -561,9 +565,9 @@ class Machine:
         if k == "prefix":
             if p[0] == "try":
                 try:
-                    return Result(self.expr(p[1], env))
+                    return Case("Result", "Ok", (self.expr(p[1], env),))
                 except Fault as failure:
-                    return Result(error=failure)
+                    return Case("Result", "Err", (failure,))
             x = self.expr(p[1], env)
             if p[0] in ("spawn", "await"):
                 if self.constant:

@@ -1,0 +1,27 @@
+;; A value with an immutable replacement operation.
+class Box<T>(private T value) {
+    public T get() = value;
+    public Self replace(T next) = this.with(value: next);
+}
+
+;; Convert a successful division to an optional value.
+Option<rat> divide(int x, int y) {
+    Result<rat, Failure> result = try (x / y);
+    return match (result) {
+        Ok(value) => Some(value),
+        Err(_) => None
+    };
+}
+
+T fallback<T>(Option<T> option, T other) = match (option) {
+    Some(value) => value,
+    None => other
+};
+
+void main() {
+    auto initial = new Box<Option<rat>>(divide(7, 2));
+    auto updated = initial.replace(divide(7, 0));
+    println(fallback(initial.get(), 0.0)); 3.5
+    println(updated.get().orElse(0.0)); 0
+    println(initial.get().orElse(0.0)); 3.5
+}

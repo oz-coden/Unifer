@@ -52,8 +52,8 @@ class Objects:
 
     def declare(self, decl):
         name = decl.parts[1]
-        if name in self.decls or decl.get("typeParams"):
-            raise Unsupported(f"duplicate or generic class {name}")
+        if name in self.decls:
+            raise Unsupported(f"duplicate class {name}")
         self.decls[name] = decl
 
     def layout(self, name, path=()):
@@ -64,6 +64,9 @@ class Objects:
         decl = self.decls[name]
         parent = decl.get("namedType")
         base = parent.parts[0] if parent else None
+        if base and (decl.get("typeParams") or parent.all("typeArg") or
+                     (base in self.decls and self.decls[base].get("typeParams"))):
+            raise Unsupported("generic class inheritance")
         inherited = self.layout(base, path + (name,)) if base else Layout(None, {}, {}, [])
         fields = inherited.fields.copy()
         methods = inherited.methods.copy()

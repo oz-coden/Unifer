@@ -1,0 +1,5 @@
+;; A value that may be absent.
+enum Option<T> { Some(T value), None }
+
+;; A successful value or information about a failure.
+enum Result<T, E> { Ok(T value), Err(E error) }

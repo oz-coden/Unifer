@@ -89,7 +89,7 @@ def regression():
 
 
 if __name__ == "__main__":
-    paths = list(map(Path, sys.argv[1:])) or sorted((ROOT / "examples").glob("*.uf"))
+    paths = list(map(Path, sys.argv[1:])) or sorted((ROOT / "examples").glob("*.uf")) + sorted((ROOT / "stdlib").glob("*.uf"))
     for path in paths:
         try:
             print(path.name, check(path.read_text(encoding="utf-8")), "tokens")

@@ -27,14 +27,14 @@ Knight: LOW
 
 | 対応状況 | サンプル |
 |---|---|
-| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics |
+| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers |
 | オフライン応答を使って出力を確認 | tasks |
 
 [インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。const は宣言の評価時に処理し、コンパイル時評価は保証しません。
-- ジェネリッククラス、ジェネリック enum、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+- ジェネリッククラスを含む継承、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
 
 ### 非同期タスクを試す
 
@@ -123,6 +123,27 @@ python3 unifer.py examples/battle.uf
 
 試作版では通常のコンストラクタは public の 1 個までで、本体は this.field への初期代入だけを扱います。親への引数は extends で指定します。コンストラクタのオーバーロード、型を省略した new、ブロック形式のラムダ、派生型の契約に関する静的な証明は未対応です。
 
+### ジェネリッククラスと列挙型
+
+[標準ライブラリ](stdlib/core.uf) の `Option<T>` と `Result<T, E>` は起動時に読み込まれます。`Some`、`None`、`Ok`、`Err` は通常の列挙型のケースです。独自の enum を定義するときは、この 4 つと異なるケース名を使います。
+
+```java
+Option<rat> divide(int x, int y) {
+    Result<rat, Failure> result = try (x / y);
+    return match (result) {
+        Ok(value) => Some(value),
+        Err(_) => None
+    };
+}
+```
+
+`python3 unifer.py examples/containers.uf` は `3.5`、`0`、`3.5` を順に出力します。最初の箱は 7 / 2 の結果を保持します。7 / 0 の失敗を None に変換した後、新しい箱だけが代替値 0 を返します。
+
+- `new Box(42)` はコンストラクタの引数から `Box<int>` を推論します。`new Box<Option<rat>>(None)` のように型引数を明示することもできます。型引数はフィールド、メソッド、with、match の束縛に反映されます。
+- `Some(3)` は `Option<int>` です。None や Err のようにケースの値だけで型が決まらない場合は、`Option<int> x = None;` や `Err<int, String>("error")` のように指定できます。
+- `orElse` は Some と Ok では中の値、None と Err では引数を返します。引数は先に評価されます。
+- 試作版の try は失敗型を Failure にまとめます。失敗の和型の推論と入れ子のパターンは未対応です。型引数は静的検査に使用し、実行時には保持しません。
+
 ### enum と match の実行範囲
 
 `python3 unifer.py examples/delivery.uf` は pending と UF-42 を順に出力します。引数のないケースは値、データ付きケースは構築関数です。単純な束縛、破棄記号、ガード、既定の枝に対応し、選択した枝だけを評価します。ケース名はファイル内で一意にします。入れ子のパターンとリテラルによる分解は未対応です。
@@ -160,6 +181,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 |---|---|
 | [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
+| [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |
 | [tuples.uf](examples/tuples.uf) | 複数戻り値・名前付きタプル・分解 |
 | [constraints.uf](examples/constraints.uf) | 範囲の検査・非ゼロ整数・失敗の捕捉 |
