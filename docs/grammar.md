@@ -1,6 +1,6 @@
 # Unifer の構文草案
 
-[grammar/unifer.ebnf](../grammar/unifer.ebnf) はサンプルで使用する構文を中心に定義します。開始規則は program です。字句と構文を分け、構文規則は[検査スクリプト](../tests/check_grammar.py)が直接読み取ります。別の手書きパーサーとの同期は不要です。
+[grammar/unifer.ebnf](../grammar/unifer.ebnf) はサンプルで使用する構文を中心に定義します。開始規則は program です。字句と構文を分け、構文規則は[共通パーサー](../grammar/parser.py)が直接読み取ります。構文検査とインタプリタで同じ導出規則を使います。別の手書きパーサーとの同期は不要です。
 
 ## 読み方
 

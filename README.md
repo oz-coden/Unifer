@@ -2,7 +2,42 @@
 
 Unifer は、不変な値とクラスによるカプセル化を組み合わせた静的型付き言語の設計案です。型とエフェクトを推論し、明示した制約をコンパイル時に検査することを目指します。
 
-**設計段階** — このリポジトリには仕様草案と検討用のコード例を収録しています。コンパイラや実行環境はまだありません。
+**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。静的型検査とネイティブコード生成は未実装です。
+
+## サンプルを実行する
+
+Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
+
+```sh
+python3 unifer.py examples/status.uf
+python3 unifer.py --debug examples/effects.uf
+```
+
+最初のコマンドの出力は以下のとおりです。
+
+```text
+HP 10/10; OK
+HP 5/10; LOW
+HP 0/10; KO
+Knight: LOW
+値を埋め込む例は {hp}
+```
+
+[status.uf](examples/status.uf) の MAX_HP を 12 に変えると、最初の 3 行の HP は 12、6、0 になります。自作の .uf ファイルも同じ方法で指定できます。引数なしの main が開始点です。
+
+| 対応状況 | サンプル |
+|---|---|
+| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints |
+| 構文検査のみ | battle、player、delivery、tasks |
+
+[インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 tests/test_interpreter.py` で確認できます。
+
+- 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
+- 型注釈、ジェネリクス、効果上限の静的な保証はありません。distinct type は構築条件を検査して基底値を使います。const は宣言の評価時に処理し、コンパイル時評価は保証しません。
+- クラス、enum、非同期処理、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+
+## 最小のプログラム
+
 
 ```text
 rat mean(int a, int b) where {} = (a + b) / 2;
