@@ -27,7 +27,7 @@ Knight: LOW
 
 | 対応状況 | サンプル |
 |---|---|
-| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers |
+| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers、arrays |
 | オフライン応答を使って出力を確認 | tasks |
 
 [インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
@@ -60,6 +60,37 @@ python3 -m unittest discover -s tests
 min と max には複数の値または 1 つの列を渡せます。列を渡すと空の場合に IndexOutOfBounds が発生するため、推論する効果にも含まれます。
 
 初版は型が未確定な箇所の判定を保留します。特にジェネリック関数、部分適用・高階関数、固定長整数、配列長、効果の検査は不完全です。検査成功は実行可能性や型安全性全体の保証にはなりません。
+
+### 配列と関数合成
+
+```java
+int double(int x) = x * 2;
+int increment(int x) = x + 1;
+int add(int a, int b) = a + b;
+
+void main() {
+    auto pair = [2, 3];
+    auto values = [1, ...pair, 4, 5];
+    auto score = double >> increment;
+    auto total = values
+        .filter(x => x % 2 != 0)
+        .map(score)
+        .fold(0, add);
+    println(total); 21
+}
+```
+
+`python3 unifer.py examples/arrays.uf` は 21、5、12 を順に出力します。奇数の 1、3、5 を 3、7、11 に変換し、左から加算します。元の配列は保持されます。
+
+| ドット記法 | 関数記法 | 結果 |
+|---|---|---|
+| `xs.map(f)` | `map(xs, f)` | 各要素に f を適用した同じ長さの配列 |
+| `xs.filter(p)` | `filter(xs, p)` | p が true を返す要素を元の順に並べた配列 |
+| `xs.fold(seed, f)` | `fold(xs, seed, f)` | 左から f に累積値と要素を渡した最終値。空なら seed |
+
+`f >> g` は単項関数を左から合成します。合成した関数を呼び出した時点で f、g の順に本体を実行します。各段の効果は呼び出し側に伝播します。整数同士の `>>` と `<<` はシフトで、負のシフト量は DomainError です。
+
+`[...xs, ...ys]` は長さが未確定の配列にも使えます。`add(...pair)` のような固定引数への展開は長さが静的に分かる配列またはタプルに限ります。試作版では 1 回の引数展開は最大 65,536 個です。詳細は[式と型の仕様](docs/language.md)を参照してください。
 
 ### ジェネリック関数と高階関数
 
@@ -181,6 +212,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 |---|---|
 | [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
+| [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |
 | [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |
 | [tuples.uf](examples/tuples.uf) | 複数戻り値・名前付きタプル・分解 |

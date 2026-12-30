@@ -9,6 +9,7 @@ from grammar.parser import Node
 from objects import Unsupported
 
 NUMERIC = {"nat", "int", "rat"}
+ARRAY_OPS = ("map", "filter", "fold")
 
 
 class StaticError(Unsupported):
@@ -38,6 +39,12 @@ def base(typ):
 class Applied:
     name: str
     item: object
+    length: int | None = None
+
+    def __str__(self):
+        name = "Array" if self.name == "array" else self.name
+        size = "" if self.length is None else f", {self.length}"
+        return f"{name}<{self.item if self.item is not None else '?'}{size}>"
 
 
 @dataclass(frozen=True)
@@ -59,7 +66,7 @@ def substitute(typ, bindings):
     if isinstance(typ, Nominal):
         return Nominal(typ.name, tuple(substitute(t, bindings) for t in typ.args))
     if isinstance(typ, Applied):
-        return Applied(typ.name, substitute(typ.item, bindings))
+        return Applied(typ.name, substitute(typ.item, bindings), typ.length)
     if isinstance(typ, Product):
         return Product(tuple(substitute(t, bindings) for t in typ.fields), typ.labels)
     if isinstance(typ, Signature):
@@ -89,7 +96,12 @@ def typename(node):
             raise StaticError(f"{typ.parts[0]} requires one type argument")
         return Applied(typ.parts[0], typename(args[0].get("type")))
     if typ.kind == "namedType" and typ.parts[0] == "Array" and typ.all("typeArg"):
-        return Applied("array", typename(typ.get("typeArg").get("type")))
+        args = typ.all("typeArg")
+        if (not args[0].get("type") or len(args) > 2 or
+                (len(args) == 2 and args[1].get("type"))):
+            raise StaticError("expected Array<T> or Array<T, N>")
+        return Applied("array", typename(args[0].get("type")),
+                       int(args[1].parts[0]) if len(args) == 2 else None)
     if typ.kind == "namedType" and typ.all("typeArg"):
         return Nominal(typ.parts[0], tuple(typename(t.get("type")) for t in typ.all("typeArg")))
     if typ.kind == "functionType":
@@ -111,6 +123,9 @@ class Checker:
         self.calls = {}
         self.tuple_indices = set()
         self.task_effects = {}
+        self.callbacks = {}
+        self.shift_failures = set()
+        self.composition_scopes = {}
         self.lambda_scopes = {}
         self.fields = {}
         self.cases = {}
@@ -133,6 +148,9 @@ class Checker:
     def fits(self, want, got):
         if want is None or got is None:
             return True
+        if isinstance(want, Applied) and isinstance(got, Applied):
+            return (want.name == got.name and (want.length is None or want.length == got.length)
+                    and self.fits(want.item, got.item))
         if want == got or (want == "rat" and got in NUMERIC):
             return True
         if want in self.generic or got in self.generic:
@@ -143,8 +161,6 @@ class Checker:
             # A case such as None carries no evidence about the missing type.
             return (want.name == got.name and len(want.args) == len(got.args)
                     and all(self.fits(a, b) and self.fits(b, a) for a, b in zip(want.args, got.args)))
-        if isinstance(want, Applied) and isinstance(got, Applied):
-            return want.name == got.name and self.fits(want.item, got.item)
         if isinstance(want, Signature) and isinstance(got, Signature):
             return (len(want.inputs) == len(got.inputs)
                     and all(self.fits(actual, expected) for expected, actual in zip(want.inputs, got.inputs))
@@ -176,6 +192,10 @@ class Checker:
     def join(self, node, left, right):
         if left is None or right is None:
             return None
+        if isinstance(left, Applied) and isinstance(right, Applied) and left.name == right.name == "array":
+            length = left.length if left.length == right.length else None
+            item = left.item if right.item is None else right.item if left.item is None else self.join(node, left.item, right.item)
+            return Applied("array", item, length)
         if self.fits(left, right):
             common = left
         elif self.fits(right, left):
@@ -358,6 +378,8 @@ class Checker:
                 self.require(expr, typ, got)
                 if isinstance(typ, Signature) and isinstance(got, Signature):
                     typ = Signature(typ.inputs, typ.output, got.target, got.alternatives)
+                if isinstance(typ, Applied) and typ.name == "array" and isinstance(got, Applied):
+                    typ = Applied("array", typ.item, got.length)
                 got = typ
             items = [got]
         for key, typ in zip(keys, items):
@@ -428,7 +450,17 @@ class Checker:
                     for a in part.all("arg") + part.all("namedArg"):
                         expr = a.get("expr")
                         key = a.parts[0] if a.kind == "namedArg" else None
-                        args.append((key, (expr, self.infer(expr, env) if expr else None)))
+                        typ = self.infer(expr, env) if expr else None
+                        if "..." not in a.parts:
+                            args.append((key, (expr, typ)))
+                        elif isinstance(typ, Product):
+                            args.extend((None, (expr, t)) for t in typ.fields)
+                        elif isinstance(typ, Applied) and typ.name == "array" and typ.length is not None:
+                            if typ.length > 65536:
+                                self.fail(a, "too many arguments to expand")
+                            args.extend((None, (expr, typ.item)) for _ in range(typ.length))
+                        else:
+                            self.fail(a, "argument spread requires a statically known array or tuple length")
         return args
 
     def validate(self, node, name, params, args, mapping):
@@ -544,7 +576,9 @@ class Checker:
                 expected = tuple(substitute(t, mapping) if t not in variables or t in mapping
                                  else None for t in want.inputs)
                 origin = actual.target if isinstance(actual, Signature) else None
-                if origin and origin.kind == "lambda":
+                if origin and origin.kind == "shift" and len(expected) == 1:
+                    actual = self.composition(origin, env, expected[0])
+                elif origin and origin.kind == "lambda":
                     actual = self.lambda_type(origin, env, expected)
                 elif origin and origin.get("typeParams"):
                     # The callback has its own type variables, independent of the caller's.
@@ -592,6 +626,66 @@ class Checker:
             self.require(expr, expected, actual)
         self.calls[id(node)] = (sig.alternatives or sig.target, args)
         return sig.output
+
+    def callback(self, node, sig, inputs, env):
+        if not isinstance(sig, Signature) or len(sig.inputs) != len(inputs):
+            self.fail(node, f"expected callback with {len(inputs)} arguments")
+        origin = sig.target
+        if origin and origin.kind == "lambda":
+            sig = self.lambda_type(origin, env, inputs)
+        elif origin and origin.kind == "shift":
+            sig = self.composition(origin, env, inputs[0])
+        elif origin and origin.get("typeParams"):
+            keys = tuple(origin.get("typeParams").parts[1:-1:2])
+            mapping = {}
+            for formal, actual in zip(sig.inputs, inputs):
+                self.solve(node, formal, actual, keys, mapping)
+            if set(keys) - mapping.keys():
+                self.fail(node, "cannot infer generic callback")
+            self.check_bounds(node, origin, mapping)
+            sig = substitute(sig, mapping)
+        for want, got in zip(sig.inputs, inputs):
+            self.require(node, want, got)
+        return sig
+
+    def composition(self, node, env, initial=None):
+        # Recontextualizing a lambda must not rebind captured names at the call site.
+        scope = self.composition_scopes.setdefault(id(node), env.copy())
+        stages = []
+        for expr in node.parts[::2]:
+            sig = self.infer(expr, scope)
+            expected = stages[-1][1].output if stages else initial
+            if expected == "void":
+                self.fail(expr, "cannot pass void to the next function")
+            if (expected is None and isinstance(sig, Signature) and len(sig.inputs) == 1
+                    and sig.target and sig.target.get("typeParams")):
+                sig = Signature((None,), None, sig.target)
+            else:
+                sig = self.callback(expr, sig, (expected,), scope)
+            stages.append((expr, sig))
+        self.callbacks[id(node)] = stages
+        return Signature(stages[0][1].inputs, stages[-1][1].output, node)
+
+    def array_call(self, node, key, args, env):
+        arity = 3 if key == "fold" else 2
+        if len(args) != arity or any(k or not expr for k, (expr, _) in args):
+            self.fail(node, f"{key} requires {arity} positional arguments")
+        seq = args[0][1][1]
+        if not isinstance(seq, Applied) or seq.name != "array":
+            self.fail(node, f"{key} requires an array")
+        expr, sig = args[-1][1]
+        inputs = (args[1][1][1], seq.item) if key == "fold" else (seq.item,)
+        sig = self.callback(expr, sig, inputs, env)
+        self.callbacks[id(node)] = [(expr, sig)]
+        if sig.output == "void":
+            self.fail(expr, f"{key} callback cannot return void")
+        if key == "filter":
+            self.require(expr, "bool", sig.output)
+            return Applied("array", seq.item)
+        if key == "fold":
+            self.require(expr, inputs[0], sig.output)
+            return inputs[0]
+        return Applied("array", sig.output, seq.length)
 
     def call(self, node, key, args, env, receiver=None, explicit=()):
         self.calls[id(node)] = (key, args)
@@ -663,6 +757,10 @@ class Checker:
             fn = self.vm.functions[key]
         elif receiver is None and args and base(args[0][1][1]) in self.classes:
             return self.call(node, key, args[1:], env, args[0][1][1])
+        elif key in ARRAY_OPS and key not in self.vm.functions:
+            if receiver is not None:
+                args = [(None, (node, receiver))] + args
+            return self.array_call(node, key, args, env)
         elif receiver is not None and key in self.vm.functions:
             fn = self.vm.functions[key]
             args = [(None, (node, receiver))] + args
@@ -736,8 +834,14 @@ class Checker:
                             if len(args) != 1:
                                 self.fail(args_node, "orElse requires one argument")
                             fallback = args[0][1][1]
-                            self.require(args_node, value.args[0], fallback)
-                            value = value.args[0] if value.args[0] is not None else fallback
+                            primary = value.args[0]
+                            if (isinstance(primary, Applied) and isinstance(fallback, Applied)
+                                    and primary.name == fallback.name == "array"):
+                                self.require(args_node, primary.item, fallback.item)
+                                value = self.join(args_node, primary, fallback)
+                            else:
+                                self.require(args_node, primary, fallback)
+                                value = primary if primary is not None else fallback
                         elif key == "String" and label == "format":
                             self.calls[id(args_node)] = ("String.format", args)
                             value = "String"
@@ -755,6 +859,8 @@ class Checker:
                     self.calls[id(suffix)] = (target, merged)
                 elif isinstance(value, Signature) and key is None:
                     origin = value.target
+                    if origin and origin.kind == "shift" and len(args) == 1:
+                        value = self.composition(origin, env, args[0][1][1])
                     if origin and origin.kind == "lambda" and None in value.inputs:
                         value = self.lambda_type(origin, env, tuple(pair[1] for _, pair in args))
                     if origin and origin.get("typeParams"):
@@ -815,7 +921,7 @@ class Checker:
                 return env[key]
             if key in self.vm.functions:
                 return signature(self.vm.functions[key])
-            if (key in self.vm.tags or key in self.vm.aliases
+            if (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS
                     or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
                     or any(key in layout.methods for layout in self.classes.values())):
                 return None
@@ -848,11 +954,23 @@ class Checker:
             items = tuple(self.infer(e, env) for e in node.all("expr"))
             return items[0] if len(items) == 1 else Product(items)
         if k == "array":
-            items = [self.infer(v.get("expr"), env) for v in node.all("argValue")]
-            item = items[0] if items else None
-            for other in items[1:]:
-                item = self.join(node, item, other)
-            return Applied("array", item)
+            item = None
+            length = 0
+            for part in node.all("argValue"):
+                typ = self.infer(part.get("expr"), env)
+                if "..." not in part.parts:
+                    types, size = (typ,), 1
+                elif isinstance(typ, Product):
+                    types, size = typ.fields, len(typ.fields)
+                elif isinstance(typ, Applied) and typ.name == "array":
+                    types, size = (typ.item,), typ.length
+                else:
+                    self.fail(part, "spread requires an array or tuple")
+                length = length + size if length is not None and size is not None else None
+                for other in types:
+                    if other is not None:
+                        item = other if item is None else self.join(part, item, other)
+            return Applied("array", item, length)
         if k == "conditional":
             self.require(p[0], "bool", self.infer(p[0], env))
             return self.join(node, self.infer(p[2], env), self.infer(p[4], env))
@@ -904,7 +1022,16 @@ class Checker:
                     self.require(right, "int", other)
                     return Applied("range", "int")
                 if k == "shift":
-                    return None
+                    if isinstance(left, Signature) or isinstance(other, Signature):
+                        if not all(o == ">>" for o in p[1::2]):
+                            self.fail(node, "function composition uses >>")
+                        return self.composition(node, env)
+                    self.numeric(node, left, integer=True)
+                    self.numeric(right, other, integer=True)
+                    if not "".join(right.words()).isdigit():
+                        self.shift_failures.add(id(node))
+                    left = "int"
+                    continue
                 if op == "+" and left == other == "String":
                     continue
                 self.numeric(node, left, integer=op in ("//", "%"))

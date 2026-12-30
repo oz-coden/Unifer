@@ -1,0 +1,16 @@
+int double(int x) = x * 2;
+int increment(int x) = x + 1;
+int add(int a, int b) = a + b;
+
+void main() {
+    auto pair = [2, 3];
+    auto values = [1, ...pair, 4, 5];
+    auto score = double >> increment;
+    auto total = values
+        .filter(x => x % 2 != 0)
+        .map(score)
+        .fold(0, add);
+    println(total); 21
+    println(add(...pair)); 5
+    println(add(...pair.map(score))); 12
+}

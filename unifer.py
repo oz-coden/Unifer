@@ -10,7 +10,7 @@ from pathlib import Path
 
 from grammar.parser import Node, check, location
 
-from typecheck import Checker, StaticError
+from typecheck import ARRAY_OPS, Checker, StaticError
 from effects import Effects
 from taskhost import Task, TaskScope, fixture_host, https_host
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
@@ -38,12 +38,28 @@ class Closure:
     env: dict
 
 
+@dataclass(frozen=True)
+class Composition:
+    first: object
+    second: object
+
+
+def spread(value):
+    if isinstance(value, TupleValue):
+        return value.items
+    if isinstance(value, list):
+        return value
+    raise Unsupported("spread requires an array or tuple")
+
+
 HOLE = object()
 
 
 def display(x):
     if isinstance(x, bool):
         return str(x).lower()
+    if isinstance(x, list):
+        return "[" + ", ".join(repr(v) if isinstance(v, str) else display(v) for v in x) + "]"
     if isinstance(x, Fraction):
         # Render only terminating expansions as decimals, without a float round-trip.
         d = x.denominator
@@ -98,6 +114,16 @@ def equal(a, b, strict=False):
 
 
 def binary(op, a, b):
+    if op == ">>" and isinstance(a, (Closure, Function, Method, Composition)):
+        if not isinstance(b, (Closure, Function, Method, Composition)):
+            raise Unsupported("composition requires two functions")
+        return Composition(a, b)
+    if op in (">>", "<<"):
+        if type(a) is not int or type(b) is not int:
+            raise Unsupported("integer shift requires integers")
+        if b < 0:
+            raise Fault("DomainError")
+        return a >> b if op == ">>" else a << b
     if op == "in":
         if isinstance(b, list):
             return any(equal(a, item) for item in b)
@@ -267,7 +293,27 @@ class Machine:
             given[key] = value
         return given
 
+    def array_call(self, name, values):
+        if len(values) != (3 if name == "fold" else 2) or not isinstance(values[0], list):
+            raise Unsupported(f"invalid arguments to {name}")
+        items, callback = values[0], values[-1]
+        if name == "fold":
+            acc = values[1]
+            for item in items:
+                acc = self.call(callback, [(None, acc), (None, item)])
+            return acc
+        result = []
+        for item in items:
+            value = self.call(callback, [(None, item)])
+            if name == "map":
+                result.append(value)
+            elif boolean(value):
+                result.append(item)
+        return result
+
     def call(self, fn, args):
+        if isinstance(fn, Composition):
+            return self.call(fn.second, [(None, self.call(fn.first, args))])
         if isinstance(fn, Case) and not fn.fields and not args:
             return fn
         if isinstance(fn, Method):
@@ -327,6 +373,10 @@ class Machine:
                 if isinstance(seq, list) and any(type(v) is bool for v in seq):
                     raise Unsupported("bool cannot be used as a number")
             return builtins[name](*values)
+        if name in ARRAY_OPS and name not in self.functions:
+            if values and isinstance(values[0], Instance):
+                return self.call(self.objects.member(values[0], name, None), args[1:])
+            return self.array_call(name, values)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)
         return self.invoke(self.functions[name], args, self.globals.copy())
@@ -431,7 +481,9 @@ class Machine:
             if isinstance(group, Node):
                 for arg in group.all("arg") + group.all("namedArg"):
                     if "..." in arg.parts:
-                        raise Unsupported("spread")
+                        values = spread(self.expr(arg.get("expr"), env))
+                        pairs.extend((None, item) for item in values)
+                        continue
                     key = arg.parts[0] if arg.kind == "namedArg" else None
                     value = self.expr(arg.get("expr"), env) if arg.get("expr") else HOLE
                     pairs.append((key, value))
@@ -467,7 +519,7 @@ class Machine:
                         raise Unsupported("orElse requires one argument")
                     fallback = args[0][1]
                     value = value.fields[0] if value.tag in ("Some", "Ok") else fallback
-                elif isinstance(key, str) and key in self.functions and not (
+                elif isinstance(key, str) and (key in self.functions or key in ARRAY_OPS) and not (
                         isinstance(value, TupleValue) and key in value.labels):
                     args = next(rest, None)
                     if not isinstance(args, Node) or args.kind != "arguments":
@@ -522,7 +574,7 @@ class Machine:
                 layout = self.objects.layouts[env["this"].kind]
                 if name in layout.fields or name in layout.methods:
                     return self.objects.member(env["this"], name, env["@owner"])
-            if name in self.functions or name in self.aliases or name in (
+            if name in self.functions or name in self.aliases or name in ARRAY_OPS or name in (
                     "println", "fetchText", "int", "abs", "min", "max", "String"):
                 return Function(name)
             if any(name in table.methods for table in self.objects.layouts.values()):
@@ -535,9 +587,14 @@ class Machine:
             values = tuple(self.expr(x, env) for x in node.all("expr"))
             return values[0] if len(values) == 1 else TupleValue(values)
         if k == "array":
-            if "..." in node.words():
-                raise Unsupported("spread")
-            return [self.expr(v.get("expr"), env) for v in node.all("argValue")]
+            items = []
+            for part in node.all("argValue"):
+                value = self.expr(part.get("expr"), env)
+                if "..." in part.parts:
+                    items.extend(spread(value))
+                else:
+                    items.append(value)
+            return items
         if k == "atom" and isinstance(p[0], str):
             x = p[0]
             if x == "this":

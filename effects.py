@@ -208,7 +208,44 @@ class Effects:
             if key:
                 facts.add(key)
 
+    def callback_effects(self, callback, sig, node):
+        effects = set()
+        origins = sig.targets() if isinstance(sig, Signature) else ()
+        words = bare(callback) if callback and callback is not node else ()
+        key = words[0] if len(words) == 1 else None
+        if not origins and key in self.callbacks:
+            effects.add(f"effectOf({key})")
+        elif origins or key in self.vm.functions:
+            for fn in origins or (self.vm.functions[key],):
+                if fn.kind == "shift":
+                    effects.update(self.callback_group(fn))
+                    continue
+                if fn.kind == "lambda":
+                    body = fn.get("expr")
+                    effects.update(self.visit(body, set()) if body else {"UnknownCall"})
+                    continue
+                effects.update(self.summaries[id(fn)])
+                if any("return" not in c.words() and "debug" not in c.parts
+                       for c in fn.get("contracts").all("contract")):
+                    effects.add("PreconditionViolation")
+        elif key == "println":
+            effects.add("Console")
+        elif callback and unwrap(callback).kind == "lambda":
+            effects.update(self.visit(unwrap(callback).get("expr"), set())
+                           if unwrap(callback).get("expr") else {"UnknownCall"})
+        else:
+            effects.add("UnknownCall")
+        return effects
+
+    def callback_group(self, node):
+        effects = set()
+        for expr, sig in self.types.callbacks[id(node)]:
+            effects.update(self.callback_effects(expr, sig, node))
+        return effects
+
     def invocation(self, node, facts, label=None):
+        if id(node) in self.types.callbacks:
+            return self.callback_group(node)
         target, args = self.types.calls.get(id(node), (None, []))
         if any(arg is None for _, (arg, _) in args):
             return set()  # fixed argument expressions are visited separately
@@ -232,6 +269,8 @@ class Effects:
         return self.call_effects(target, args, node, facts)
 
     def call_effects(self, target, args, node, facts):
+        if target.kind == "shift":
+            return self.callback_group(target)
         if target.kind == "lambda":
             body = target.get("expr")
             return self.visit(body, set()) if body else {"UnknownCall"}
@@ -250,28 +289,7 @@ class Effects:
             formal = token[9:-1]
             callback = supplied.get(formal)
             sig = actual_types.get(formal)
-            origins = sig.targets() if isinstance(sig, Signature) else ()
-            words = bare(callback) if callback and callback is not node else ()
-            key = words[0] if len(words) == 1 else None
-            if not origins and key in self.callbacks:
-                effects.add(f"effectOf({key})")
-            elif origins or key in self.vm.functions:
-                for fn in origins or (self.vm.functions[key],):
-                    if fn.kind == "lambda":
-                        body = fn.get("expr")
-                        effects.update(self.visit(body, set()) if body else {"UnknownCall"})
-                        continue
-                    effects.update(self.summaries[id(fn)])
-                    if any("return" not in c.words() and "debug" not in c.parts
-                           for c in fn.get("contracts").all("contract")):
-                        effects.add("PreconditionViolation")
-            elif key == "println":
-                effects.add("Console")
-            elif callback and unwrap(callback).kind == "lambda":
-                effects.update(self.visit(unwrap(callback).get("expr"), set())
-                               if unwrap(callback).get("expr") else {"UnknownCall"})
-            else:
-                effects.add("UnknownCall")
+            effects.update(self.callback_effects(callback, sig, node))
         nonzero = set()
         for param in params:
             name = param.parts[1]
@@ -333,6 +351,8 @@ class Effects:
                 effects.update(self.visit(child, facts))
         if k == "prefix" and p[0] in ("spawn", "await"):
             effects.update(self.types.task_effects.get(id(node), {"UnknownCall"}))
+        if id(node) in self.types.shift_failures:
+            effects.add("DomainError")
         if k == "product":
             for op, rhs in zip(p[1::2], p[2::2]):
                 if op in ("/", "//", "%") and not known_nonzero(rhs, facts):
