@@ -21,6 +21,13 @@ class Product:
     fields: tuple
     labels: tuple = ()
 
+    def __str__(self):
+        parts = [str(t) if t is not None else "?" for t in self.fields]
+        for i, label in enumerate(self.labels):
+            if label:
+                parts[i] += " " + label
+        return "(" + ", ".join(parts) + ")"
+
 
 @dataclass(frozen=True)
 class Nominal:
@@ -272,7 +279,7 @@ class Checker:
         self.check_type_uses(root)
         names = set()
         for decl in root.parts:
-            if c := decl.get("constant"):
+            if c := decl.get("constant") or decl.get("binding"):
                 self.binding(c, self.globals, names)
         for fn in self.vm.functions.values():
             self.function(fn, self.globals)
@@ -308,6 +315,7 @@ class Checker:
                     self.conditions(field, env)
                 self.conditions(member, env)
         self.owner = None
+        self.generic = set()
 
     def params(self, params, env):
         seen = set()

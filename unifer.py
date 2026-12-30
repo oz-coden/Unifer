@@ -58,6 +58,18 @@ HOLE = object()
 def display(x):
     if isinstance(x, bool):
         return str(x).lower()
+    if isinstance(x, Case):
+        return x.tag if not x.fields else x.tag + "(" + ", ".join(map(display, x.fields)) + ")"
+    if isinstance(x, TupleValue):
+        return "(" + ", ".join(map(display, x.items)) + ")"
+    if isinstance(x, Instance):
+        return f"<{x.kind}>"
+    if isinstance(x, Task):
+        return "<Task>" if x.future is None else "<Running>"
+    if isinstance(x, Function):
+        return f"<function {x.name}>"
+    if isinstance(x, (Closure, Composition, Method)):
+        return "<function>"
     if isinstance(x, list):
         return "[" + ", ".join(repr(v) if isinstance(v, str) else display(v) for v in x) + "]"
     if isinstance(x, Fraction):
@@ -183,8 +195,8 @@ class Machine:
         self.constant = False
         self.objects = Objects(self)
 
-    def run(self, check_only=False):
-        root = check(self.source, tree=True)
+    def prepare(self, root):
+        """Resolve declarations and check a fresh program without evaluating it."""
         # Identical local declarations from standalone examples need no second copy.
         local = {tuple(d.words()) for d in root.parts if d.get("enumDecl")}
         root.parts[:0] = [d for d in core_declarations() if tuple(d.words()) not in local]
@@ -204,7 +216,7 @@ class Machine:
                 self.declare_enum(item)
             elif item.kind == "alias" and item.parts[0] == "distinct":
                 self.aliases[item.parts[2]] = item
-            elif item.kind != "constant":
+            elif item.kind not in ("binding", "constant"):
                 raise Unsupported(item.kind)
         collisions = self.tags.keys() & (self.functions.keys() | self.aliases.keys())
         if collisions:
@@ -213,10 +225,20 @@ class Machine:
             self.objects.layout(name)
         checker = Checker(self)
         checker.run(root)
-        self.effects = Effects(checker).run()
-        if "Network" in self.effects.get("main", ()) and self.fetch_text is None:
-            self.offset = self.functions["main"].offset
+        analysis = Effects(checker)
+        self.effects = analysis.run()
+        return checker, analysis
+
+    def require_host(self, effects, offset):
+        if "Network" in effects and self.fetch_text is None:
+            self.offset = offset
             raise Unsupported("Network host unavailable: supply --responses FILE or --allow-url URL")
+
+    def run(self, check_only=False):
+        root = check(self.source, tree=True)
+        self.prepare(root)
+        if "main" in self.functions:
+            self.require_host(self.effects["main"], self.functions["main"].offset)
         if check_only:
             return
         with TaskScope(self.fetch_text) as self.tasks:
@@ -664,7 +686,8 @@ class Machine:
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("file", type=Path)
+    cli.add_argument("file", type=Path, nargs="?", help="Unifer file (default: interactive session)")
+    cli.add_argument("--repl", action="store_true", help="start an interactive session")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
@@ -672,11 +695,18 @@ if __name__ == "__main__":
     hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
+    if args.repl and args.file:
+        cli.error("--repl does not take a file")
+    if not args.file and (args.check or args.effects):
+        cli.error("--check and --effects require a file")
     try:
         host = (fixture_host(args.responses) if args.responses else
                 https_host(args.allow_url) if args.allow_url else None)
     except (ValueError, OSError) as exc:
         cli.error(str(exc))
+    if args.file is None:
+        from repl import interact
+        sys.exit(interact(Machine, display, args.debug, host))
     try:
         machine = Machine(args.file.read_text(encoding="utf-8"), args.debug, fetch_text=host)
         machine.run(args.check or args.effects)
