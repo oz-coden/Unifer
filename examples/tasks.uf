@@ -1,0 +1,9 @@
+;; fetchText はホストが提供する遅延型の非同期 API と仮定する。
+;; アドレスは例示用。外部アクセスは実行していない。
+void main() {
+    auto request = fetchText("https://example.org/message");
+    auto running = spawn request;
+    println("started");
+    auto result = try await running;
+    println(result.orElse("unavailable"));
+}

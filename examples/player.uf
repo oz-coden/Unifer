@@ -1,0 +1,24 @@
+class Player {
+    private int hp;
+    private int maxHp;
+
+    invariant 0 <= hp <= maxHp;
+
+    public Player(int maxHp) {
+        this.maxHp = maxHp;
+        this.hp = maxHp;
+    }
+
+    public pure int getHp() = hp;
+
+    public pure Player damage(nat amount) =
+        this.with(hp: max(0, hp - amount));
+}
+
+void main() {
+    Player start = new(100);
+    auto before = () => start.getHp();
+    auto after = damage(start, 10).damage(20);
+    println(before());       ;; 100
+    println(after.getHp());  ;; 70
+}
