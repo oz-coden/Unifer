@@ -107,10 +107,18 @@ def binary(op, a, b):
     return ops[op](a, b)
 
 
+@dataclass(frozen=True)
+class Case:
+    enum: str
+    tag: str
+    fields: tuple
+
+
 class Machine:
     def __init__(self, source, debug=False):
         self.source, self.debug = source, debug
         self.globals, self.functions, self.aliases = {}, {}, {}
+        self.enums, self.tags = {}, {}
         self.offset = 0
         self.constant = False
 
@@ -124,14 +132,102 @@ class Machine:
                 if name in self.functions:
                     raise Unsupported("overloading: " + name)
                 self.functions[name] = item
+            elif item.kind == "enumDecl":
+                self.declare_enum(item)
             elif item.kind == "alias" and item.parts[0] == "distinct":
                 self.aliases[item.parts[2]] = item
             elif item.kind != "constant":
                 raise Unsupported(item.kind)
+        collisions = self.tags.keys() & (self.functions.keys() | self.aliases.keys())
+        if collisions:
+            raise Unsupported(f"conflicting enum case: {min(collisions)}")
+        self.check_direct_matches()
         for decl in root.parts:
             if decl.get("constant"):
                 self.bind(decl.get("constant"), self.globals)
         self.call(Function("main"), [])
+
+    def declare_enum(self, item):
+        name = item.parts[1]
+        if name in self.enums or item.get("typeParams"):
+            raise Unsupported(f"duplicate or generic enum {name}")
+        self.enums[name] = {}
+        for variant in item.all("variant"):
+            tag = variant.parts[0]
+            fields = tuple(variant.parts[3::3])
+            if tag in self.tags or len(set(fields)) != len(fields):
+                raise Unsupported(f"duplicate case or field in {tag}")
+            self.enums[name][tag] = fields
+            self.tags[tag] = name
+            self.globals[tag] = Function(tag) if fields else Case(name, tag, ())
+
+    def check_arms(self, node, name):
+        self.offset = node.offset
+        cases = self.enums[name]
+        missing = set(cases)
+        for arm in node.all("arm"):
+            pattern = arm.get("pattern")
+            tag = pattern.parts[0]
+            if tag == "_":
+                if not arm.get("conditional"):
+                    missing.clear()
+                continue
+            if tag not in cases:
+                raise Unsupported(f"unknown {name} case: {tag}")
+            keys = [p.parts[0] for p in pattern.all("pattern")]
+            if len(keys) != len(cases[tag]):
+                raise Unsupported(f"wrong pattern arity: {tag}")
+            names = [k for k in keys if k != "_"]
+            if (len(set(names)) != len(names) or any(
+                    not k.isidentifier() or k in self.tags or k in ("true", "false")
+                    for k in names) or any(len(p.parts) > 1 for p in pattern.all("pattern"))):
+                raise Unsupported("expected distinct bindings or _ in case pattern")
+            if not arm.get("conditional"):
+                missing.discard(tag)
+        if missing:
+            raise Unsupported(f"non-exhaustive match on {name}: missing {', '.join(sorted(missing))}")
+
+    def check_direct_matches(self):
+        # A single match over a declared parameter needs no local type inference.
+        for fn in self.functions.values():
+            node = fn.get("expr")
+            while node and len(node.parts) == 1 and isinstance(node.parts[0], Node):
+                node = node.parts[0]
+            if not node or node.kind != "matchExpr":
+                continue
+            subject = list(node.get("expr").words())
+            for param in fn.get("parameters").all("parameter"):
+                name = "".join(param.get("type").words())
+                if subject == [param.parts[1]] and name in self.enums:
+                    self.check_arms(node, name)
+
+    def match_expr(self, node, env):
+        value = self.expr(node.get("expr"), env)
+        if not isinstance(value, Case):
+            raise Unsupported("match currently requires an enum value")
+        self.check_arms(node, value.enum)
+        for arm in node.all("arm"):
+            pattern = arm.get("pattern")
+            if pattern.parts[0] not in ("_", value.tag):
+                continue
+            local = env.copy()
+            for key, field in zip(pattern.all("pattern"), value.fields):
+                if key.parts[0] != "_":
+                    local[key.parts[0]] = field
+            guard = arm.get("conditional")
+            if not guard or boolean(self.expr(guard, local)):
+                return self.expr(arm.get("expr"), local)
+        raise Unsupported("no matching case")
+
+    @staticmethod
+    def bind_args(name, names, args):
+        given = {}
+        for i, (key, value) in enumerate(args):
+            key = key or (names[i] if i < len(names) else None)
+            if key not in names or key in given:
+                raise Unsupported(f"invalid argument to {name}: {key}")
+            given[key] = value
+        return given
 
     def call(self, fn, args):
         if not isinstance(fn, Function):
@@ -145,6 +241,13 @@ class Machine:
             return Function(fn.name, tuple(args))
         name = fn.name
         values = [v for _, v in args]
+        if name in self.tags:
+            enum = self.tags[name]
+            fields = self.enums[enum][name]
+            given = self.bind_args(name, fields, args)
+            if len(given) != len(fields):
+                raise Unsupported(f"missing argument to {name}")
+            return Case(enum, name, tuple(given[key] for key in fields))
         if name in self.aliases:
             self.conditions(self.aliases[name], dict(self.globals, value=values[0]))
             return values[0]
@@ -161,12 +264,7 @@ class Machine:
         f = self.functions[name]
         params = f.get("parameters").all("parameter")
         names = [p.parts[1] for p in params]
-        given = {}
-        for i, (key, value) in enumerate(args):
-            key = key or (names[i] if i < len(names) else None)
-            if key not in names or key in given:
-                raise Unsupported(f"invalid argument to {name}: {key}")
-            given[key] = value
+        given = self.bind_args(name, names, args)
         env = self.globals.copy()
         for p, key in zip(params, names):
             if key not in given and not p.get("expr"):
@@ -262,6 +360,12 @@ class Machine:
                 if isinstance(value, Result) and key == "orElse":
                     fallback = self.arguments(next(rest), env)[0][1]
                     value = fallback if value.error else value.value
+                elif isinstance(key, str) and key in self.functions and not (
+                        isinstance(value, TupleValue) and key in value.labels):
+                    args = next(rest, None)
+                    if not isinstance(args, Node) or args.kind != "arguments":
+                        raise Unsupported(f"expected arguments after .{key}")
+                    value = self.call(Function(key), [(None, value)] + self.arguments(args, env))
                 elif isinstance(value, TupleValue):
                     value = value.items[value.labels.index(key)]
                 elif value == Function("String") and key == "format":
@@ -279,6 +383,8 @@ class Machine:
     def expr(self, node, env):
         k, p = node.kind, node.parts
         self.offset = node.offset
+        if k == "matchExpr":
+            return self.match_expr(node, env)
         if k == "nameUse":
             if node.get("genericCall"):
                 raise Unsupported("explicit type arguments")

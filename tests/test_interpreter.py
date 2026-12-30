@@ -22,6 +22,7 @@ class InterpreterTests(unittest.TestCase):
         expected = {
             "status": ["HP 10/10; OK", "HP 5/10; LOW", "HP 0/10; KO",
                        "Knight: LOW", "値を埋め込む例は {hp}"],
+            "delivery": ["pending", "UF-42"],
             "numbers": ["true", "true", "true", "-3", "2"],
             "effects": ["0.5", "0", "0.25", "3", "-1"],
             "tuples": ["4", "3", "2", "-4", "3"],
@@ -31,6 +32,58 @@ class InterpreterTests(unittest.TestCase):
             with self.subTest(name=name):
                 program = (ROOT / "examples" / (name + ".uf")).read_text(encoding="utf-8")
                 self.assertEqual(run(program, debug=True), lines)
+
+    def test_missing_case_before_main(self):
+        src = (ROOT / "examples/delivery.uf").read_text(encoding="utf-8")
+        src = src.replace(",\n    Failed(reason) => reason", "")
+        with self.assertRaisesRegex(Unsupported, "missing Failed"):
+            run(src.replace("println(first.describe());", "println(badName);"))
+
+    def test_guards_and_named_fields(self):
+        src = """
+            enum Reply { Waiting, Data(int id, String text) }
+            String show(Reply r) = match (r) {
+                Data(i, t) if i > 0 => $"{i}: {t}",
+                Data(_, _) => "invalid",
+                _ => "waiting"
+            };
+            void main() {
+                println(Data(text: "hello", id: 4).show());
+                println(show(Data(0, "unused")));
+                println(Waiting.show());
+            }
+        """
+        self.assertEqual(run(src), ["4: hello", "invalid", "waiting"])
+
+    def test_guard_does_not_cover_case(self):
+        with self.assertRaisesRegex(Unsupported, "missing B"):
+            run("""
+                enum E { A, B(int n) }
+                int get(E x) = match (x) { A => 0, B(i) if i > 0 => i };
+                void main() {}
+            """)
+
+    def test_enum_diagnostics(self):
+        for arm, message in [("B => 2", "arity"), ("C => 2", "unknown"),
+                             ("B(i, i) => 2", "distinct")]:
+            with self.subTest(arm=arm), self.assertRaisesRegex(Unsupported, message):
+                run("enum E { A, B(int x, int y) }\n"
+                    "int f(E x) = match (x) { A => 1, " + arm + " };\nvoid main() {}")
+        with self.assertRaisesRegex(Unsupported, "missing argument"):
+            run("enum E { B(int x) }\nvoid main() {\n _ = B();\n}")
+
+    def test_match_branch_scope_and_laziness(self):
+        self.assertEqual(run("""
+            enum E { A, B(int x) }
+            void main() {
+                int n = 42;
+                auto value = B(7);
+                println(match (value) { A => 1 / 0, B(n) => n });
+                println(n);
+                println(B(7) == B(7));
+                println(B(7) == B(8));
+            }
+        """), ["7", "42", "true", "false"])
 
     def test_changed_input(self):
         program = (ROOT / "examples/status.uf").read_text(encoding="utf-8")
