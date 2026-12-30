@@ -4,7 +4,7 @@ enum Delivery {
     Failed(String reason)
 }
 
-String describe(Delivery state) ! pure = match (state) {
+String describe(Delivery state) where pure = match (state) {
     Pending => "pending",
     Sent(id) => id,
     Failed(reason) => reason

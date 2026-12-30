@@ -66,14 +66,20 @@ where x > 0;  ;; コンパイルエラー
 
 ## 関数の入口と出口
 
+[clamp](../examples/constraints.uf) は x を指定した範囲に収めます。この例では Comparable<T> が提供する比較は全順序を定め、外部効果も失敗もない（`where effect {}`）と仮定します。
+
 ```text
-int clamp(int x, int low, int high) ! pure
+T clamp<T>(T x, T low, T high)
+    where T: Comparable<T>
+    where pure
     where low <= high
     where low <= result <= high
     = x < low ? low : (x > high ? high : x);
 ```
 
-- where は複数回書けます。関数では型制約、事前条件、事後条件の順に並べます。効果の明示指定がある場合は where の前に置きます。
+`clamp(15, 0, 10)` では T は int です。コンパイル時に型と純粋性を確認します。入口で 0 <= 10 が成立し、本体が 10 を選び、出口で 0 <= 10 <= 10 が成立するので 10 を返します。`clamp(5, 10, 0)` は入口で失敗します。
+
+- where は複数回書けます。関数では型制約、[効果の上限](forms.md)、事前条件、事後条件の順に並べます。
 - 値条件のうち、戻り値を指す result を参照する節全体が事後条件です。入口で保証したい条件は別の節に書きます。void に result は使えません。
 - result は関数の制約内、value は独立型の制約内だけの特別な名前です。関数の引数名 result と衝突する場合は診断します。通常の本体ではどちらも変数名に使えます。
 - 引数、初期値、戻り値の式は一度だけ評価します。制約は束縛済みの値を読みます。部分適用では固定引数を生成時に評価し、事前条件は実際の呼び出し時に検査します。
@@ -83,7 +89,7 @@ int clamp(int x, int low, int high) ! pure
 
 ```text
 distinct type NonZeroInt = int where value != 0;
-rat reciprocal(NonZeroInt n) ! pure = 1 / int(n);
+rat reciprocal(NonZeroInt n) where pure = 1 / int(n);
 ```
 
 NonZeroInt(0) は構築に失敗します。構築済みの値はそのまま渡せます。int(n) は基底値を明示的に取り出す変換です。無検査で逆方向に変換することはできません。型エイリアス type に追加の値条件は付けません。

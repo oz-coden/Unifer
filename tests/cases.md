@@ -28,6 +28,9 @@
 | 上の値を resize(5) で更新 | InvariantViolation。変更前の値は有効 |
 | 同時に hp = 150、maxHp = 200 に更新 | 成功。途中の状態では検査しない |
 | clamp(15, 0, 10) | 10 |
+| clamp(5, 3, 3) | 3 |
+| Comparable<T> を満たさない型で clamp を呼ぶ | 型制約違反 |
+| where pure と where effect Failure を併記 | 効果上限の重複で拒否 |
 | try clamp(5, 10, 0) | 本体実行前に失敗し Err |
 | clamp の本体だけを x に変え、clamp(15, 0, 10) | 出口で ConstraintViolation |
 | try NonZeroInt(0) | Err。除算は実行されない |
@@ -53,7 +56,7 @@
 |---|---|
 | new Player(_) を取得 | 取得時には Player の初期化を実行しない |
 | Player(new, 100) | new を値として使えないため拒否 |
-| ! pure の関数に Console を追加 | ! Failure と同様に拒否 |
+| where pure の関数に Console を追加 | where effect Failure と同様に拒否 |
 | [配送状態](../examples/delivery.uf)の describe | pending、UF-42 の順に出力 |
 | describe から Failed の枝を削除 | 網羅性エラー |
 | クラス内の独立した where を旧キーワード invariant に変更 | 構文エラー |

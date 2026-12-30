@@ -8,9 +8,9 @@ class Player {
         this.hp = maxHp;
     }
 
-    public int getHp() ! pure = hp;
+    public int getHp() where pure = hp;
 
-    public Player damage(nat amount) ! pure =
+    public Player damage(nat amount) where pure =
         this.with(hp: max(0, hp - amount));
 }
 

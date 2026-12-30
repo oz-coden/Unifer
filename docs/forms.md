@@ -1,6 +1,6 @@
 # 構築・効果・列挙型
 
-仕様草案。コンストラクタの部分適用と後置の `! pure` は暫定表記です。
+仕様草案。コンストラクタの部分適用は暫定表記です。
 
 ## new と部分適用
 
@@ -17,20 +17,22 @@ auto c = makePlayer(100);
 
 部分適用で固定した引数は関数を作る時点で評価します。インスタンスの生成、初期化と不変条件の検査は呼び出すたびに行い、その失敗は呼び出し側に伝播します。型変換の int(x) や列挙型のケース構築には new を要求しません。
 
-## 効果は引数リストの後に置く
+## where による効果の上限
 
 ```text
-rat divide(int x, int y) ! pure = x / y;
-rat ratio(int x, int y) ! Failure where y != 0 = x / y;
-int identity(int x) ! {} = x;
+rat divide(int x, int y) where pure = x / y;
+rat ratio(int x, int y) where effect Failure where y != 0 = x / y;
+int identity(int x) where effect {} = x;
 ```
 
 | 表記 | 許容する効果の上限 |
 |---|---|
 | 省略 | 実装から推論。抽象宣言では上限を指定しない |
-| `! pure` | `! Failure` と同じ。SideEffect を許さない |
-| `! DivisionByZero` | 指定した失敗とその派生だけ |
-| `! {}` | 副作用も失敗も許さない |
+| `where pure` | `where effect Failure` と同じ。SideEffect を許さない |
+| `where effect DivisionByZero` | 指定した失敗とその派生だけ |
+| `where effect {}` | 副作用も失敗も許さない |
+
+効果の上限は関数ごとに一つだけ指定できます。複数の効果を許す場合は `where effect {FileRead, ConstraintViolation}` のように列挙します。条件の検査で起こり得る失敗も上限に含めます。
 
 上限と推論結果は区別します。divide のゼロ除算は許容され、ratio は本体の評価前に条件違反で失敗できます。pure は無失敗や停止の保証を意味しません。効果はオーバーロードの選択に使いません。
 

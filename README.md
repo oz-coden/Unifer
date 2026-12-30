@@ -5,7 +5,7 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 **設計段階** — このリポジトリには仕様草案と検討用のコード例を収録しています。コンパイラや実行環境はまだありません。
 
 ```text
-rat mean(int a, int b) ! pure = (a + b) / 2;
+rat mean(int a, int b) where pure = (a + b) / 2;
 
 void main() {
     println(mean(1, 2) === 1.5);
