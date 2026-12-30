@@ -1,0 +1,22 @@
+;; 戦闘ログに表示する最大 HP。
+const int MAX_HP = 5 * 2;
+
+;; HP に応じて表示する状態を決める。
+;; @param hp 現在の HP
+;; @param limit 最大 HP
+String status(int hp, int limit = MAX_HP)
+    where limit > 0
+    where hp in 0..limit
+    = hp == 0 ? "KO" : (hp * 2 <= limit ? "LOW" : "OK");
+
+void main() {
+    const int step = MAX_HP // 2;
+    foreach (int i in 0..2) {
+        int hp = MAX_HP - step * i;
+        println($"HP {hp}/{MAX_HP}; {status(hp: hp)}");
+    }
+
+    auto state = status(limit: 20, hp: 7);
+    println(String.format("{0}: {1}", "Knight", state));
+    println($"値を埋め込む例は \{hp\}"); 波括弧をそのまま表示
+}

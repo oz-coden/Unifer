@@ -30,6 +30,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 
 | ファイル | 読みどころ |
 |---|---|
+| [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |
 | [tuples.uf](examples/tuples.uf) | 複数戻り値・名前付きタプル・分解 |
 | [constraints.uf](examples/constraints.uf) | 範囲の検査・非ゼロ整数・失敗の捕捉 |

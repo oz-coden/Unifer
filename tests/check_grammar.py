@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RULES = {}
 LITERALS = set()
 PAIRS = {"(": ")", "[": "]", "{": "}"}
-BUILTINS = {"ID", "INT", "REAL", "STRING", "RESULT"}
+BUILTINS = {"ID", "INT", "REAL", "STRING", "RESULT", "DOC", "FBEGIN", "FTEXT", "FEND"}
 references = set()
 
 
@@ -59,7 +59,7 @@ if unknown:
 # Keep > as individual tokens. A shift consumes two contiguous tokens.
 operators = sorted((s for s in LITERALS if not s.isalpha() and s != ">>"), key=len, reverse=True)
 lexer = re.compile(
-    r'(?P<skip>\s+)|(?P<end>;[^\r\n]*)|(?P<STRING>"(?:[^"\\\r\n]|\\["\\nrt])*")'
+    r'(?P<skip>\s+)|(?P<end>;[^\r\n]*)|(?P<STRING>"(?:[^"\\\r\n]|\\["\\nrt{}])*")'
     r'|(?P<REAL>[0-9]+(?:\.[0-9]+(?:f32|f64)?|f32|f64))'
     r'|(?P<INT>[0-9]+)|(?P<ID>[a-zA-Z_][a-zA-Z_0-9]*)'
     r'|(?P<op>' + '|'.join(map(re.escape, operators)) + ')'
@@ -70,24 +70,65 @@ def location(source, i):
     return f"{source.count(chr(10), 0, i)+1}:{i-source.rfind(chr(10), 0, i)}"
 
 
-def check(source, start="program"):
+fragment = re.compile(r'(?:[^"{}\\\r\n]|\\["\\nrt{}])+')
+
+def tokenize(source):
+    # Each frame counts braces in an embedded expression. Zero means text.
+    frames = []
     tokens = []
     i = 0
     while i < len(source):
+        if frames and frames[-1] == 0:
+            if source[i] == '"':
+                tokens.append(('"', "FEND", i))
+                frames.pop()
+                i += 1
+            elif source[i] == "{":
+                tokens.append(("{", "lit", i))
+                frames[-1] = 1
+                i += 1
+            else:
+                text = fragment.match(source, i)
+                if not text:
+                    raise SyntaxError(f"{location(source, i)} invalid interpolated text")
+                tokens.append((text.group(), "FTEXT", i))
+                i = text.end()
+            continue
+        if source.startswith('$"', i):
+            frames.append(0)
+            tokens.append(('$"', "FBEGIN", i))
+            i += 2
+            continue
         m = lexer.match(source, i)
         if not m:
             raise SyntaxError(f"{location(source, i)} unknown token {source[i:i+12]!r}")
         word = m.group()
+        if frames:
+            if "\n" in word or "\r" in word or m.lastgroup == "end":
+                raise SyntaxError(f"{location(source, i)} unexpected line end in interpolation")
+            if word == "{":
+                frames[-1] += 1
+            elif word == "}":
+                frames[-1] -= 1
         if m.lastgroup == "end":
             # Leading semicolons start comment-only lines, even inside a multiline expression.
             line_start = max(source.rfind("\n", 0, i), source.rfind("\r", 0, i)) + 1
             if source[line_start:i].strip():
                 tokens.append((";", "lit", i))
+            elif word.startswith(";;"):
+                tokens.append((word, "DOC", i))
         elif m.lastgroup != "skip":
             category = "lit" if word in LITERALS else m.lastgroup
             tokens.append((word, category, i))
         i = m.end()
 
+    if frames:
+        raise SyntaxError("unclosed interpolation")
+    return tokens
+
+
+def check(source, start="program"):
+    tokens = tokenize(source)
     n = len(tokens)
     farthest = 0
 
@@ -191,6 +232,20 @@ def regression():
         "int g() = a.f<T, U>(x, y);",
         "int g() = outer(f<A, B>(x));",
         "int g() = a < b >> (c);",
+        ';; example\n;; @param x value\nint f(int x) = x; ordinary',
+        'int f() = 1;; ordinary',
+        'String s() = "{x};";',
+        r'String s() = $"\\ \{x\} {a + b};";',
+        'String s() = $"{f(";", 1)}";',
+        'String s() = $"{match (x) { A => 1, B => 2 }}";',
+        'String s() = $"{f($"inner {x}")}";',
+        'String s() = String.format("{1}: {0}", a, b);',
+        'const int n = twice(3);',
+        'bool ok(int n) = n in 0..limit - 1;',
+        'void f() {\n foreach (int i in 1..3) {\n print(i);\n }\n}',
+        'int f() = g(1, y: 2, z: 3);',
+        'void f() {\n auto k = new Knight(strength: 20);\n}',
+        'void f() {\n auto g = f(x: _, y: 2);\n}',
     ]
     invalid = [
         "int f() = 1", "int f() { return 1; }",
@@ -205,6 +260,16 @@ def regression():
         "int g() = f<>(x);", "int f() = 1\n; comment",
         "void f() { foreach (int x in xs) print(x);\n}",
         "void f() { auto a = ;\n}", "void f() {",
+        ';; orphan',
+        'String s() = $"{}";',
+        'String s() = $"{x";',
+        'String s() = $"x}";',
+        'String s() = $"{a + }";',
+        'String s() = $"not closed;',
+        'int f() = g(x: 1, 2);',
+        'int f() = g(x: );',
+        'const int n;',
+        'bool ok() = x in 1..2..3;',
     ]
     if check("void f() {\n attack(); heal();\n}") != check("void f() {\n attack();\n}"):
         raise AssertionError("text after semicolon was tokenized")

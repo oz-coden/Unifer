@@ -146,3 +146,26 @@
 | 既定式が readNumber() のとき、部分適用して2回呼ぶ | 生成時の読み取りは0回、省略した呼び出しごとに1回。明示すれば0回 |
 | f(int) と f(int, int = 0) に f(1) | 前者を選択 |
 | f(int, int = 0) と f(int, bool = false) に f(1) | 同順位で曖昧なため拒否 |
+
+## HP 表示と定数
+
+[status.uf](../examples/status.uf) の期待出力は次のとおりです。
+
+```text
+HP 10/10; OK
+HP 5/10; LOW
+HP 0/10; KO
+Knight: LOW
+値を埋め込む例は {hp}
+```
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| status の直前のドキュメントコメント | 説明と 2 つの引数に関する 3 行を保持 |
+| `status(5, hp: 7)` | hp の重複で拒否 |
+| `status(limit: 10)` | 必須の hp がなく拒否 |
+| `status(hp: 11)` | 事前条件違反 |
+| `3 in 3..3` と `3 in 3..2` | 真と偽 |
+| `const rat bad = 1 / 0;` | 定数の評価失敗としてコンパイル時に拒否 |
+| `const int bad = readNumber();` で入力が必要 | 外部効果を必要とするため拒否 |
+| `String.format("{1}", 7)` | FormatError |
