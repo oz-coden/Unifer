@@ -159,6 +159,24 @@ class Checker:
     def bindings(self, typ):
         return dict(zip(self.variables[typ.name], typ.args)) if isinstance(typ, Nominal) else {}
 
+    def as_base(self, typ, owner):
+        """Substitute each inheritance edge, including renamed parameters."""
+        name = base(typ)
+        if name == owner:
+            return typ
+        if name not in self.classes:
+            return None
+        decl = self.vm.objects.decls[name]
+        for ref in self.vm.objects.bases(decl):
+            parent = substitute(typename(ref), self.bindings(typ))
+            found = self.as_base(parent, owner)
+            if found is not None:
+                return found
+        return None
+
+    def owner_bindings(self, typ, owner):
+        return self.bindings(self.as_base(typ, owner))
+
     def fits(self, want, got):
         if want is None or got is None:
             return True
@@ -171,6 +189,9 @@ class Checker:
             return False
         if want == "int" and got == "nat":
             return True
+        if base(want) in self.classes and base(got) in self.classes and base(want) != base(got):
+            projected = self.as_base(got, base(want))
+            return projected is not None and self.fits(want, projected)
         if isinstance(want, Nominal) and isinstance(got, Nominal):
             # A case such as None carries no evidence about the missing type.
             return (want.name == got.name and len(want.args) == len(got.args)
@@ -223,6 +244,8 @@ class Checker:
                 choices = tuple({id(fn): fn for fn in left.targets() + right.targets()}.values())
             return Signature(common.inputs, common.output, alternatives=choices)
         if isinstance(common, Nominal):
+            left = self.as_base(left, common.name)
+            right = self.as_base(right, common.name)
             return Nominal(common.name, tuple(
                 b if a is None else a if b is None else self.join(node, a, b)
                 for a, b in zip(left.args, right.args)))
@@ -297,8 +320,10 @@ class Checker:
             layout = self.classes[name]
             self.generic = set(self.variables[name])
             this = self.instance(name, {k: k for k in self.generic})
-            env = {**self.globals, "this": this, "super": layout.parent}
-            env.update({k: self.fields[owner, k] for k, (owner, _) in layout.fields.items()})
+            parent = self.as_base(this, layout.parent) if layout.parent else None
+            env = {**self.globals, "this": this, "super": parent}
+            for k, (owner, _) in layout.fields.items():
+                env[k] = substitute(self.fields[owner, k], self.owner_bindings(this, owner))
             init = env.copy()
             if primary := d.get("primary"):
                 self.params([p.get("parameter") for p in primary.all("fieldParam")], init)
@@ -306,15 +331,7 @@ class Checker:
                 self.construct(d, layout.parent, init)
             for member in d.all("member"):
                 if f := member.get("function"):
-                    if "override" in member.parts:
-                        base = self.classes[layout.parent].methods[f.parts[1]][2]
-                        expected = typename(base.get("type"))
-                        actual = typename(f.get("type"))
-                        if expected is None or actual is None:
-                            self.fail(f, "unsupported override return type")
-                        if expected != actual and not (expected in self.classes and
-                                actual in self.classes and self.fits(expected, actual)):
-                            self.fail(f, f"incompatible override return: expected {expected}, got {actual}")
+                    self.check_override(this, f)
                     self.function(f, env)
                 if ctor := member.get("constructor"):
                     self.function(ctor, env)
@@ -325,6 +342,28 @@ class Checker:
                 self.conditions(member, env)
         self.owner = None
         self.generic = set()
+
+    def check_override(self, this, fn):
+        def shape(method, mapping):
+            generics = method.get("typeParams")
+            params = []
+            for param in method.get("parameters").all("parameter"):
+                default = param.get("expr")
+                params.append((param.parts[1], substitute(typename(param.get("type")), mapping),
+                               tuple(default.words()) if default else ()))
+            return (generics.parts if generics else []), params
+
+        for owner, previous in self.vm.objects.parents.get(id(fn), ()):
+            mapping = self.owner_bindings(this, owner)
+            if shape(previous, mapping) != shape(fn, {}):
+                self.fail(fn, f"incompatible parameters for {fn.parts[1]}")
+            expected = substitute(typename(previous.get("type")), mapping)
+            actual = typename(fn.get("type"))
+            if expected is None or actual is None:
+                self.fail(fn, "unsupported override return type")
+            if expected != actual and not (base(expected) in self.classes and
+                    base(actual) in self.classes and self.fits(expected, actual)):
+                self.fail(fn, f"incompatible override return: expected {expected}, got {actual}")
 
     def params(self, params, env):
         seen = set()
@@ -360,6 +399,9 @@ class Checker:
             if result == "void" and "return" in c.words():
                 self.fail(c, "void has no return value")
             self.condition(c, {**env, "return": result})
+        if self.vm.objects.is_abstract(fn):
+            self.generic = outer
+            return
         if expr := fn.get("expr"):
             self.require(expr, result, self.infer(expr, env))
         elif not self.block(fn.get("block"), env, result) and result != "void":
@@ -430,7 +472,7 @@ class Checker:
             self.fail(node, f"unknown field {receiver}.{key}")
         owner, visibility = fields[key]
         self.vm.objects.visible(owner, visibility, self.owner)
-        return substitute(self.fields[owner, key], self.bindings(receiver))
+        return substitute(self.fields[owner, key], self.owner_bindings(receiver, owner))
 
     def element(self, node, seq):
         if seq is None:
@@ -519,6 +561,8 @@ class Checker:
         decl = self.vm.objects.decls.get(name)
         if not decl:
             self.fail(node, f"unknown class {name}")
+        if node.kind == "creation" and name in self.vm.objects.abstract:
+            self.fail(node, f"cannot instantiate abstract type {name}")
         params = []
         if primary := decl.get("primary"):
             params = [p.get("parameter") for p in primary.all("fieldParam")]
@@ -580,9 +624,11 @@ class Checker:
             return
         if pattern in variables:
             mapping.setdefault(pattern, actual)
-        elif isinstance(pattern, Nominal) and isinstance(actual, Nominal) and pattern.name == actual.name:
-            for a, b in zip(pattern.args, actual.args):
-                self.solve(node, a, b, variables, mapping)
+        elif isinstance(pattern, Nominal):
+            projected = self.as_base(actual, pattern.name)
+            if isinstance(projected, Nominal):
+                for a, b in zip(pattern.args, projected.args):
+                    self.solve(node, a, b, variables, mapping)
         elif isinstance(pattern, Applied) and isinstance(actual, Applied):
             self.solve(node, pattern.item, actual.item, variables, mapping)
         elif isinstance(pattern, Product) and isinstance(actual, Product):
@@ -746,8 +792,8 @@ class Checker:
         outer = {}
         if base(receiver) in self.classes and key in self.classes[base(receiver)].methods:
             self.vm.offset = node.offset
-            _, fn = self.vm.objects.resolve_method(base(receiver), key, self.owner)
-            outer = self.bindings(receiver)
+            owner, fn = self.vm.objects.resolve_method(base(receiver), key, self.owner)
+            outer = self.owner_bindings(receiver, owner)
         elif receiver is None and key in self.vm.tags:
             fields = self.vm.enums[self.vm.tags[key]][key]
             if not fields:
@@ -895,6 +941,10 @@ class Checker:
                             self.calls[id(args_node)] = ("String.format", args)
                             value = "String"
                         elif value is not None:
+                            if tuple(atom.words()) == ("super",) and base(value) in self.classes:
+                                method = self.classes[base(value)].methods.get(label)
+                                if method and self.vm.objects.is_abstract(method[2]):
+                                    self.fail(member, f"cannot call abstract method {label}")
                             value = self.call(args_node, label, args, env, value)
             else:
                 args = self.arguments(suffix, env)
@@ -987,6 +1037,8 @@ class Checker:
                 if word.endswith(("f32", "f64")):
                     self.fail(node, "floating-point literals are not implemented")
                 return "rat"
+            if word == "super" and not env.get("super"):
+                self.fail(node, "no superclass")
             return env.get(word)
         if k == "lambda":
             return self.lambda_type(node, env)

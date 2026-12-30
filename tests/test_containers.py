@@ -61,7 +61,7 @@ class Containers(unittest.TestCase):
             self.reject(BOX + src, 'type arguments')
         self.reject(BOX + main('auto b = new Box<Unknown>(1);'), 'unknown type argument')
         self.reject('enum Bad<T, T> { Empty }', 'duplicate')
-        self.reject(BOX + 'class Other extends Box<int>(0) {}', 'inheritance')
+        self.reject(BOX + 'class Other extends Box<int, String>(0) {}', 'type arguments')
 
     def test_custom_enum(self):
         src = EITHER + '''T choose<T>(Either<T, T> e) = match (e) {

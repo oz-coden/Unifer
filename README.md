@@ -61,14 +61,14 @@ Knight: LOW
 
 | 対応状況 | サンプル |
 |---|---|
-| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers、arrays、locals |
+| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers、arrays、locals、dispatch |
 | オフライン応答を使って出力を確認 | tasks |
 
 [インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。トップレベルとローカルの const は実行前に評価します。
-- ジェネリッククラスを含む継承、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+- インターフェース同士の継承、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
 
 ### 非同期タスクを試す
 
@@ -212,6 +212,28 @@ python3 unifer.py examples/battle.uf
 
 試作版では通常のコンストラクタは public の 1 個までで、本体は this.field への初期代入だけを扱います。親への引数は extends で指定します。コンストラクタのオーバーロード、型を省略した new、派生型の契約に関する静的な証明は未対応です。
 
+### インターフェースと抽象クラス
+
+`python3 unifer.py examples/dispatch.uf` は `[Award]` と `42` を順に出力します。[サンプル](examples/dispatch.uf)では 1 つの Award を Named と Scored の両方として扱います。Scored の doubled はデフォルト実装で、呼び出し先の score は抽象クラス Entry が実装します。最終的な点数は Award の points から得ます。
+
+```java
+interface Scored {
+    int score() where {};
+    int doubled() = score() * 2;
+}
+
+sealed abstract class Entry<T>(protected T value) implements Scored permits Award {
+    public abstract int points() where {};
+    public override int score() = points();
+}
+
+class Award(int n) extends Entry<int>(n) {
+    public override int points() = value;
+}
+```
+
+クラスの継承は単一です。implements で複数のインターフェースを列挙できます。型引数は継承関係に沿って置き換えられます。sealed の直後に続くクラスまたはインターフェースは、permits に記載した型だけが直接継承・実装できます。[宣言と衝突解決の規則](docs/forms.md)も参照してください。
+
 ### ジェネリッククラスと列挙型
 
 [標準ライブラリ](stdlib/core.uf) の `Option<T>` と `Result<T, E>` は起動時に読み込まれます。`Some`、`None`、`Ok`、`Err` は通常の列挙型のケースです。独自の enum を定義するときは、この 4 つと異なるケース名を使います。
@@ -270,6 +292,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 |---|---|
 | [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
+| [dispatch.uf](examples/dispatch.uf) | デフォルト実装、抽象クラス、sealed、型引数を伴う継承 |
 | [locals.uf](examples/locals.uf) | 型の別名・ローカル関数・ブロックラムダ・typeOf |
 | [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |
 | [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |

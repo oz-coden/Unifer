@@ -8,6 +8,9 @@ from grammar.parser import ROOT, RULES, check
 
 def regression():
     valid = [
+        'interface Sized { int size();\n bool empty() = size() == 0;\n}',
+        'sealed abstract class A<T> implements I<T>, J permits B { abstract T get();\n}',
+        'class B extends A<int>() { override int get() = 1;\n}',
         "Array<Array<int, 2>> grid() = [[1, 2]];",
         "Result<int, A | B> f() = try read();",
         "int f(int x) = x >> 2;",
@@ -52,6 +55,9 @@ def regression():
         'void f() {\n auto g = f(x: _, y: 2);\n}',
     ]
     invalid = [
+        'class C implements {}',
+        'sealed class A permits {}',
+        'class B extends A, C {}',
         "int f() = 1", "int f() { return 1; }",
         "int f() = a > > b;", "Array<Array<int> f() = [];",
         "void f() { where x > 0;\n}", "int f() where {IO,} = 1;",

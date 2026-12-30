@@ -79,7 +79,7 @@ class Session:
         try:
             root = Node("program", declarations.copy(), 0)
             extra = None if declaration else entry
-            checker = vm.resolve(root, extra)
+            checker = vm.resolve(root, extra, interactive=True)
             if not declaration:
                 checker.check_type_uses(entry)
                 if expr:

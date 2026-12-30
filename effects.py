@@ -95,17 +95,15 @@ class Effects:
         self.entries = {}
         self.names = {}
         self.summaries = {}
-        self.overrides = {}
+        self.overrides = self.vm.objects.parents
         self.checking = False
         self.defaults = set()
 
-    def register(self, name, fn, parent=None):
+    def register(self, name, fn):
         key = id(fn)
         self.entries[key] = fn
         self.names[key] = name
         self.summaries[key] = set()
-        if parent:
-            self.overrides[key] = id(parent)
 
     def run(self):
         for name, fn in self.vm.functions.items():
@@ -114,11 +112,9 @@ class Effects:
             self.register(f"{fn.parts[1]}@{fn.offset}", fn)
         for name, layout in self.types.classes.items():
             self.register("new " + name, self.vm.objects.decls[name])
-            base = self.types.classes.get(layout.parent)
             for key, (owner, _, fn) in layout.methods.items():
                 if owner == name:
-                    parent = base.methods[key][2] if base and key in base.methods else None
-                    self.register(name + "." + key, fn, parent)
+                    self.register(name + "." + key, fn)
         # Iterate to a least fixed point, including mutual recursion and virtual calls.
         changed = True
         while changed:
@@ -151,13 +147,13 @@ class Effects:
                 excess = sorted(e for e in self.summaries[key] if not covered(e, limit))
                 if excess:
                     self.types.fail(fn, f"{self.names[key]} exceeds effect bound: {', '.join(excess)}")
-        return {self.names[k]: sorted(v) for k, v in self.summaries.items()}
+        hidden = {"new " + name for name in self.vm.objects.abstract}
+        return {self.names[k]: sorted(v) for k, v in self.summaries.items()
+                if self.names[k] not in hidden}
 
     def lineage(self, fn):
-        yield fn
-        while id(fn) in self.overrides:
-            fn = self.entries[self.overrides[id(fn)]]
-            yield fn
+        for _, signature in self.vm.objects.lineage(None, fn):
+            yield signature
 
     def function(self, fn):
         facts = set()
@@ -192,7 +188,7 @@ class Effects:
             ctor = constructor(fn)
             if ctor:
                 effects.update(self.visit(ctor.get("block"), facts.copy()))
-        else:
+        elif not self.vm.objects.is_abstract(fn):
             effects.update(self.visit(fn.get("block") or fn.get("expr"), facts.copy()))
         for c in post:
             self.condition(c, facts)
@@ -277,9 +273,14 @@ class Effects:
             body = target.get("expr") or target.get("block")
             return self.visit(body, set()) if body else {"UnknownCall"}
         effects = set(self.summaries[id(target)])
+        concrete = target.kind != "function" or not self.vm.objects.is_abstract(target)
         for child in self.overrides:
-            if any(id(sig) == id(target) for sig in self.lineage(self.entries[child])):
+            if any(sig is target for sig in self.lineage(self.entries[child])):
+                concrete |= not self.vm.objects.is_abstract(self.entries[child])
                 effects.update(self.summaries[child])
+        if not concrete:
+            limit = bounds(target)
+            effects.update(limit if limit is not None else {"UnknownCall"})
         params = parameters(target)
         supplied = {k or params[i].parts[1]: arg for i, (k, (arg, _)) in enumerate(args)
                     if i < len(params)}

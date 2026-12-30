@@ -49,12 +49,80 @@ class Objects:
         self.vm = machine
         self.decls = {}
         self.layouts = {}
+        self.interfaces = set()
+        self.abstract = set()
+        self.parents = {}
+        self.permitted = {}
 
     def declare(self, decl):
         name = decl.parts[1]
         if name in self.decls:
             raise Unsupported(f"duplicate class {name}")
+        head = set(decl.get("classHead").words())
+        interface = "interface" in head
+        if interface:
+            self.interfaces.add(name)
+            if decl.get("primary") or decl.get("namedType") or decl.get("interfaces"):
+                raise Unsupported("interfaces cannot have constructors or base types")
+        if interface or "abstract" in head:
+            self.abstract.add(name)
+        permits = decl.get("permits")
+        if "sealed" in head:
+            if not permits:
+                raise Unsupported("sealed requires permits")
+            children = permits.parts[1::2]
+            if len(set(children)) != len(children):
+                raise Unsupported("duplicate permitted type")
+            self.permitted[name] = set(children)
+        elif permits:
+            raise Unsupported("permits requires sealed")
+        for member in decl.all("member"):
+            if proto := member.get("prototype"):
+                proto.kind = "function"
+            fn = member.get("function")
+            if interface and (not fn or access(member) != "public"):
+                raise Unsupported("interfaces contain public methods only")
+            if fn:
+                empty = self.is_abstract(fn)
+                if not interface and empty != ("abstract" in member.parts):
+                    raise Unsupported("abstract methods must omit the body")
+                if empty and (name not in self.abstract or access(member) == "private"):
+                    raise Unsupported(f"invalid abstract method {name}.{fn.parts[1]}")
+                if "abstract" in member.parts and not empty:
+                    raise Unsupported("abstract method has a body")
         self.decls[name] = decl
+
+    @staticmethod
+    def is_abstract(fn):
+        return not (fn.get("block") or fn.get("expr"))
+
+    def lineage(self, owner, fn, seen=None):
+        if seen is None:
+            seen = set()
+        if id(fn) in seen:
+            return
+        seen.add(id(fn))
+        yield owner, fn
+        for base, parent in self.parents.get(id(fn), ()):
+            yield from self.lineage(base, parent, seen)
+
+    def check_permits(self, interactive):
+        for base, allowed in self.permitted.items():
+            for child in allowed:
+                decl = self.decls.get(child)
+                if decl is None:
+                    if interactive:
+                        continue  # A later REPL entry may declare this child.
+                    raise Unsupported(f"unknown permitted type {child}")
+                if base not in [t.parts[0] for t in self.bases(decl)]:
+                    raise Unsupported(f"{child} does not directly inherit {base}")
+
+    @staticmethod
+    def bases(decl):
+        if parent := decl.get("namedType"):
+            yield parent
+        if interfaces := decl.get("interfaces"):
+            yield from interfaces.all("namedType")
 
     def layout(self, name, path=()):
         if name in self.layouts:
@@ -64,13 +132,35 @@ class Objects:
         decl = self.decls[name]
         parent = decl.get("namedType")
         base = parent.parts[0] if parent else None
-        if base and (decl.get("typeParams") or parent.all("typeArg") or
-                     (base in self.decls and self.decls[base].get("typeParams"))):
-            raise Unsupported("generic class inheritance")
+        if base in self.interfaces:
+            raise Unsupported(f"use implements for interface {base}")
+        for target in self.bases(decl):
+            key = target.parts[0]
+            if key in self.permitted and name not in self.permitted[key]:
+                raise Unsupported(f"{name} is not permitted by sealed {key}")
         inherited = self.layout(base, path + (name,)) if base else Layout(None, {}, {}, [])
         fields = inherited.fields.copy()
         methods = inherited.methods.copy()
         checks = inherited.checks.copy()
+        candidates = {k: [method] for k, method in methods.items()}
+        implemented = set()
+        ancestor = base
+        while ancestor:
+            refs = self.decls[ancestor].get("interfaces")
+            if refs:
+                implemented.update(ref.parts[0] for ref in refs.all("namedType"))
+            ancestor = self.layouts[ancestor].parent
+        if interfaces := decl.get("interfaces"):
+            for ref in interfaces.all("namedType"):
+                interface = ref.parts[0]
+                if interface not in self.interfaces or interface in implemented:
+                    raise Unsupported(f"unknown or duplicate interface {interface}")
+                implemented.add(interface)
+                for key, method in self.layout(interface, path + (name,)).methods.items():
+                    if key in fields:
+                        raise Unsupported(f"field conflicts with interface method {key}")
+                    candidates.setdefault(key, []).append(method)
+                    methods.setdefault(key, method)
 
         def add_field(key, node):
             if key in fields or key in methods:
@@ -94,16 +184,18 @@ class Objects:
                 key = fn.parts[1]
                 if key in fields or (key in methods and methods[key][0] == name):
                     raise Unsupported(f"duplicate method {key}")
-                if ("override" in member.parts) != (key in methods):
+                previous = candidates.get(key, [])
+                if "override" in member.parts and not previous:
                     raise Unsupported(f"incorrect override {key}")
-                if key in methods:
-                    _, visibility, previous = methods[key]
-                    if visibility == "private" or access(member) != visibility:
-                        raise Unsupported(f"incompatible access for {key}")
-                    if list(fn.get("parameters").words()) != list(previous.get("parameters").words()):
-                        raise Unsupported(f"incompatible parameters for {key}")
+                if previous:
+                    if "override" not in member.parts and any(not self.is_abstract(f) for _, _, f in previous):
+                        raise Unsupported(f"incorrect override {key}")
+                    for _, visibility, _ in previous:
+                        if visibility == "private" or access(member) != visibility:
+                            raise Unsupported(f"incompatible access for {key}")
                     if any("return" not in c.words() for c in fn.get("contracts").all("contract")):
                         raise Unsupported(f"override cannot add preconditions: {key}")
+                    self.parents[id(fn)] = [(owner, f) for owner, _, f in previous]
                 methods[key] = (name, access(member), fn)
             elif ctor := member.get("constructor"):
                 constructors += 1
@@ -111,6 +203,11 @@ class Objects:
                     raise Unsupported(f"unsupported constructor for {name}")
             else:
                 raise Unsupported("class member")
+        for key, (owner, _, fn) in methods.items():
+            if owner != name and len(candidates.get(key, ())) > 1:
+                raise Unsupported(f"explicit override required for conflicting method {key}")
+            if name not in self.abstract and self.is_abstract(fn):
+                raise Unsupported(f"{name} must implement {key}")
         self.layouts[name] = Layout(base, fields, methods, checks)
         return self.layouts[name]
 
@@ -136,6 +233,8 @@ class Objects:
         if key not in table.methods:
             raise Unsupported(f"unknown member {start}.{key}")
         owner, fn = self.resolve_method(start, key, caller)
+        if self.is_abstract(fn):
+            raise Unsupported(f"cannot call abstract method {key}")
         return Method(instance, owner, fn)
 
     def resolve_method(self, start, key, caller):
@@ -166,6 +265,8 @@ class Objects:
     def construct(self, name, args):
         if name not in self.decls:
             raise Unsupported(f"unknown class {name}")
+        if name in self.abstract:
+            raise Unsupported(f"cannot instantiate abstract type {name}")
         fields = {}
         self.initialize(name, args, fields)
         return self.finish(name, fields)

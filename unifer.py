@@ -205,7 +205,7 @@ class Machine:
         self.constants = {}
         self.objects = Objects(self)
 
-    def resolve(self, root, entry=None):
+    def resolve(self, root, entry=None, *, interactive=False):
         """Resolve declarations and check a fresh program without evaluating it."""
         # Identical local declarations from standalone examples need no second copy.
         local = {tuple(d.words()) for d in root.parts if d.get("enumDecl")}
@@ -234,6 +234,7 @@ class Machine:
             raise Unsupported(f"conflicting enum case: {min(collisions)}")
         for name in self.objects.decls:
             self.objects.layout(name)
+        self.objects.check_permits(interactive)
         checker = Checker(self)
         checker.run(root)
         return checker
@@ -374,7 +375,7 @@ class Machine:
         if any(v is HOLE for _, v in args):
             return replace(fn, fixed=tuple(args))
         if isinstance(fn, LocalFunction):
-            return self.invoke(fn.function, args, fn.env.copy(), local=True)
+            return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
         values = [v for _, v in args]
         if name.startswith("new "):
@@ -440,17 +441,11 @@ class Machine:
             env[key] = self.label_tuple(value, typename(p.get("type")))
         return env
 
-    def invoke(self, f, args, env, local=False):
+    def invoke(self, f, args, env):
         params = f.get("parameters").all("parameter")
         env = self.parameters(f.parts[1], params, args, env)
         owner = env.get("@owner")
-        signatures = [(owner, f)]
-        while owner and not local:
-            parent = self.objects.layouts[owner].parent
-            if not parent or f.parts[1] not in self.objects.layouts[parent].methods:
-                break
-            owner, _, inherited = self.objects.layouts[parent].methods[f.parts[1]]
-            signatures.append((owner, inherited))
+        signatures = list(self.objects.lineage(owner, f))
 
         def verify(post):
             for scope, signature in reversed(signatures):

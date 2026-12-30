@@ -1,0 +1,28 @@
+interface Scored {
+    int score() where {};
+    int doubled() = score() * 2;
+}
+
+interface Named {
+    String name();
+    String label() = $"[{name()}]";
+}
+
+sealed abstract class Entry<T>(protected T value) implements Scored, Named permits Award {
+    public abstract int points() where {};
+    public override int score() = points();
+}
+
+class Award(int n) extends Entry<int>(n) {
+    public override int points() = value;
+    public override String name() = "Award";
+}
+
+int total(Scored item) where {} = item.doubled();
+String title(Named item) = item.label();
+
+void main() {
+    auto prize = new Award(21);
+    println(title(prize)); [Award]
+    println(total(prize)); 42
+}

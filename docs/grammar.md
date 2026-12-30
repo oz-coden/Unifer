@@ -73,4 +73,4 @@ python3 tests/check_grammar.py examples/battle.uf
 
 例えば `where 0 < x < return` は構文上は連鎖比較ですが、[契約の規則](where.md)では入口と出口を分離する必要があります。
 
-初版はクラス、列挙型、関数、型宣言、foreach、match、式を中心に扱います。インターフェース・抽象宣言、定数式の型引数、if 式、for・loop、try/catch、using、モジュールの詳細は対象外です。
+初版はクラス、インターフェース、抽象宣言、列挙型、関数、型宣言、foreach、match、式を中心に扱います。定数式の型引数、if 式、for・loop、try/catch、using、モジュールの詳細は対象外です。
