@@ -1,0 +1,17 @@
+class Vector(public int x, public int y) {
+    public Vector operator +(Vector other) = new Vector(x + other.x, y + other.y);
+}
+
+Vector operator *(Vector v, int k) = new Vector(v.x * k, v.y * k);
+Vector operator *(int k, Vector v) = v * k;
+
+String show(int n) = $"int {n}";
+String show(Vector v) = $"({v.x}, {v.y})";
+
+void main() {
+    auto a = new Vector(1, 2);
+    auto b = new Vector(3, 4);
+    println(show(a + b)); (4, 6)
+    println((2 * a + b * 3).show()); (11, 16)
+    println(show(a.x + b.x)); int 4
+}

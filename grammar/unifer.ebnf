@@ -1,5 +1,5 @@
 program = { declaration } ;
-declaration = { DOC } [ access ] ( constant | classDecl | enumDecl | alias | function ) ;
+declaration = { DOC } [ access ] ( constant | classDecl | enumDecl | alias | function | operatorDecl ) ;
 access = "public" | "protected" | "private" | "internal" | "package" ;
 alias = "distinct" "type" ID "=" type { condition } ";" | "type" ID "=" type ";" ;
 classDecl = classHead ID [ typeParams ] [ primary ] [ "extends" namedType [ arguments ] ] [ interfaces ] [ permits ] "{" { member } "}" ;
@@ -8,7 +8,7 @@ interfaces = "implements" namedType { "," namedType } ;
 permits = "permits" ID { "," ID } ;
 primary = "(" [ fieldParam { "," fieldParam } ] ")" ;
 fieldParam = [ access ] parameter ;
-member = condition ";" | { DOC } [ access ] ( constant | [ "override" ] [ "abstract" ] ( function | prototype ) | constructor | field ) ;
+member = condition ";" | { DOC } [ access ] ( constant | [ "override" ] [ "abstract" ] ( function | prototype | operatorDecl ) | constructor | field ) ;
 prototype = ( "void" | type ) ID [ typeParams ] parameters contracts ";" ;
 constructor = ID parameters contracts block ;
 field = type ID [ "=" expr ] { condition } ";" ;
@@ -24,6 +24,7 @@ tupleType = "(" element "," element { "," element } ")" ;
 element = type [ ID ] ;
 functionType = "(" [ type { "," type } ] ")" "->" simpleType ;
 
+operatorDecl = type "operator" ( "+" | "-" | "*" | "/" | "//" | "%" | "**" ) parameters contracts ( block | "=" expr ";" ) ;
 function = ( "void" | type ) ID [ typeParams ] parameters contracts ( block | "=" expr ";" ) ;
 parameters = "(" [ parameter { "," parameter } ] ")" ;
 parameter = type ID [ "=" expr ] ;

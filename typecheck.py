@@ -17,6 +17,12 @@ class StaticError(Unsupported):
 
 
 @dataclass(frozen=True)
+class Candidates:
+    name: str
+    fixed: tuple = field(default=(), compare=False, repr=False)
+
+
+@dataclass(frozen=True)
 class Product:
     fields: tuple
     labels: tuple = ()
@@ -313,8 +319,9 @@ class Checker:
         for decl in root.parts:
             if c := decl.get("constant") or decl.get("binding"):
                 self.binding(c, self.globals, names)
-        for fn in self.vm.functions.values():
-            self.function(fn, self.globals)
+        for group in self.vm.groups.values():
+            for fn in group:
+                self.function(fn, self.globals)
         for name, d in self.vm.objects.decls.items():
             self.owner = name
             layout = self.classes[name]
@@ -440,6 +447,8 @@ class Checker:
                     typ = typename(node.get("type"))
                 if isinstance(typ, Product):
                     self.vm.tuple_types[id(node)] = typ
+                if isinstance(typ, Signature) and isinstance(got, Candidates):
+                    got = self.select_value(expr, got, typ.inputs)
                 if isinstance(typ, Signature) and unwrap(expr).kind == "lambda":
                     got = self.lambda_type(unwrap(expr), env, typ.inputs)
                 self.require(expr, typ, got)
@@ -670,6 +679,8 @@ class Checker:
             if isinstance(want, Signature):
                 expected = tuple(substitute(t, mapping) if t not in variables or t in mapping
                                  else None for t in want.inputs)
+                if isinstance(actual, Candidates):
+                    actual = self.select_value(expr, actual, expected)
                 origin = actual.target if isinstance(actual, Signature) else None
                 if origin and origin.kind == "shift" and len(expected) == 1:
                     actual = self.composition(origin, env, expected[0])
@@ -722,7 +733,25 @@ class Checker:
         self.calls[id(node)] = (sig.alternatives or sig.target, args)
         return sig.output
 
+    def record_selection(self, node, fn):
+        # A shared lambda body has one dispatch table, even when checked repeatedly.
+        if self.vm.selected.get(id(node), fn) is not fn:
+            self.fail(node, "conflicting overloads in a shared expression")
+        self.vm.selected[id(node)] = fn
+
+    def select_value(self, expr, group, inputs):
+        from overloads import choose
+        if group.fixed and any(x is not None for _, (x, _) in group.fixed):
+            self.fail(expr, "call partially fixed overloads directly")
+        args = [(None, (expr, t)) for t in inputs]
+        candidates = [fn for fn in self.vm.groups[group.name] if len(signature(fn).inputs) == len(inputs)]
+        fn = choose(self, expr, group.name, candidates, args)
+        self.record_selection(expr, fn)
+        return signature(fn)
+
     def callback(self, node, sig, inputs, env):
+        if isinstance(sig, Candidates):
+            sig = self.select_value(node, sig, inputs)
         if not isinstance(sig, Signature) or len(sig.inputs) != len(inputs):
             self.fail(node, f"expected callback with {len(inputs)} arguments")
         origin = sig.target
@@ -782,6 +811,19 @@ class Checker:
             return inputs[0]
         return Applied("array", sig.output, seq.length)
 
+    def overloaded(self, node, key, args, env, explicit=()):
+        from overloads import choose
+        if self.pending_lambda and any(expr is not None and t is None for _, (expr, t) in args):
+            self.calls[id(node)] = (None, args)
+            return None
+        fn = choose(self, node, key, self.vm.groups[key], args, explicit)
+        if fn is None:
+            self.calls[id(node)] = (key, args)
+            return Candidates(key, tuple(args))
+        self.calls[id(node)] = (fn, args)
+        self.record_selection(node, fn)
+        return self.specialize(node, fn, args, env, explicit)
+
     def call(self, node, key, args, env, receiver=None, explicit=()):
         self.calls[id(node)] = (key, args)
         if not key:
@@ -794,6 +836,10 @@ class Checker:
             self.vm.offset = node.offset
             owner, fn = self.vm.objects.resolve_method(base(receiver), key, self.owner)
             outer = self.owner_bindings(receiver, owner)
+        elif len(self.vm.groups.get(key, ())) > 1:
+            if receiver is not None:
+                args = [(None, (node, receiver))] + args
+            return self.overloaded(node, key, args, env, explicit)
         elif receiver is None and key in self.vm.tags:
             fields = self.vm.enums[self.vm.tags[key]][key]
             if not fields:
@@ -873,6 +919,8 @@ class Checker:
         name = atom.get("nameUse")
         key = name.parts[0] if name and not name.get("genericCall") else None
         partial = env.get(("@partial", key))
+        if isinstance(value, Candidates) and value.fixed:
+            partial = (value.name, value.fixed)
         if key in env and not (key in self.vm.tags and base(value) == self.vm.tags[key]):
             key = None
         rest = iter(node.parts[1:])
@@ -954,8 +1002,13 @@ class Checker:
                         self.fail(suffix, "partial application arity")
                     fill = iter(args)
                     merged = [(k, next(fill)[1] if pair[0] is None else pair) for k, pair in fixed]
-                    value = self.invoke_value(suffix, value, args) if isinstance(value, Signature) else None
-                    self.calls[id(suffix)] = (target, merged)
+                    if isinstance(value, Candidates):
+                        value = self.overloaded(suffix, value.name, merged, env)
+                    else:
+                        value = self.invoke_value(suffix, value, args) if isinstance(value, Signature) else None
+                        self.calls[id(suffix)] = (target, merged)
+                elif isinstance(value, Candidates):
+                    value = self.overloaded(suffix, value.name, args, env)
                 elif isinstance(value, Signature) and key is None:
                     origin = value.target
                     if origin and origin.kind == "shift" and len(args) == 1:
@@ -1019,6 +1072,8 @@ class Checker:
             if key in env:
                 return env[key]
             if key in self.vm.functions:
+                if len(self.vm.groups[key]) > 1:
+                    return Candidates(key)
                 return signature(self.vm.functions[key])
             if (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS
                     or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
@@ -1134,6 +1189,26 @@ class Checker:
                     if not "".join(right.words()).isdigit():
                         self.shift_failures.add(id(node))
                     left = "int"
+                    continue
+                if self.pending_lambda and (left is None or other is None) and k in ("sum", "product", "power"):
+                    left = None
+                    continue
+                if k in ("sum", "product", "power") and (base(left) in self.classes or base(other) in self.classes):
+                    key = "operator " + op
+                    args = [(None, (node, left)), (None, (right, other))]
+                    from overloads import rank
+                    member = self.classes[base(left)].methods.get(key) if base(left) in self.classes else None
+                    if member and rank(self, member[2], args[1:], (), self.owner_bindings(left, member[0])) is not None:
+                        if key in self.vm.groups:
+                            if any(rank(self, fn, args, (), {}) is not None for fn in self.vm.groups[key]):
+                                self.fail(right, f"ambiguous member and free {key}")
+                        left = self.call(right, key, args[1:], env, left)
+                        self.vm.operators[id(right)] = key
+                    elif key in self.vm.groups:
+                        left = self.overloaded(right, key, args, env)
+                        self.vm.operators[id(right)] = self.vm.selected[id(right)]
+                    else:
+                        self.fail(right, f"no matching {key}")
                     continue
                 if op == "+" and left == other == "String":
                     continue

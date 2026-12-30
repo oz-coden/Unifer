@@ -68,7 +68,7 @@ Knight: LOW
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。トップレベルとローカルの const は実行前に評価します。
-- インターフェース同士の継承、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+- インターフェース同士の継承、ユーザー定義の非同期関数、同一クラス内の同名メソッドやローカル関数のオーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
 
 ### 非同期タスクを試す
 
@@ -167,6 +167,21 @@ T twice<T>((T) -> T f, T x) where {effectOf(f)} = f(f(x));
 apply は入力と出力を別々に推論します。twice では 1 回目の戻り値が 2 回目の引数に適合する必要があります。型を明示する場合は `apply<int, String>(x => $"score={x}", 45)` と書きます。自由関数の明示的な型引数は実行前に検査し、実行時には同じ関数本体を使います。
 
 通常の引数から型を決めた後、コールバックの入力型を使ってラムダ本体を検査します。型引数の個数、不一致、未確定の型引数を診断します。関数値の型と呼び出し先を追跡し、渡した関数の効果を effectOf に反映します。複雑な型の共通型探索、任意のインターフェース制約、メソッドへの明示的な型引数指定は未対応です。Comparable の検査対象は組み込みの整数、有理数、文字列です。
+
+### 関数と演算子のオーバーロード
+
+トップレベル関数は引数型の並びで区別します。[vectors.uf](examples/vectors.uf) では、整数とベクトルの表示を同じ名前の `show` にまとめています。ドット記法でも同じ候補から選びます。
+
+```unifer
+class Vector(public int x, public int y) {
+    public Vector operator +(Vector other) = new Vector(x + other.x, y + other.y);
+}
+
+Vector operator *(Vector v, int k) = new Vector(v.x * k, v.y * k);
+Vector operator *(int k, Vector v) = v * k;
+```
+
+`a = (1, 2)`、`b = (3, 4)` に相当するベクトルなら、`2 * a + b * 3` は (11, 16) になります。左右を入れ替えた乗算にはそれぞれ定義が必要です。[候補の選択規則](docs/language.md#オーバーロードと部分適用)も参照してください。
 
 ### 効果を表示する
 
@@ -294,6 +309,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
 | [dispatch.uf](examples/dispatch.uf) | デフォルト実装、抽象クラス、sealed、型引数を伴う継承 |
 | [locals.uf](examples/locals.uf) | 型の別名・ローカル関数・ブロックラムダ・typeOf |
+| [vectors.uf](examples/vectors.uf) | ベクトルの加算・左右のスカラー倍・同名関数の選択 |
 | [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |
 | [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |

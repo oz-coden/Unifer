@@ -8,6 +8,8 @@ from grammar.parser import ROOT, RULES, check
 
 def regression():
     valid = [
+        "V operator *(V v, int k) = v;",
+        "class V { public V operator +(V other) = other;\n}",
         'interface Sized { int size();\n bool empty() = size() == 0;\n}',
         'sealed abstract class A<T> implements I<T>, J permits B { abstract T get();\n}',
         'class B extends A<int>() { override int get() = 1;\n}',
@@ -55,6 +57,8 @@ def regression():
         'void f() {\n auto g = f(x: _, y: 2);\n}',
     ]
     invalid = [
+        "V operator @(V a, V b) = a;",
+        "V operator ==(V a, V b) = a;",
         'class C implements {}',
         'sealed class A permits {}',
         'class B extends A, C {}',

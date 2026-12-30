@@ -13,6 +13,7 @@ from grammar.parser import Node, check, location
 from typecheck import ARRAY_OPS, Checker, Product, StaticError, typename
 from effects import Effects
 from declarations import expand_aliases, prepare_constants
+from overloads import groups, normalize
 from taskhost import Task, TaskScope, fixture_host, https_host
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
@@ -30,6 +31,7 @@ class TupleValue:
 class Function:
     name: str
     fixed: tuple = ()
+    target: Node | None = None
 
 
 @dataclass
@@ -203,6 +205,8 @@ class Machine:
         self.constant = False
         self.tuple_types = {}
         self.constants = {}
+        self.selected = {}
+        self.operators = {}
         self.objects = Objects(self)
 
     def resolve(self, root, entry=None, *, interactive=False):
@@ -211,17 +215,20 @@ class Machine:
         local = {tuple(d.words()) for d in root.parts if d.get("enumDecl")}
         root.parts[:0] = [d for d in core_declarations() if tuple(d.words()) not in local]
         expand_aliases(root, entry)
+        functions = []
         for decl in root.parts:
             item = decl.parts[-1]
             self.offset = item.offset
-            if item.kind == "function":
+            if item.kind in ("function", "operatorDecl"):
+                normalize(item)
                 name = item.parts[1]
                 if name == "fetchText":
                     raise Unsupported("reserved host function: fetchText")
-                if name in self.functions:
-                    raise Unsupported("overloading: " + name)
-                self.functions[name] = item
+                functions.append(item)
             elif item.kind == "classDecl":
+                for member in item.all("member"):
+                    if op := member.get("operatorDecl"):
+                        normalize(op, method=True)
                 self.objects.declare(item)
             elif item.kind == "enumDecl":
                 self.declare_enum(item)
@@ -229,6 +236,8 @@ class Machine:
                 self.aliases[item.parts[2]] = item
             elif item.kind not in ("binding", "constant", "alias"):
                 raise Unsupported(item.kind)
+        self.groups = groups(functions, self.objects.decls)
+        self.functions = {name: group[0] for name, group in self.groups.items()}
         collisions = self.tags.keys() & (self.functions.keys() | self.aliases.keys())
         if collisions:
             raise Unsupported(f"conflicting enum case: {min(collisions)}")
@@ -346,7 +355,9 @@ class Machine:
                 result.append(item)
         return result
 
-    def call(self, fn, args):
+    def call(self, fn, args, site=None):
+        if isinstance(fn, Function) and id(site) in self.selected:
+            fn = replace(fn, target=self.selected[id(site)])
         if isinstance(fn, Composition):
             return self.call(fn.second, [(None, self.call(fn.first, args))])
         if isinstance(fn, Case) and not fn.fields and not args:
@@ -377,6 +388,10 @@ class Machine:
         if isinstance(fn, LocalFunction):
             return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
+        if fn.target is not None:
+            return self.invoke(fn.target, args, self.globals.copy())
+        if len(self.groups.get(name, ())) > 1:
+            raise Unsupported(f"unresolved overloaded function {name}")
         values = [v for _, v in args]
         if name.startswith("new "):
             return self.objects.construct(name[4:], args)
@@ -575,7 +590,7 @@ class Machine:
                     args = next(rest, None)
                     if not isinstance(args, Node) or args.kind != "arguments":
                         raise Unsupported(f"expected arguments after .{key}")
-                    value = self.call(Function(key), [(None, value)] + self.arguments(args, env))
+                    value = self.call(Function(key), [(None, value)] + self.arguments(args, env), args)
                 elif isinstance(value, TupleValue):
                     value = value.items[value.labels.index(key)]
                 elif value == Function("String") and key == "format":
@@ -596,7 +611,7 @@ class Machine:
                     raise Fault("IndexOutOfBounds")
                 value = items[index if index >= 0 else len(items) + index]
             else:
-                value = self.call(value, self.arguments(suffix, env))
+                value = self.call(value, self.arguments(suffix, env), suffix)
         return value
 
     def expr(self, node, env):
@@ -615,7 +630,7 @@ class Machine:
         if k == "nameUse":
             if generic := node.get("genericCall"):
                 args = self.arguments(generic.get("arguments"), env)
-                return self.call(Function(generic.parts[0]), args)
+                return self.call(Function(generic.parts[0]), args, generic)
             name = p[0]
             if name in env:
                 return env[name]
@@ -665,7 +680,10 @@ class Machine:
                 return Fraction(x)
             raise Unsupported(x)
         if len(p) == 1 and isinstance(p[0], Node):
-            return self.expr(p[0], env)
+            value = self.expr(p[0], env)
+            if isinstance(value, Function) and id(node) in self.selected:
+                return replace(value, target=self.selected[id(node)])
+            return value
         if k == "postfix":
             return self.postfix(node, env)
         if k == "prefix":
@@ -706,7 +724,14 @@ class Machine:
             for op, term in zip(p[1::2], p[2::2]):
                 right = self.expr(term, env)
                 self.offset = node.offset
-                value = binary(op, value, right)
+                target = self.operators.get(id(term))
+                if target is None:
+                    value = binary(op, value, right)
+                elif isinstance(target, str):
+                    method = self.objects.member(value, target, env.get("@owner"))
+                    value = self.call(method, [(None, right)])
+                else:
+                    value = self.invoke(target, [(None, value), (None, right)], self.globals.copy())
             return value
         raise Unsupported(k)
 

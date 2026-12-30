@@ -3,6 +3,7 @@ from fractions import Fraction
 
 from grammar.parser import Node
 from typecheck import unwrap, Signature
+from overloads import label as overload_label
 
 PARENT = {
     child: parent
@@ -106,8 +107,9 @@ class Effects:
         self.summaries[key] = set()
 
     def run(self):
-        for name, fn in self.vm.functions.items():
-            self.register(name, fn)
+        for name, group in self.vm.groups.items():
+            for fn in group:
+                self.register(overload_label(fn) if len(group) > 1 else name, fn)
         for fn in self.types.local_functions.values():
             self.register(f"{fn.parts[1]}@{fn.offset}", fn)
         for name, layout in self.types.classes.items():
@@ -209,6 +211,8 @@ class Effects:
     def callback_effects(self, callback, sig, node):
         effects = set()
         origins = sig.targets() if isinstance(sig, Signature) else ()
+        if not origins and id(callback) in self.vm.selected:
+            origins = (self.vm.selected[id(callback)],)
         words = bare(callback) if callback and callback is not node else ()
         key = words[0] if len(words) == 1 else None
         if not origins and key in self.callbacks:
@@ -356,13 +360,17 @@ class Effects:
             effects.update(self.types.task_effects.get(id(node), {"UnknownCall"}))
         if id(node) in self.types.shift_failures:
             effects.add("DomainError")
+        if k in ("sum", "product", "power"):
+            for rhs in p[2::2]:
+                if id(rhs) in self.vm.operators:
+                    effects.update(self.invocation(rhs, facts))
         if k == "product":
             for op, rhs in zip(p[1::2], p[2::2]):
-                if op in ("/", "//", "%") and not known_nonzero(rhs, facts):
+                if id(rhs) not in self.vm.operators and op in ("/", "//", "%") and not known_nonzero(rhs, facts):
                     words = bare(rhs)
                     if len(words) != 4 or words[:2] != ("int", "(") or "".join(words) not in facts:
                         effects.add("DivisionByZero")
-        if k == "power" and len(p) > 1 and not known_nonzero(p[0], facts):
+        if k == "power" and len(p) > 1 and id(p[2]) not in self.vm.operators and not known_nonzero(p[0], facts):
             exponent = bare(p[2])
             if len(exponent) != 1 or not exponent[0].isdigit():
                 effects.add("DivisionByZero")

@@ -40,6 +40,8 @@ def parse(source, tokens):
         source += ";"
     if tokens[0][0] in ("public", "private", "protected", "internal", "package", "distinct", "type"):
         return check(source, start="declaration", tree=True)
+    if any(word == "operator" for word, _, _ in tokens):
+        return check(source, start="declaration", tree=True)
     return check(source, start="statement", tree=True)
 
 
