@@ -249,6 +249,7 @@ class Machine:
         return checker
 
     def analyze(self, root, checker, entry=None):
+        checker.finish_arguments()
         analysis = Effects(checker)
         self.effects = analysis.run()
         prepare_constants(self, root, entry)

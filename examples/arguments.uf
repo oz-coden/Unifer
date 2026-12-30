@@ -1,0 +1,17 @@
+class Player(public String name) {}
+class Score(public int points) {}
+class Entry(public Player player, public Score score) {}
+
+String show(Player p) = p.name;
+String show(Score s) = $"{s.points} pts";
+String line(Entry e) = $"{show(e.player)}: {show(e.score)}";
+
+class Box<T>(public T value) {}
+T unbox<T>(Box<T> box) = box.value;
+
+void main() {
+    println(show(new("Knight"))); Knight
+    println(show(new(42))); 42 pts
+    println(line(new(player: new("Mage"), score: new(75)))); Mage: 75 pts
+    println(unbox(new(100))); 100
+}

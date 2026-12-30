@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from objects import Unsupported
-from typecheck import StaticError, base, signature, substitute, typename
+from typecheck import Nominal, PendingNew, StaticError, base, signature, substitute, typename
 
 
 def inputs(fn):
@@ -56,6 +56,33 @@ def label(fn):
     return name + "(" + ", ".join(map(str, input_types(fn))) + ")"
 
 
+def probe_new(checker, pending, name, explicit=()):
+    """Check a constructor signature without committing a call site or evaluating arguments."""
+    objects = checker.vm.objects
+    if name not in objects.decls or name in objects.abstract:
+        return None
+    key = name, explicit
+    if key in pending.probes:
+        return pending.probes[key]
+    if any(expr is None for _, (expr, _) in pending.args):
+        return None
+    ctors = objects.constructors[name] or [objects.decls[name]]
+    offset = checker.vm.offset
+    try:
+        fn = choose(checker, pending.node, name, ctors, pending.args, explicit)
+        keys = [p.parts[1] for p in inputs(fn)]
+        given = checker.vm.bind_args(name, keys, pending.args)
+        patterns = zip(keys, input_types(fn))
+        mapping = checker.infer_arguments(pending.node, name, explicit, patterns, given)
+        result = checker.instance(name, mapping)
+    except StaticError:
+        result = None
+    finally:
+        checker.vm.offset = offset
+    pending.probes[key] = result
+    return result
+
+
 def rank(checker, fn, args, explicit, outer):
     params = inputs(fn)
     keys = [p.parts[1] for p in params]
@@ -74,8 +101,8 @@ def rank(checker, fn, args, explicit, outer):
     mapping = dict(outer)
     mapping.update(zip(variables, explicit))
     types = dict(zip(keys, input_types(fn)))
-    for k, (_, actual) in given.items():
-        checker.solve(fn, types[k], actual, variables, mapping)
+    pairs = ((types[k], actual) for k, (_, actual) in given.items())
+    checker.solve_arguments(fn, pairs, variables, mapping)
     if set(variables) - mapping.keys():
         return None
     try:
@@ -88,9 +115,15 @@ def rank(checker, fn, args, explicit, outer):
         if expr is None:
             continue
         expected = substitute(types[k], mapping)
-        if not checker.fits(expected, actual):
+        if isinstance(actual, PendingNew):
+            type_args = expected.args if isinstance(expected, Nominal) else ()
+            if probe_new(checker, actual, base(expected), type_args) is None:
+                return None
+            costs.append(0)
+        elif checker.fits(expected, actual):
+            costs.append(int(expected != actual))
+        else:
             return None
-        costs.append(int(expected != actual))
         fixed.append(expected)
     return tuple(costs), len(params) - len(args), tuple(fixed)
 
@@ -108,6 +141,12 @@ def choose(checker, node, name, candidates, args, explicit=(), outer=None):
         if len({score[2] for _, score in matches}) > 1:
             checker.fail(node, f"ambiguous fixed arguments for {name}")
         if len(matches) > 1:
+            fixed = iter(matches[0][1][2])
+            for _, (expr, actual) in args:
+                if expr is not None:
+                    expected = next(fixed)
+                    if isinstance(actual, PendingNew):
+                        checker.require(expr, expected, actual)
             return None
 
     def better(a, b):

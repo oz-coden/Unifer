@@ -312,3 +312,113 @@ class ConstructorDelegation(unittest.TestCase):
                             ("V x = new(false);", "expected int"), ("int x = new(1);", "known class")):
             with self.assertRaisesRegex(StaticError, error):
                 run(src, code)
+
+
+class TargetTypedArguments(unittest.TestCase):
+    def test_sample(self):
+        src = (ROOT / "examples/arguments.uf").read_text(encoding="utf-8")
+        self.assertEqual(run(src), ["Knight", "42 pts", "Mage: 75 pts", "100"])
+
+    def test_ambiguous_before_output(self):
+        src = """
+            class A(public int x) {}
+            class B(public int x) {}
+            int f(A a) = 1;
+            int f(B b) = 2;
+            void main() {
+                println(42);
+                println(f(new(1)));
+            }
+        """
+        with redirect_stdout(StringIO()) as out, self.assertRaisesRegex(StaticError, "ambiguous overload"):
+            Machine(src).run()
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(run(src.replace('f(new(1))', 'f(new B(1))')), ["42", "2"])
+
+    def test_later_argument_selects_target(self):
+        src = """
+            class A(public int x) {}
+            class B(public int x) {}
+            int f(A a, String s) = 1;
+            int f(B b, int n) = b.x;
+            T pick<T>(T x, T y) = x;
+        """
+        self.assertEqual(run(src, """
+            println(f(new(2), 0));
+            println(pick(new(3), new B(4)).x);
+            println(pick<A>(new(5), new(6)).x);
+        """), ["2", "3", "5"])
+
+    def test_method_delegation_defaults_and_update(self):
+        src = """
+            class V(public int x) {}
+            class Holder(public V v) {
+                Holder() {
+                    this(new(2));
+                }
+                int read(V item = new(3)) = item.x;
+                int read(String s) = 0;
+            }
+            class Child() extends Holder(new(6)) {}
+        """
+        self.assertEqual(run(src, """
+            Holder h = new();
+            println(h.v.x);
+            println(h.read());
+            println(h.read(item: new(4)));
+            println(h.with(v: new(5)).v.x);
+            println(new Child().v.x);
+        """), ["2", "3", "4", "5", "6"])
+
+    def test_calls_by_value_and_partial(self):
+        src = """
+            class V(public int x) {}
+            int read(V v) = v.x;
+            int add(int n, V v) = v.x + n;
+            int via((V) -> int f) = f(new(4));
+        """
+        self.assertEqual(run(src, """
+            auto f = add(1, _);
+            println(f(new(2)));
+            println(via(read));
+        """), ["3", "4"])
+
+    def test_effects_and_order(self):
+        src = """
+            int log(int n) {
+                println(n);
+                return n;
+            }
+            class Quiet(public int x) {}
+            class Loud(public int x) {
+                int y = log(3);
+            }
+            int read(Loud a, int n) = a.x;
+            int read(Quiet b, bool flag) = b.x;
+            int quiet() where {} = read(new(1), true);
+        """
+        self.assertEqual(run(src, "println(read(new(log(1)), log(2)));"), ["1", "3", "2", "1"])
+        with self.assertRaisesRegex(StaticError, "Console"):
+            run(src + "int bad() where {} = read(new(1), 2);", "")
+
+    def test_unknown_or_unconstructible(self):
+        src = """
+            interface I {}
+            int f(I i) = 0;
+            T identity<T>(T x) = x;
+        """
+        for expr, reason in (("println(new(1))", "known class"), ("f(new())", "abstract"),
+                             ("identity(new(1))", "known class")):
+            with self.assertRaisesRegex(StaticError, reason):
+                run(src, "_ = " + expr + ";")
+
+    def test_context_precedes_inner_generic_inference(self):
+        src = """
+            class Box<T>(public T x) {}
+            T first<T>(Box<T> b, T v) = b.x;
+            T last<T>(T v, Box<T> b) = b.x;
+        """
+        self.assertEqual(run(src, """
+            println(first(new(1), 0.5));
+            println(last(0.5, new(1)));
+        """), ["1", "1"])

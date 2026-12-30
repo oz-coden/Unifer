@@ -237,7 +237,9 @@ class Player(public String name, public int maxHp) {
 }
 ```
 
-`Player hero = new("Knight");` は `new Player("Knight", 100)` と同じ値を生成します。型付きの変数やフィールドの初期値、戻り値の型が決まっている関数の返却式で、生成するクラス名を省略できます。`auto` で受けるときは `auto hero = new Player("Knight");` と書きます。
+`Player hero = new("Knight");` は `new Player("Knight", 100)` と同じ値を生成します。型付きの変数やフィールドの初期値、関数の返却式、呼び出し引数などで、期待されるクラスが決まれば型名を省略できます。`auto` で受けるときは `auto hero = new Player("Knight");` と書きます。
+
+[arguments.uf](examples/arguments.uf) では `show(Player)` と `show(Score)` に対し、`show(new("Knight"))` は文字列を受け取れる Player を、`show(new(42))` は整数を受け取れる Score を生成します。どちらのクラスでも構築できて呼び先が同順位なら、`show(new Score(42))` のようにクラス名を明記します。[型推論の規則](docs/forms.md#呼び出し引数の-new)も参照してください。
 
 プライマリコンストラクタがある場合、ほかのコンストラクタは最終的にそこへ委譲します。委譲する本体には `this(...);` だけを書きます。プライマリコンストラクタがない場合は、初期値のない自クラスのフィールドを `this.field` への代入で一度ずつ設定することもできます。親への引数は extends で指定します。派生型の契約に関する静的な証明は未対応です。
 
@@ -323,6 +325,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
 | [dispatch.uf](examples/dispatch.uf) | デフォルト実装、抽象クラス、sealed、型引数を伴う継承 |
 | [locals.uf](examples/locals.uf) | 型の別名・ローカル関数・ブロックラムダ・typeOf |
+| [arguments.uf](examples/arguments.uf) | 呼び出し引数の new・入れ子の構築・型引数の推論 |
 | [construction.uf](examples/construction.uf) | コンストラクタの委譲・型を省略した new |
 | [overloads.uf](examples/overloads.uf) | コンストラクタの選択・継承とオーバーロード・super |
 | [vectors.uf](examples/vectors.uf) | ベクトルの加算・左右のスカラー倍・同名関数の選択 |

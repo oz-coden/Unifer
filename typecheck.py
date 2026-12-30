@@ -16,6 +16,17 @@ class StaticError(Unsupported):
     pass
 
 
+@dataclass(frozen=True, eq=False)
+class PendingNew:
+    """An argument whose constructor target depends on the enclosing call."""
+    node: Node
+    args: list
+    probes: dict = field(default_factory=dict)
+
+    def __str__(self):
+        return "new(...)"
+
+
 @dataclass(frozen=True)
 class Candidates:
     name: str
@@ -147,6 +158,7 @@ class Checker:
         self.lambda_scopes = {}
         self.local_functions = {}
         self.pending_lambda = False
+        self.pending_news = {}
         self.fields = {}
         self.cases = {}
         self.variables = {}
@@ -217,7 +229,14 @@ class Checker:
                 return True
         return False
 
+    def finish_arguments(self):
+        if self.pending_news:
+            self.fail(next(iter(self.pending_news.values())), "new(...) requires a known class type")
+
     def require(self, node, want, got):
+        if isinstance(got, PendingNew):
+            got = self.contextual_new(got.node, want, got.args)
+
         if want == "nat" and got == "int":
             raw = list(node.words())
             if len(raw) == 1 and raw[0].isdigit():
@@ -438,7 +457,7 @@ class Checker:
             typ = typename(p.get("type"))
             if default := p.get("expr"):
                 optional = True
-                self.require(default, typ, self.infer(default, env))
+                self.require(default, typ, self.infer(default, env, typ))
             elif optional:
                 self.fail(p, "required parameter after default")
             env[key] = typ
@@ -596,7 +615,13 @@ class Checker:
                     for a in part.all("arg") + part.all("namedArg"):
                         expr = a.get("expr")
                         key = a.parts[0] if a.kind == "namedArg" else None
-                        typ = self.infer(expr, env) if expr else None
+                        arg = unwrap(expr) if expr else None
+                        if arg and arg.kind == "creation" and not arg.get("namedType"):
+                            # Check inner expressions once, before testing overload candidates.
+                            typ = PendingNew(arg, self.arguments(arg.get("arguments"), env))
+                            self.pending_news[id(arg)] = arg
+                        else:
+                            typ = self.infer(expr, env) if expr else None
                         if "..." not in a.parts:
                             args.append((key, (expr, typ)))
                         elif isinstance(typ, Product):
@@ -624,6 +649,21 @@ class Checker:
 
     def construct(self, node, name, env, explicit=()):
         args = self.arguments(node.get("arguments"), env)
+        return self.construct_args(node, name, args, explicit)
+
+    def contextual_new(self, node, expected, args):
+        name = base(expected)
+        if name not in self.classes:
+            self.fail(node, "new(...) requires a known class type")
+        names = self.vm.objects.creation_names
+        if names.get(id(node), name) != name:
+            self.fail(node, "conflicting new(...) targets in a shared expression")
+        names[id(node)] = name
+        self.pending_news.pop(id(node), None)
+        explicit = expected.args if isinstance(expected, Nominal) else ()
+        return self.construct_args(node, name, args, explicit)
+
+    def construct_args(self, node, name, args, explicit):
         decl = self.vm.objects.decls.get(name)
         if not decl:
             self.fail(node, f"unknown class {name}")
@@ -658,9 +698,8 @@ class Checker:
         if explicit and len(keys) != len(explicit):
             self.fail(node, f"{name} expects {len(keys)} type arguments")
         mapping = dict(zip(keys, explicit))
-        for key, pattern in patterns:
-            if key in given:
-                self.solve(node, pattern, given[key][1], keys, mapping)
+        pairs = ((pattern, given[key][1]) for key, pattern in patterns if key in given)
+        self.solve_arguments(node, pairs, keys, mapping)
         return mapping
 
     def lambda_type(self, node, env, expected=()):
@@ -691,7 +730,19 @@ class Checker:
         self.pending_lambda = previous
         return Signature(tuple(inputs), output, node)
 
+    def solve_arguments(self, node, pairs, variables, mapping):
+        # Bind T from ordinary arguments before asking new(...) to fill any gaps.
+        for pattern, actual in sorted(pairs, key=lambda pair: isinstance(pair[1], PendingNew)):
+            self.solve(node, pattern, actual, variables, mapping)
+
     def solve(self, node, pattern, actual, variables, mapping):
+        if isinstance(actual, PendingNew):
+            # A formal Box<T> supplies the class even when T is not yet known.
+            unknown = {k: None for k in variables if k not in mapping}
+            if not isinstance(pattern, Nominal) or substitute(pattern, unknown) == pattern:
+                return
+            from overloads import probe_new
+            actual = probe_new(self, actual, pattern.name)
         if actual is None:
             return
         if pattern in variables:
@@ -732,9 +783,8 @@ class Checker:
             want = substitute(typename(p.get("type")), outer or {})
             pairs.append((expr, want, actual))
         # Collect constraints from ordinary arguments before contextualizing lambdas.
-        for expr, want, actual in pairs:
-            if expr and not isinstance(want, Signature):
-                self.solve(node, want, actual, variables, mapping)
+        ordinary = ((want, actual) for expr, want, actual in pairs if expr and not isinstance(want, Signature))
+        self.solve_arguments(node, ordinary, variables, mapping)
         checked = []
         for expr, want, actual in pairs:
             if not expr:
@@ -884,6 +934,7 @@ class Checker:
             return None
         fn = choose(self, node, key, self.vm.groups[key], args, explicit)
         if fn is None:
+            # choose() has verified that all remaining overloads agree on fixed inputs.
             self.calls[id(node)] = (key, args)
             return Candidates(key, tuple(args))
         self.calls[id(node)] = (fn, args)
@@ -1032,7 +1083,7 @@ class Checker:
                         if isinstance(update, Node):
                             typ = self.field(update, value, update.parts[0])
                             expr = update.get("expr")
-                            self.require(expr, typ, self.infer(expr, env))
+                            self.require(expr, typ, self.infer(expr, env, typ))
                 else:
                     if member.get("genericCall"):
                         self.fail(member, "explicit type arguments require a free function call")
@@ -1182,11 +1233,7 @@ class Checker:
         if k == "creation":
             if typ := node.get("namedType"):
                 return self.construct(node, typ.parts[0], env)
-            name = base(expected)
-            if name not in self.classes:
-                self.fail(node, "new(...) requires a known class type")
-            self.vm.objects.creation_names[id(node)] = name
-            return self.construct(node, name, env, expected.args if isinstance(expected, Nominal) else ())
+            return self.contextual_new(node, expected, self.arguments(node.get("arguments"), env))
         if k == "postfix":
             return self.postfix(node, env)
         if k == "matchExpr":
