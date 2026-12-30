@@ -5,7 +5,7 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 **設計段階** — このリポジトリには仕様草案と検討用のコード例を収録しています。コンパイラや実行環境はまだありません。
 
 ```text
-pure rat mean(int a, int b) = (a + b) / 2;
+rat mean(int a, int b) ! pure = (a + b) / 2;
 
 void main() {
     println(mean(1, 2) === 1.5);
@@ -18,6 +18,7 @@ void main() {
 
 - [言語仕様草案](docs/language.md) — 構文、型、値の更新、失敗、並列実行
 - [where による制約](docs/where.md) — 値の検査と関数の契約
+- [構築・効果・列挙型](docs/forms.md) — 部分適用と網羅的な分岐
 - [設計判断録](docs/decisions.md) — 32項目の判断と未確定の境界
 - [判定例](tests/cases.md) — 処理系が受理・拒否すべき例と期待結果
 
@@ -29,6 +30,7 @@ void main() {
 | [constraints.uf](examples/constraints.uf) | 範囲の検査・非ゼロ整数・失敗の捕捉 |
 | [player.uf](examples/player.uf) | 条件を維持した更新と旧状態の保持 |
 | [effects.uf](examples/effects.uf) | 関数値、部分適用、失敗の捕捉 |
+| [delivery.uf](examples/delivery.uf) | データ付き列挙型と網羅的な分岐 |
 | [tasks.uf](examples/tasks.uf) | 非同期処理とホストの提供能力 |
 
 各ファイルは独立したプログラムです。標準ライブラリの名前や非同期構文には暫定表記を含みます。

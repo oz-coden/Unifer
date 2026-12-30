@@ -1,8 +1,8 @@
 distinct type NonZeroInt = int where value != 0;
 
-pure rat reciprocal(NonZeroInt n) = 1 / int(n);
+rat reciprocal(NonZeroInt n) ! pure = 1 / int(n);
 
-pure int clamp(int x, int low, int high)
+int clamp(int x, int low, int high) ! pure
     where low <= high
     where low <= result <= high
     = x < low ? low : (x > high ? high : x);

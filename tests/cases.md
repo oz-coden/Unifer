@@ -37,7 +37,7 @@
 
 ## 初期化と制約の位置
 
-[Meter の例](../docs/where.md)で、フィールドの where を使う版と、同じ条件をコンストラクタ後の invariant に移した版の両方を検査します。
+[Meter の例](../docs/where.md)で、フィールドの where を使う版と、同じ条件をクラス本体の独立した where に移した版の両方を検査します。
 
 | 入力・条件 | 期待結果 |
 |---|---|
@@ -46,3 +46,14 @@
 | 通常のローカル宣言 int hp = 100 where hp <= 50; | ConstraintViolation。hp は利用可能にならない |
 | int x = 1; の後に独立した where x > 0; | 条件が真でもコンパイル時に拒否 |
 | int x = 1; に続けて int y = x where y > 0; | 成功。x と y はともに 1 |
+
+## 構築・効果・列挙型
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| new Player(_) を取得 | 取得時には Player の初期化を実行しない |
+| Player(new, 100) | new を値として使えないため拒否 |
+| ! pure の関数に Console を追加 | ! Failure と同様に拒否 |
+| [配送状態](../examples/delivery.uf)の describe | pending、UF-42 の順に出力 |
+| describe から Failed の枝を削除 | 網羅性エラー |
+| クラス内の独立した where を旧キーワード invariant に変更 | 構文エラー |

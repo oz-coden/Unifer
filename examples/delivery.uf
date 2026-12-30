@@ -1,0 +1,18 @@
+enum Delivery {
+    Pending,
+    Sent(String trackingId),
+    Failed(String reason)
+}
+
+String describe(Delivery state) ! pure = match (state) {
+    Pending => "pending",
+    Sent(id) => id,
+    Failed(reason) => reason
+};
+
+void main() {
+    Delivery first = Pending;
+    Delivery second = Sent("UF-42");
+    println(first.describe());   ;; pending
+    println(describe(second));   ;; UF-42
+}

@@ -1,4 +1,4 @@
-pure rat divide(int n, int d) = n / d;
+rat divide(int n, int d) ! pure = n / d;
 
 void main() {
     auto reciprocal = divide(1, _);

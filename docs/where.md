@@ -12,7 +12,7 @@ class Gauge {
 }
 ```
 
-この宣言は、hp の初期値を 10 としてクラスに `invariant 0 <= hp <= maxHp;` を置くのと同義です。resize(5) は hp を変更していなくても失敗します。
+この宣言は、hp の初期値を 10 としてクラスに `where 0 <= hp <= maxHp;` を置くのと同義です。resize(5) は hp を変更していなくても失敗します。
 
 ## 宣言と検査時点
 
@@ -25,16 +25,17 @@ class Gauge {
 | 独立型 | `distinct type Probability = rat where 0 <= value <= 1;` | 基底型から値を構築するとき |
 | 型引数 | `where T: Comparable<T>` | コンパイル時に型の適合性を検査 |
 
-フィールドは初期値の有無を問わず制約を持てます。全フィールドの where と独立した invariant をすべて満たす必要があります。with は変更を一括適用し、実行時の具体型まで検証します。検査前の候補を外部に渡すことはできません。失敗しても旧値は有効です。
+フィールドは初期値の有無を問わず制約を持てます。全フィールドの where とクラス本体に置く独立した where をすべて満たす必要があります。with は変更を一括適用し、実行時の具体型まで検証します。検査前の候補を外部に渡すことはできません。失敗しても旧値は有効です。
 
 ## 初期値と制約の記述順
 
-クラスのフィールドと制約は、コンストラクタの実行前に宣言全体から収集します。フィールドの where は後に宣言されたフィールドも参照できます。独立した invariant はクラス内の宣言であり、その位置で実行する文ではありません。
+クラスのフィールドと制約は、コンストラクタの実行前に宣言全体から収集します。クラス全体の値条件は、本体のフィールド宣言に続けて書きます。クラス名や型引数の直後にインスタンスの値条件は書きません。クラス本体に置く独立した where はクラス内の宣言であり、その位置で実行する文ではありません。
 
 ```text
 class Meter {
-    private int hp = 100 where 0 <= hp <= maxHp;
     private int maxHp;
+    private int hp = 100;
+    where 0 <= hp <= maxHp;
 
     public Meter(int limit) {
         this.maxHp = limit;
@@ -42,7 +43,7 @@ class Meter {
 }
 ```
 
-初期値とコンストラクタによる設定がすべて完了してから、継承分を含む制約を検査します。上の where を外し、コンストラクタの後に `invariant 0 <= hp <= maxHp;` と書いても同じです。制約の位置を変えても、初期化式の評価順や未初期化フィールドの読み取り規則は変わりません。
+初期値とコンストラクタによる設定がすべて完了してから、継承分を含む制約を検査します。上の where を hp の宣言に付けても同じです。制約の位置を変えても、初期化式の評価順や未初期化フィールドの読み取り規則は変わりません。
 
 - `new Meter(100)` は成功します。
 - `try new Meter(50)` は InvariantViolation を含む Err になります。未検証のオブジェクトは呼び手に渡りません。
@@ -61,12 +62,12 @@ int x = readInt();
 where x > 0;  ;; コンパイルエラー
 ```
 
-宣言を閉じた後に独立した where 文を置くことはできません。既存の値が条件を満たしていても同じです。
+関数内では、宣言を閉じた後に独立した where 文を置くことはできません。既存の値が条件を満たしていても同じです。
 
 ## 関数の入口と出口
 
 ```text
-pure int clamp(int x, int low, int high)
+int clamp(int x, int low, int high) ! pure
     where low <= high
     where low <= result <= high
     = x < low ? low : (x > high ? high : x);
@@ -82,7 +83,7 @@ pure int clamp(int x, int low, int high)
 
 ```text
 distinct type NonZeroInt = int where value != 0;
-pure rat reciprocal(NonZeroInt n) = 1 / int(n);
+rat reciprocal(NonZeroInt n) ! pure = 1 / int(n);
 ```
 
 NonZeroInt(0) は構築に失敗します。構築済みの値はそのまま渡せます。int(n) は基底値を明示的に取り出す変換です。無検査で逆方向に変換することはできません。型エイリアス type に追加の値条件は付けません。
