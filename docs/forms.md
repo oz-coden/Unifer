@@ -17,6 +17,49 @@ auto c = makePlayer(100);
 
 部分適用で固定した引数は関数を作る時点で評価します。インスタンスの生成、初期化と不変条件の検査は呼び出すたびに行い、その失敗は呼び出し側に伝播します。型変換の int(x) や列挙型のケース構築には new を要求しません。
 
+## Self とプライマリコンストラクタ
+
+```text
+class Fighter(private int maxHp, private int power) {
+    private int hp = maxHp where 0 <= hp <= maxHp;
+    where power > 0;
+
+    public Self heal(int amount = 20)
+        where hp > 0
+        where amount >= 0
+        = this.with(hp: min(maxHp, hp + amount));
+}
+
+class Knight(int limit = 30, int strength = 12) extends Fighter(limit, strength) {}
+```
+
+クラス名の後の引数リストがプライマリコンストラクタです。アクセス修飾子を付けた引数だけが同名のフィールドになります。修飾子のない limit と strength は初期化用の引数です。この草案では生成は public とし、通常のコンストラクタと同様に new で呼びます。
+
+引数を確定し、基底クラスから順に、各クラスの引数由来のフィールド、次に本体の初期値を宣言順に設定します。全体の初期化が終わってから不変条件を検査します。with は指定した値だけを更新し、初期化式やコンストラクタを再実行しません。
+
+インスタンスメソッドの戻り値型 Self は呼び出し側で受け手の静的型になります。実装は派生型でも受け手の具体型を維持する必要があります。this と this.with(...) はこの条件を満たします。継承可能な Fighter の実装で new Fighter(...) を返すと、Knight に対してこの保証を守れないので拒否します。override でも保証を維持します。初期仕様での Self の使用位置はインスタンスメソッドの直接の戻り値型に限ります。
+
+```text
+Knight k = new Knight();
+Knight a = k.heal();
+Fighter base = k;
+auto b = base.heal(5);  ;; 静的型は Fighter、具体型は Knight
+```
+
+## デフォルト引数
+
+関数、メソッド、コンストラクタの末尾の連続した引数に既定式を指定できます。式は先行する引数を参照できます。呼び出しごとに明示引数を左から評価し、省略した引数だけを宣言順に一度ずつ補い、その後に事前条件を検査します。既定式で発生する効果は、省略した呼び出し式にだけ計上します。override は親の既定式を引き継ぎ、置き換えません。
+
+```text
+int scale(int x, int factor = 2) = x * factor;
+auto twice = scale(_);       ;; twice(3) は 6
+auto timesThree = scale(3, _); ;; timesThree(4) は 12
+```
+
+省略は既定式を選び、明示した _ は関数値の引数を残します。部分適用では固定引数だけを生成時に評価し、既定式は呼び出しまで実行しません。既定式の効果も生成時には発生しません。
+
+オーバーロードは明示引数の型の適合度を優先し、同等なら補う引数が少ない候補を優先します。それでも同順位なら曖昧な呼び出しを拒否します。既定値だけを変えた同一シグネチャは宣言できません。
+
 ## where による効果の上限
 
 ```text

@@ -1,43 +1,30 @@
 ;; 騎士と魔獣の決闘。派生クラスの構文は暫定。
 enum Move { Strike, Potion }
 
-class Fighter {
-    private int maxHp;
-    private int hp where 0 <= hp <= maxHp;
-    private int power where power > 0;
+class Fighter(private int maxHp, private int power) {
+    private int hp = maxHp where 0 <= hp <= maxHp;
+    where power > 0;
 
-    public Fighter(int limit, int strength) {
-        this.maxHp = limit;
-        this.hp = limit;
-        this.power = strength;
-    }
-
-    public int health() where {} = hp;
-    public bool alive() where {} = hp > 0;
+    public int health() = hp;
+    public bool alive() = hp > 0;
 
     protected int incoming(int raw) where {} = raw;
 
-    public Fighter hitBy(Fighter attacker)
-        where {InvariantViolation}
+    public Self hitBy(Fighter attacker)
         = this.with(hp: max(0, hp - max(0, incoming(attacker.power))));
 
-    public Fighter heal(int amount)
-        where {InvariantViolation}
+    public Self heal(int amount = 20)
         where alive()
         where amount >= 0
         = this.with(hp: min(maxHp, hp + amount));
 }
 
-class Knight extends Fighter {
-    public Knight() {
-        super(30, 12);
-    }
-
-    protected override int incoming(int raw) where {} = super.incoming(raw) - 4;
+class Knight(int limit = 30, int strength = 12) extends Fighter(limit, strength) {
+    protected override int incoming(int raw) = super.incoming(raw) - 4;
 }
 
 class Duel {
-    private Fighter hero;
+    private Knight hero;
     private Fighter beast;
     private bool hasPotion;
 
@@ -47,23 +34,21 @@ class Duel {
         this.hasPotion = true;
     }
 
-    public (int knightHp, int beastHp) status() where {} =
+    public (int knightHp, int beastHp) status() =
         (hero.health(), beast.health());
 
-    public bool ongoing() where {} = hero.alive() && beast.alive();
+    public bool ongoing() = hero.alive() && beast.alive();
 
     private Duel act(Move move)
-        where {Failure}
         = match (move) {
             Strike => this.with(beast: beast.hitBy(hero)),
-            Potion => this.with(hero: hero.heal(20), hasPotion: false)
+            Potion => this.with(hero: hero.heal(), hasPotion: false)
         };
 
-    private Duel counter() where {Failure} =
+    private Duel counter() =
         beast.alive() ? this.with(hero: hero.hitBy(beast)) : this;
 
     public Duel turn(Move move)
-        where {Failure}
         where ongoing()
         where move != Potion || hasPotion
         = act(move).counter();

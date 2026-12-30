@@ -128,6 +128,21 @@
 - どちらの分岐を評価しても、元の HP は 8 と 14 のままで回復薬も残る。
 - 使い切った回復薬の再使用と決着後の行動は PreconditionViolation。try で捕捉でき、反撃は実行されない。
 - 初手の回復は上限 30 で止まり、反撃後の HP は 19。薬は消費する。
-- Fighter として保持する Knight は with や heal の後も被ダメージを 4 軽減する。最後の攻撃では反撃がない。
+- Knight 型の hero は with や heal の後も被ダメージを 4 軽減する。最後の攻撃では反撃がない。
 
-派生クラスの extends、super、override の綴りと、同じクラスの別インスタンスに対する private アクセスはこの例での仮定です。hitBy と heal の静的な戻り値型は Fighter であり、Knight 固有のメソッドを直接呼べるという仮定は不要です。
+同じクラスの別インスタンスに対する private アクセスと super.incoming の表記はこの例での仮定です。hero は Knight 型なので、hitBy と heal の結果をそのまま代入するには Self の保証が必要です。
+
+## Self・初期化・デフォルト引数
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| new Knight() と new Knight(30, 12) | ともに HP 30、攻撃力 12 |
+| new Knight(40) | HP 40、攻撃力 12 |
+| new Knight(30, 0) | 継承元の InvariantViolation |
+| HP 8 の騎士に heal() と heal(5) | 各結果は Knight 型、HP は 28 と 13。元の HP は 8 |
+| Fighter 型で参照した騎士の heal() | 静的型は Fighter、具体型は Knight |
+| 継承可能な Fighter の Self メソッドで new Fighter(1, 1) を返す | コンパイルエラー |
+| scale(_) と scale(3, _) | 前者は倍率を省略し、後者は倍率を引数として残す |
+| 既定式が readNumber() のとき、部分適用して2回呼ぶ | 生成時の読み取りは0回、省略した呼び出しごとに1回。明示すれば0回 |
+| f(int) と f(int, int = 0) に f(1) | 前者を選択 |
+| f(int, int = 0) と f(int, bool = false) に f(1) | 同順位で曖昧なため拒否 |
