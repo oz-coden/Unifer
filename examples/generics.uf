@@ -1,0 +1,27 @@
+;; 関数を 1 回適用する。入力と出力の型は異なってよい。
+U apply<T, U>((T) -> U f, T x)
+    where {effectOf(f)}
+    = f(x);
+
+;; 同じ関数を 2 回使うため、入力と出力の型を揃える。
+T twice<T>((T) -> T f, T x)
+    where {effectOf(f)}
+    = f(f(x));
+
+T last<T>(Array<T> items) = items[-1];
+int multiply(int factor, int x) = factor * x;
+int increment(int x) = x + 1;
+
+int scaled(int x) where {} {
+    auto triple = multiply(3, _);
+    return twice(triple, x);
+}
+
+void main() {
+    int n = apply(increment, 4);
+    int score = scaled(n);
+    String label = apply<int, String>(x => $"score={x}", score);
+    println(label); score=45
+    println(twice(x => x + 2, n)); 9
+    println(last(["start", "finish"])); finish
+}

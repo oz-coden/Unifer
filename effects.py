@@ -2,7 +2,7 @@
 from fractions import Fraction
 
 from grammar.parser import Node
-from typecheck import unwrap
+from typecheck import unwrap, Signature
 
 PARENT = {
     child: parent
@@ -235,16 +235,24 @@ class Effects:
         params = parameters(target)
         supplied = {k or params[i].parts[1]: arg for i, (k, (arg, _)) in enumerate(args)
                     if i < len(params)}
+        actual_types = {k or params[i].parts[1]: typ for i, (k, (_, typ)) in enumerate(args)
+                        if i < len(params)}
         symbolic = {e for e in effects if e.startswith("effectOf(")}
         effects.difference_update(symbolic)
         for token in symbolic:
-            callback = supplied.get(token[9:-1])
+            formal = token[9:-1]
+            callback = supplied.get(formal)
+            sig = actual_types.get(formal)
+            origin = sig.target if isinstance(sig, Signature) else None
             words = bare(callback) if callback and callback is not node else ()
             key = words[0] if len(words) == 1 else None
-            if key in self.callbacks:
+            if origin and origin.kind == "lambda":
+                body = origin.get("expr")
+                effects.update(self.visit(body, set()) if body else {"UnknownCall"})
+            elif key in self.callbacks:
                 effects.add(f"effectOf({key})")
-            elif key in self.vm.functions:
-                fn = self.vm.functions[key]
+            elif origin or key in self.vm.functions:
+                fn = origin or self.vm.functions[key]
                 effects.update(self.summaries[id(fn)])
                 if any("return" not in c.words() and "debug" not in c.parts
                        for c in fn.get("contracts").all("contract")):
@@ -325,7 +333,7 @@ class Effects:
             exponent = bare(p[2])
             if len(exponent) != 1 or not exponent[0].isdigit():
                 effects.add("DivisionByZero")
-        if k == "creation":
+        if k in ("creation", "genericCall"):
             effects.update(self.invocation(node, facts))
         if k == "postfix":
             label = next(p[0].words(), None)

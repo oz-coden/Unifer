@@ -2,7 +2,7 @@
 
 None means that the prototype cannot yet infer the type. It never denotes void.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 from grammar.parser import Node
@@ -27,6 +27,33 @@ class Applied:
     item: object
 
 
+@dataclass(frozen=True)
+class Signature:
+    inputs: tuple
+    output: object
+    def __str__(self):
+        return "(" + ", ".join(map(str, self.inputs)) + ") -> " + str(self.output)
+
+    # Keep call provenance separate from structural function type identity.
+    target: object = field(default=None, compare=False, repr=False)
+
+
+def substitute(typ, bindings):
+    if isinstance(typ, Applied):
+        return Applied(typ.name, substitute(typ.item, bindings))
+    if isinstance(typ, Product):
+        return Product(tuple(substitute(t, bindings) for t in typ.fields), typ.labels)
+    if isinstance(typ, Signature):
+        return Signature(tuple(substitute(t, bindings) for t in typ.inputs),
+                         substitute(typ.output, bindings), typ.target)
+    return bindings.get(typ, typ)
+
+
+def signature(fn):
+    params = fn.get("parameters").all("parameter")
+    return Signature(tuple(typename(p.get("type")) for p in params), typename(fn.get("type")), fn)
+
+
 def unwrap(node):
     while len(node.parts) == 1 and isinstance(node.parts[0], Node):
         node = node.parts[0]
@@ -39,6 +66,8 @@ def typename(node):
     typ = unwrap(node)
     if typ.kind == "namedType" and typ.parts[0] == "Array" and typ.all("typeArg"):
         return Applied("array", typename(typ.get("typeArg").get("type")))
+    if typ.kind == "functionType":
+        return Signature(tuple(typename(t) for t in typ.all("type")), typename(typ.parts[-1]))
     if typ.kind == "tupleType":
         items = typ.all("element")
         return Product(tuple(typename(x.get("type")) for x in items),
@@ -55,6 +84,7 @@ class Checker:
         # Call sites are keyed by syntax node identity, not by identifier spelling.
         self.calls = {}
         self.tuple_indices = set()
+        self.lambda_scopes = {}
         self.fields = {}
         self.cases = {}
         self.globals = {}
@@ -66,14 +96,20 @@ class Checker:
         raise StaticError(message)
 
     def fits(self, want, got):
-        if want is None or got is None or want in self.generic or got in self.generic:
+        if want is None or got is None:
             return True
         if want == got or (want == "rat" and got in NUMERIC):
             return True
+        if want in self.generic or got in self.generic:
+            return False
         if want == "int" and got == "nat":
             return True
         if isinstance(want, Applied) and isinstance(got, Applied):
             return want.name == got.name and self.fits(want.item, got.item)
+        if isinstance(want, Signature) and isinstance(got, Signature):
+            return (len(want.inputs) == len(got.inputs)
+                    and all(self.fits(actual, expected) for expected, actual in zip(want.inputs, got.inputs))
+                    and self.fits(want.output, got.output))
         if isinstance(want, Product) and isinstance(got, Product):
             if any(want.labels) and any(got.labels) and want.labels != got.labels:
                 return False
@@ -174,6 +210,8 @@ class Checker:
         env = scope.copy()
         tp = fn.get("typeParams")
         self.generic = set(tp.parts[1:-1:2]) if tp else set()
+        if tp and len(self.generic) != len(tp.parts[1:-1:2]):
+            self.fail(tp, "duplicate type parameter")
         self.params(fn.get("parameters").all("parameter"), env)
         result = typename(fn.get("type"))
         if result == "Self":
@@ -214,7 +252,11 @@ class Checker:
             keys = [node.parts[node.parts.index("=")-1]]
             if node.get("type"):
                 typ = typename(node.get("type"))
+                if isinstance(typ, Signature) and unwrap(expr).kind == "lambda":
+                    got = self.lambda_type(unwrap(expr), env, typ.inputs)
                 self.require(expr, typ, got)
+                if isinstance(typ, Signature) and isinstance(got, Signature):
+                    typ = Signature(typ.inputs, typ.output, got.target)
                 got = typ
             items = [got]
         for key, typ in zip(keys, items):
@@ -225,12 +267,9 @@ class Checker:
             names.add(key)
             env[key] = typ
             env.pop(("@partial", key), None)
-            env.pop(("@lambda", key), None)
             value = unwrap(expr)
-            if not unpack and value.kind == "lambda":
-                env["@lambda", key] = value
-            if not unpack and value.kind in ("postfix", "creation") and isinstance(value.parts[-1], Node):
-                call = self.calls.get(id(value if value.kind == "creation" else value.parts[-1]))
+            if not unpack and value.kind in ("postfix", "creation", "genericCall") and isinstance(value.parts[-1], Node):
+                call = self.calls.get(id(value.parts[-1] if value.kind == "postfix" else value))
                 if call and any(x is None for _, (x, _) in call[1]):
                     env["@partial", key] = call
         self.conditions(node, env)
@@ -310,7 +349,119 @@ class Checker:
         self.validate(node, name, params, args)
         return name if all(x for _, (x, _) in args) else None
 
-    def call(self, node, key, args, env, receiver=None):
+    def lambda_type(self, node, env, expected=()):
+        params = [(node.parts[0], None)] if node.parts[0] != "(" else [
+            (p.parts[-1], typename(p.get("type")) if p.get("type") else None)
+            for p in node.all("lambdaArg")]
+        if len({key for key, _ in params}) != len(params):
+            self.fail(node, "duplicate lambda parameter")
+        local = self.lambda_scopes.setdefault(id(node), env.copy()).copy()
+        inputs = []
+        for i, (key, declared) in enumerate(params):
+            inferred = expected[i] if i < len(expected) else None
+            local.pop(("@partial", key), None)
+            local[key] = declared or inferred
+            inputs.append(local[key])
+        body = node.get("expr")
+        output = self.infer(body, local) if body else None
+        return Signature(tuple(inputs), output, node)
+
+    def solve(self, node, pattern, actual, variables, mapping):
+        if actual is None:
+            return
+        if pattern in variables:
+            mapping.setdefault(pattern, actual)
+        elif isinstance(pattern, Applied) and isinstance(actual, Applied):
+            self.solve(node, pattern.item, actual.item, variables, mapping)
+        elif isinstance(pattern, Product) and isinstance(actual, Product):
+            for a, b in zip(pattern.fields, actual.fields):
+                self.solve(node, a, b, variables, mapping)
+        elif isinstance(pattern, Signature) and isinstance(actual, Signature):
+            for a, b in zip(pattern.inputs, actual.inputs):
+                self.solve(node, a, b, variables, mapping)
+            self.solve(node, pattern.output, actual.output, variables, mapping)
+
+    def specialize(self, node, fn, args, env, explicit):
+        tp = fn.get("typeParams")
+        variables = tuple(tp.parts[1:-1:2]) if tp else ()
+        if explicit and len(explicit) != len(variables):
+            self.fail(node, f"expected {len(variables)} type arguments, got {len(explicit)}")
+        mapping = dict(zip(variables, explicit))
+        params = fn.get("parameters").all("parameter")
+        names = [p.parts[1] for p in params]
+        given = self.vm.bind_args(fn.parts[1], names, args)
+        pairs = []
+        for p in params:
+            key = p.parts[1]
+            if key not in given:
+                if not p.get("expr"):
+                    self.fail(node, f"missing argument {key} to {fn.parts[1]}")
+                continue
+            expr, actual = given[key]
+            want = typename(p.get("type"))
+            pairs.append((expr, want, actual))
+        # Collect constraints from ordinary arguments before contextualizing lambdas.
+        for expr, want, actual in pairs:
+            if expr and not isinstance(want, Signature):
+                self.solve(node, want, actual, variables, mapping)
+        checked = []
+        for expr, want, actual in pairs:
+            if not expr:
+                continue
+            if isinstance(want, Signature):
+                expected = tuple(substitute(t, mapping) if t not in variables or t in mapping
+                                 else None for t in want.inputs)
+                origin = actual.target if isinstance(actual, Signature) else None
+                if origin and origin.kind == "lambda":
+                    actual = self.lambda_type(origin, env, expected)
+                elif origin and origin.get("typeParams"):
+                    # The callback has its own type variables, independent of the caller's.
+                    inner = tuple(origin.get("typeParams").parts[1:-1:2])
+                    resolved = {}
+                    for param, arg in zip(actual.inputs, expected):
+                        self.solve(expr, param, arg, inner, resolved)
+                    if set(inner) - resolved.keys():
+                        self.fail(expr, "cannot infer generic callback")
+                    self.check_bounds(expr, origin, resolved)
+                    actual = substitute(actual, resolved)
+                self.solve(node, want, actual, variables, mapping)
+            checked.append((expr, want, actual))
+        for expr, want, actual in checked:
+            self.require(expr, substitute(want, mapping), actual)
+        self.check_bounds(node, fn, mapping)
+        holes = []
+        for i, (key, (expr, _)) in enumerate(args):
+            if expr is None:
+                param = params[names.index(key) if key else i]
+                holes.append(substitute(typename(param.get("type")), mapping))
+        missing = set(variables) - mapping.keys()
+        if missing:
+            self.fail(node, "cannot infer type argument " + ", ".join(sorted(missing)))
+        result = substitute(typename(fn.get("type")), mapping)
+        return Signature(tuple(holes), result, fn) if holes else result
+
+    def check_bounds(self, node, fn, mapping):
+        contracts = fn.get("contracts").parts
+        for i, entry in enumerate(contracts):
+            if entry == ":":
+                var, bound = contracts[i-1:i+2:2]
+                concrete = mapping.get(var)
+                if bound.parts[0] != "Comparable":
+                    self.fail(bound, "unsupported type constraint " + bound.parts[0])
+                if concrete is not None and concrete not in NUMERIC | {"String"} | self.generic:
+                    self.fail(node, f"{concrete} does not satisfy Comparable")
+
+    def invoke_value(self, node, sig, args):
+        if len(args) != len(sig.inputs) or any(k for k, _ in args):
+            self.fail(node, "callback arity or named argument mismatch")
+        for (_, (expr, actual)), expected in zip(args, sig.inputs):
+            if not expr:
+                self.fail(node, "cannot partially bind this function value")
+            self.require(expr, expected, actual)
+        self.calls[id(node)] = (sig.target, args)
+        return sig.output
+
+    def call(self, node, key, args, env, receiver=None, explicit=()):
         self.calls[id(node)] = (key, args)
         if not key:
             return None
@@ -353,12 +504,7 @@ class Checker:
         else:
             return None
         self.calls[id(node)] = (fn, args)
-        if fn.get("typeParams"):
-            return None
-        self.validate(node, key, fn.get("parameters").all("parameter"), args)
-        result = typename(fn.get("type"))
-        if partial:
-            return None
+        result = self.specialize(node, fn, args, env, explicit)
         return receiver if result == "Self" else result
 
     def postfix(self, node, env):
@@ -366,7 +512,6 @@ class Checker:
         value = self.infer(atom, env)
         name = atom.get("nameUse")
         key = name.parts[0] if name and not name.get("genericCall") else None
-        closure = env.get(("@lambda", key))
         partial = env.get(("@partial", key))
         if key in env:
             key = None
@@ -403,6 +548,8 @@ class Checker:
                             expr = update.get("expr")
                             self.require(expr, typ, self.infer(expr, env))
                 else:
+                    if member.get("genericCall"):
+                        self.fail(member, "explicit type arguments require a free function call")
                     label = member.parts[0]
                     if isinstance(value, Product) and label in value.labels:
                         value = value.fields[value.labels.index(label)]
@@ -428,21 +575,27 @@ class Checker:
                             value = self.call(args_node, label, args, env, value)
             else:
                 args = self.arguments(suffix, env)
-                if closure:
-                    self.calls[id(suffix)] = (closure, args)
-                    value = None
-                elif partial:
+                if partial:
                     target, fixed = partial
                     if len(args) != sum(x is None for _, (x, _) in fixed) or any(k for k, _ in args):
                         self.fail(suffix, "partial application arity")
                     fill = iter(args)
                     merged = [(k, next(fill)[1] if pair[0] is None else pair) for k, pair in fixed]
+                    value = self.invoke_value(suffix, value, args) if isinstance(value, Signature) else None
                     self.calls[id(suffix)] = (target, merged)
-                    value = None
+                elif isinstance(value, Signature) and key is None:
+                    origin = value.target
+                    if origin and origin.kind == "lambda" and None in value.inputs:
+                        value = self.lambda_type(origin, env, tuple(pair[1] for _, pair in args))
+                    if origin and origin.get("typeParams"):
+                        self.calls[id(suffix)] = (origin, args)
+                        value = self.specialize(suffix, origin, args, env, ())
+                    else:
+                        value = self.invoke_value(suffix, value, args)
                 else:
                     value = self.call(suffix, key, args, env)
             key = None
-            partial = closure = None
+            partial = None
         return value
 
     def match(self, node, env):
@@ -467,13 +620,27 @@ class Checker:
     def infer(self, node, env):
         node = unwrap(node)
         k, p = node.kind, node.parts
+        if k == "genericCall":
+            key = p[0]
+            if key not in self.vm.functions or key in env:
+                self.fail(node, "expected a generic function: " + key)
+            types = tuple(typename(t.get("type")) if t.get("type") else None
+                          for t in node.all("typeArg"))
+            if None in types:
+                self.fail(node, "expected type argument")
+            for typ in types:
+                if (isinstance(typ, str) and typ not in NUMERIC | {"String", "bool"} | self.generic
+                        and typ not in self.classes and typ not in self.vm.enums and typ not in self.vm.aliases):
+                    self.fail(node, "unknown type argument " + typ)
+            args = self.arguments(node.get("arguments"), env)
+            return self.call(node, key, args, env, explicit=types)
         if k == "nameUse":
-            if node.get("genericCall"):
-                return None
             key = p[0]
             if key in env:
                 return env[key]
-            if (key in self.vm.functions or key in self.vm.tags or key in self.vm.aliases
+            if key in self.vm.functions:
+                return signature(self.vm.functions[key])
+            if (key in self.vm.tags or key in self.vm.aliases
                     or key in ("println", "String", "abs", "min", "max", "int")
                     or any(key in layout.methods for layout in self.classes.values())):
                 return None
@@ -490,14 +657,7 @@ class Checker:
                 return "rat" if not word.endswith(("f32", "f64")) else None
             return env.get(word)
         if k == "lambda":
-            local = env.copy()
-            if p[0] != "(":
-                local[p[0]] = None
-            for arg in node.all("lambdaArg"):
-                local[arg.parts[-1]] = typename(arg.get("type")) if arg.get("type") else None
-            if body := node.get("expr"):
-                self.infer(body, local)
-            return None
+            return self.lambda_type(node, env)
         if k == "creation":
             typ = node.get("namedType")
             return self.construct(node, typ.parts[0], env) if typ else None

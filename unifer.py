@@ -465,8 +465,9 @@ class Machine:
         if k == "matchExpr":
             return self.match_expr(node, env)
         if k == "nameUse":
-            if node.get("genericCall"):
-                raise Unsupported("explicit type arguments")
+            if generic := node.get("genericCall"):
+                args = self.arguments(generic.get("arguments"), env)
+                return self.call(Function(generic.parts[0]), args)
             name = p[0]
             if name in env:
                 return env[name]
