@@ -1,0 +1,22 @@
+class Player(public String name, public int maxHp) {
+    public int hp = maxHp where 0 <= hp <= maxHp;
+
+    public Player(String name) {
+        this(name, 100);
+    }
+
+    public Player() {
+        this("Guest");
+    }
+}
+
+Player boss() = new("Dragon", 500);
+
+void main() {
+    Player guest = new();
+    Player hero = new("Knight");
+    auto enemy = boss();
+    println($"{guest.name} {guest.hp}"); Guest 100
+    println($"{hero.name} {hero.hp}"); Knight 100
+    println($"{enemy.name} {enemy.hp}"); Dragon 500
+}

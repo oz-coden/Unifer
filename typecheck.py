@@ -344,11 +344,28 @@ class Checker:
                     self.check_constructor(ctor, d, env)
                 if field := member.get("field"):
                     if expr := field.get("expr"):
-                        self.require(expr, typename(field.get("type")), self.infer(expr, init))
+                        expected = typename(field.get("type"))
+                        self.require(expr, expected, self.infer(expr, init, expected))
+                    elif d.get("primary"):
+                        self.fail(field, f"uninitialized field {field.parts[1]} in primary constructor")
                     self.conditions(field, env)
                 self.conditions(member, env)
+            self.check_delegations(name)
         self.owner = None
         self.generic = set()
+
+    def check_delegations(self, name):
+        objects = self.vm.objects
+        done = set()
+        for ctor in objects.constructors[name]:
+            path = set()
+            while id(ctor) not in done and id(ctor) in objects.delegations:
+                if id(ctor) in path:
+                    self.fail(ctor, f"cyclic constructor delegation in {name}")
+                path.add(id(ctor))
+                call = objects.delegations[id(ctor)]
+                ctor = objects.selected_ctors[id(call)]
+            done.update(path)
 
     def check_constructor(self, ctor, decl, env):
         # Every constructor must initialize its own fields exactly once.
@@ -358,6 +375,16 @@ class Checker:
             if "return" in rule.words():
                 self.fail(rule, "constructor postcondition")
             self.condition(rule, local)
+        statements = ctor.get("block").all("statement")
+        if len(statements) == 1 and statements[0].get("expr") is statements[0].parts[0]:
+            call = unwrap(statements[0].get("expr"))
+            if (call.kind == "postfix" and len(call.parts) == 2 and call.get("arguments")
+                    and tuple(call.parts[0].words()) == ("this",)):
+                self.construct(call, self.owner, local, self.variables[self.owner])
+                self.vm.objects.delegations[id(ctor)] = call
+                return
+        if decl.get("primary"):
+            self.fail(ctor, "secondary constructor must delegate with this(...)")
         missing = set()
         for member in decl.all("member"):
             field = member.get("field")
@@ -365,14 +392,14 @@ class Checker:
                 missing.add(field.parts[1])
         for key in self.classes[self.owner].fields.keys() - missing:
             local.setdefault(key, env[key])
-        for stmt in ctor.get("block").all("statement"):
+        for stmt in statements:
             if stmt.parts[0] != "this":
                 self.fail(stmt, "constructor requires this.field assignments")
             key = stmt.parts[2]
             if key not in missing:
                 self.fail(stmt, f"invalid initialization of {key}")
             expr = stmt.get("expr")
-            self.require(expr, env[key], self.infer(expr, local))
+            self.require(expr, env[key], self.infer(expr, local, env[key]))
             missing.remove(key)
             local.setdefault(key, env[key])
         if missing:
@@ -438,7 +465,7 @@ class Checker:
             self.generic = outer
             return
         if expr := fn.get("expr"):
-            self.require(expr, result, self.infer(expr, env))
+            self.require(expr, result, self.infer(expr, env, result))
         elif not self.block(fn.get("block"), env, result) and result != "void":
             self.fail(fn, f"missing return of {result}")
         self.generic = outer
@@ -453,7 +480,16 @@ class Checker:
 
     def binding(self, node, env, names):
         expr = node.get("expr")
-        got = self.infer(expr, env)
+        typ = None
+        if node.get("type"):
+            target = unwrap(node.get("type"))
+            if target.kind == "simpleType" and target.parts[0] == "typeOf":
+                typ = self.infer(target.get("expr"), env)
+                if typ == "void" or (typ is None and not self.pending_lambda):
+                    self.fail(target, "typeOf requires a known value type")
+            else:
+                typ = typename(node.get("type"))
+        got = self.infer(expr, env, typ)
         if got == "void" and node.kind == "constant":
             self.fail(expr, "void expression or output in const")
         if got == "void":
@@ -466,13 +502,6 @@ class Checker:
         else:
             keys = [node.parts[node.parts.index("=")-1]]
             if node.get("type"):
-                target = unwrap(node.get("type"))
-                if target.kind == "simpleType" and target.parts[0] == "typeOf":
-                    typ = self.infer(target.get("expr"), env)
-                    if typ == "void" or (typ is None and not self.pending_lambda):
-                        self.fail(target, "typeOf requires a known value type")
-                else:
-                    typ = typename(node.get("type"))
                 if isinstance(typ, Product):
                     self.vm.tuple_types[id(node)] = typ
                 if isinstance(typ, Signature) and isinstance(got, Candidates):
@@ -545,7 +574,7 @@ class Checker:
                 self.block(loop.get("block"), {**env, loop.parts[3]: typ}, result)
             elif stmt.parts[0] == "return":
                 expr = stmt.get("expr")
-                typ = self.infer(expr, env) if expr else "void"
+                typ = self.infer(expr, env, None if isinstance(result, list) else result) if expr else "void"
                 if isinstance(result, list):
                     result.append(typ)
                 else:
@@ -593,7 +622,7 @@ class Checker:
             if arg:
                 self.require(arg, substitute(typename(p.get("type")), mapping), got)
 
-    def construct(self, node, name, env):
+    def construct(self, node, name, env, explicit=()):
         args = self.arguments(node.get("arguments"), env)
         decl = self.vm.objects.decls.get(name)
         if not decl:
@@ -601,10 +630,10 @@ class Checker:
         if node.kind == "creation" and name in self.vm.objects.abstract:
             self.fail(node, f"cannot instantiate abstract type {name}")
         params = []
-        if primary := decl.get("primary"):
-            params = [p.get("parameter") for p in primary.all("fieldParam")]
-        named = node.get("namedType")
-        explicit = tuple(typename(t.get("type")) for t in named.all("typeArg"))
+        if named := node.get("namedType"):
+            explicit = tuple(typename(t.get("type")) for t in named.all("typeArg"))
+        if any(expr is None for _, (expr, _) in args) and (node.kind != "creation" or not named):
+            self.fail(node, "constructor delegation and new(...) require complete arguments")
         target = decl
         ctors = self.vm.objects.constructors[name]
         if ctors:
@@ -1101,7 +1130,7 @@ class Checker:
             value = self.join(node, value, other)
         return value
 
-    def infer(self, node, env):
+    def infer(self, node, env, expected=None):
         node = unwrap(node)
         k, p = node.kind, node.parts
         if k == "genericCall":
@@ -1143,14 +1172,21 @@ class Checker:
                 if word.endswith(("f32", "f64")):
                     self.fail(node, "floating-point literals are not implemented")
                 return "rat"
+            if word == "this" and "this" not in env:
+                self.fail(node, "this is unavailable before initialization")
             if word == "super" and not env.get("super"):
                 self.fail(node, "no superclass")
             return env.get(word)
         if k == "lambda":
             return self.lambda_type(node, env)
         if k == "creation":
-            typ = node.get("namedType")
-            return self.construct(node, typ.parts[0], env) if typ else None
+            if typ := node.get("namedType"):
+                return self.construct(node, typ.parts[0], env)
+            name = base(expected)
+            if name not in self.classes:
+                self.fail(node, "new(...) requires a known class type")
+            self.vm.objects.creation_names[id(node)] = name
+            return self.construct(node, name, env, expected.args if isinstance(expected, Nominal) else ())
         if k == "postfix":
             return self.postfix(node, env)
         if k == "matchExpr":

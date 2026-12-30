@@ -55,6 +55,8 @@ class Objects:
         self.parents = {}
         self.constructors = {}
         self.selected_ctors = {}
+        self.delegations = {}
+        self.creation_names = {}
         self.selected_methods = {}
         self.permitted = {}
 
@@ -192,7 +194,7 @@ class Objects:
             for param in primary.all("fieldParam"):
                 if param.get("access"):
                     add_field(param.get("parameter").parts[1], param)
-        constructors = {}
+        constructors = {shape(decl): decl} if primary else {}
         for member in decl.all("member"):
             self.vm.offset = member.offset
             if field := member.get("field"):
@@ -220,7 +222,7 @@ class Objects:
                     self.parents[id(fn)] = [(owner, f) for owner, _, f in previous]
                 group[types] = (name, access(member), fn)
             elif ctor := member.get("constructor"):
-                if primary or ctor.parts[0] != name or access(member) != "public":
+                if ctor.parts[0] != name or access(member) != "public":
                     raise Unsupported(f"unsupported constructor for {name}")
                 types = shape(ctor)
                 if types in constructors:
@@ -300,16 +302,22 @@ class Objects:
         members = decl.all("member")
         if self.constructors[name] and ctor is None:
             raise Unsupported(f"unresolved constructor for {name}")
+        from overloads import inputs
+        if ctor is decl:
+            ctor = None
         primary = decl.get("primary")
         params = primary.all("fieldParam") if primary else []
-        parameters = ([p.get("parameter") for p in params] if not ctor
-                      else ctor.get("parameters").all("parameter"))
+        parameters = inputs(ctor or decl)
         env = self.vm.parameters(name, parameters, args, self.vm.globals.copy())
         if ctor:
             rules = ctor.get("contracts").all("contract")
             if any("return" in c.words() for c in rules):
                 raise Unsupported("constructor postcondition")
             self.vm.contracts(rules, env, False)
+            if call := self.delegations.get(id(ctor)):
+                forwarded = self.vm.arguments(call.get("arguments"), env)
+                self.initialize(name, forwarded, fields, self.selected_ctors[id(call)])
+                return
         parent = self.layouts[name].parent
         if parent:
             base_args = self.vm.arguments(decl.get("arguments"), env) if decl.get("arguments") else []

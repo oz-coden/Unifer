@@ -227,7 +227,19 @@ python3 unifer.py examples/battle.uf
 
 [overloads.uf](examples/overloads.uf) では、初期値を省略できるカウンターを使って、オーバーロードと override の関係を示します。`Counter a = new DoubleCounter(10);` に対して `a.add(3)` を呼ぶと、型検査で `Counter.add(int)` が選ばれ、実行時には `DoubleCounter.add(int)` が呼ばれます。もう一方の `add(Counter)` は親の実装を継承します。
 
-通常のコンストラクタは public で複数宣言できます。プライマリコンストラクタとの併用はできません。本体は `this.field` への初期代入だけを扱い、初期値のない自クラスのフィールドを各コンストラクタで一度ずつ設定します。親への引数は extends で指定します。型を省略した new、派生型の契約に関する静的な証明は未対応です。
+通常のコンストラクタは public で複数宣言できます。[construction.uf](examples/construction.uf) では、引数を省略したときの処理を `this(...)` による委譲でまとめています。
+
+```unifer
+class Player(public String name, public int maxHp) {
+    public Player(String name) {
+        this(name, 100);
+    }
+}
+```
+
+`Player hero = new("Knight");` は `new Player("Knight", 100)` と同じ値を生成します。型付きの変数やフィールドの初期値、戻り値の型が決まっている関数の返却式で、生成するクラス名を省略できます。`auto` で受けるときは `auto hero = new Player("Knight");` と書きます。
+
+プライマリコンストラクタがある場合、ほかのコンストラクタは最終的にそこへ委譲します。委譲する本体には `this(...);` だけを書きます。プライマリコンストラクタがない場合は、初期値のない自クラスのフィールドを `this.field` への代入で一度ずつ設定することもできます。親への引数は extends で指定します。派生型の契約に関する静的な証明は未対応です。
 
 ### インターフェースと抽象クラス
 
@@ -311,6 +323,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
 | [dispatch.uf](examples/dispatch.uf) | デフォルト実装、抽象クラス、sealed、型引数を伴う継承 |
 | [locals.uf](examples/locals.uf) | 型の別名・ローカル関数・ブロックラムダ・typeOf |
+| [construction.uf](examples/construction.uf) | コンストラクタの委譲・型を省略した new |
 | [overloads.uf](examples/overloads.uf) | コンストラクタの選択・継承とオーバーロード・super |
 | [vectors.uf](examples/vectors.uf) | ベクトルの加算・左右のスカラー倍・同名関数の選択 |
 | [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |

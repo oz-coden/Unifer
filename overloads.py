@@ -2,11 +2,18 @@
 from collections import defaultdict
 
 from objects import Unsupported
-from typecheck import StaticError, base, signature, substitute
+from typecheck import StaticError, base, signature, substitute, typename
 
 
 def inputs(fn):
+    if fn.kind == "classDecl":
+        primary = fn.get("primary")
+        return [p.get("parameter") for p in primary.all("fieldParam")] if primary else []
     return fn.get("parameters").all("parameter")
+
+
+def input_types(fn):
+    return tuple(typename(p.get("type")) for p in inputs(fn))
 
 
 def normalize(fn, method=False):
@@ -22,10 +29,10 @@ def normalize(fn, method=False):
 
 
 def shape(fn):
-    tp = fn.get("typeParams")
+    tp = fn.get("typeParams") if fn.kind == "function" else None
     keys = tp.parts[1:-1:2] if tp else ()
     mapping = {k: f"#{i}" for i, k in enumerate(keys)}
-    return tuple(substitute(t, mapping) for t in signature(fn).inputs)
+    return tuple(substitute(t, mapping) for t in input_types(fn))
 
 
 def groups(functions, classes):
@@ -46,7 +53,7 @@ def groups(functions, classes):
 
 def label(fn):
     name = fn.parts[0] if fn.kind == "constructor" else fn.parts[1]
-    return name + "(" + ", ".join(map(str, signature(fn).inputs)) + ")"
+    return name + "(" + ", ".join(map(str, input_types(fn))) + ")"
 
 
 def rank(checker, fn, args, explicit, outer):
@@ -66,13 +73,14 @@ def rank(checker, fn, args, explicit, outer):
         return None
     mapping = dict(outer)
     mapping.update(zip(variables, explicit))
-    types = dict(zip(keys, signature(fn).inputs))
+    types = dict(zip(keys, input_types(fn)))
     for k, (_, actual) in given.items():
         checker.solve(fn, types[k], actual, variables, mapping)
     if set(variables) - mapping.keys():
         return None
     try:
-        checker.check_bounds(fn, fn, mapping)
+        if fn.kind != "classDecl":
+            checker.check_bounds(fn, fn, mapping)
     except StaticError:
         return None
     costs, fixed = [], []

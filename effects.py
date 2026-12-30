@@ -3,7 +3,7 @@ from fractions import Fraction
 
 from grammar.parser import Node
 from typecheck import unwrap, Signature
-from overloads import label as overload_label
+from overloads import inputs as parameters, label as overload_label
 
 PARENT = {
     child: parent
@@ -57,15 +57,6 @@ def known_nonzero(expr, facts):
         except ValueError:
             return False
     return False
-
-
-def parameters(fn):
-    if fn.kind == "classDecl":
-        primary = fn.get("primary")
-        if primary:
-            return [p.get("parameter") for p in primary.all("fieldParam")]
-        return []
-    return fn.get("parameters").all("parameter") if fn else []
 
 
 def contracts_of(fn):
@@ -174,6 +165,8 @@ class Effects:
                     post.append(c)
                 else:
                     self.condition(c, facts)
+        if call := self.vm.objects.delegations.get(id(fn)):
+            return self.visit(call.get("arguments"), facts) | self.invocation(call, facts)
         if fn.kind in ("classDecl", "constructor"):
             decl = self.vm.objects.decls[fn.parts[0]] if fn.kind == "constructor" else fn
             if self.types.classes[decl.parts[1]].checks:

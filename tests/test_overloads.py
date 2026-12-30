@@ -230,3 +230,85 @@ class MemberOverloads(unittest.TestCase):
                 }
             }
         """, 'println(new Pair("a").b);\nprintln(new Pair<int>(y: 4, x: 3).b);'), ["a", "4"])
+
+
+class ConstructorDelegation(unittest.TestCase):
+    def test_sample(self):
+        self.assertEqual(run((ROOT / "examples/construction.uf").read_text(encoding="utf-8")),
+                         ["Guest 100", "Knight 100", "Dragon 500"])
+
+    def test_once_and_in_order(self):
+        src = """
+            int log(int n) {
+                println(n);
+                return n;
+            }
+            class Base(public int x) {
+                int y = log(3);
+            }
+            class Child(int n, int m = log(2)) extends Base(n) {
+                int z = log(4);
+                Child() {
+                    this(n: log(1));
+                }
+            }
+        """
+        self.assertEqual(run(src, "Child v = new();\nprintln(v.x);"), ["1", "2", "3", "4", "1"])
+        with self.assertRaisesRegex(StaticError, "Console"):
+            run(src + "Child bad() where {} = new();", "")
+
+    def test_generic(self):
+        src = """
+            class Pair<T>(public T a, public T b) {
+                Pair(T x) {
+                    this(x, x);
+                }
+            }
+            Pair<int> pair() {
+                return new(5);
+            }
+        """
+        self.assertEqual(run(src, """
+            Pair<String> p = new("s");
+            println(p.b);
+            println(pair().a);
+            println(new Pair(9).b);
+        """), ["s", "5", "9"])
+
+    def test_regular_constructors(self):
+        src = """
+            class Box {
+                int x;
+                Box() {
+                    this(5);
+                }
+                Box(int n) where n > 0 {
+                    this.x = n;
+                }
+            }
+        """
+        self.assertEqual(run(src, "Box b = new();\nprintln(b.x);"), ["5"])
+        with self.assertRaisesRegex(Fault, "PreconditionViolation"):
+            run(src.replace("this(5)", "this(0)"), "Box b = new();")
+
+    def test_cycles(self):
+        for body in ("C() {\nthis();\n}", "C() {\nthis(1);\n}\nC(int n) {\nthis();\n}"):
+            with self.assertRaisesRegex(StaticError, "cyclic constructor"):
+                run("class C {\n" + body + "\n}", "")
+
+    def test_invalid_delegation(self):
+        for body, error in (("this.x = 1;", "must delegate"), ("this(this);", "unavailable"),
+                            ("this(false);", "no matching"), ("this(_);", "complete arguments"),
+                            ("this(1);\nthis.x = 2;", "must delegate")):
+            with self.assertRaisesRegex(StaticError, error):
+                run("class C(public int x) {\nC() {\n" + body + "\n}\n}", "")
+        with self.assertRaisesRegex(Unsupported, "duplicate constructor"):
+            run("class C(int x) { C(int y) {\nthis(y);\n}\n}", "")
+
+    def test_expected_type(self):
+        src = "class V(public int n) {}\nclass Holder { V v = new(3);\n}"
+        self.assertEqual(run(src, "Holder h = new();\nprintln(h.v.n);"), ["3"])
+        for code, error in (("auto x = new(1);", "known class"), ("V x = new(_);", "complete"),
+                            ("V x = new(false);", "expected int"), ("int x = new(1);", "known class")):
+            with self.assertRaisesRegex(StaticError, error):
+                run(src, code)

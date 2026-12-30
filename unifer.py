@@ -625,9 +625,8 @@ class Machine:
         self.offset = node.offset
         if k == "creation":
             cls = node.get("namedType")
-            if not cls:
-                raise Unsupported("new requires an explicit class")
-            return self.call(Function("new " + cls.parts[0], target=self.objects.selected_ctors.get(id(node))),
+            name = cls.parts[0] if cls else self.objects.creation_names[id(node)]
+            return self.call(Function("new " + name, target=self.objects.selected_ctors.get(id(node))),
                              self.arguments(node.get("arguments"), env))
         if k == "lambda":
             keys = [p[0]] if p[0] != "(" else [a.parts[-1] for a in node.all("lambdaArg")]
