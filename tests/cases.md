@@ -30,6 +30,12 @@
 | doubleScore(4)（[関数の入口と出口](../docs/where.md)） | 引数 result は 4、戻り値は 8 |
 | try doubleScore(-1) | result の事前条件が本体の実行前に失敗し Err |
 | void 関数に `where return >= 0` | 戻り値がないためコンパイル時に拒否 |
+| `where x > 0 && return > x` または `where 0 < x < return` | 入口と出口の分離を求めるコンパイルエラー |
+| `where low <= return <= high` | 両比較とも事後条件として許可 |
+| ratio(0)（先行条件の例） | 除算の前に ConstraintViolation |
+| ratio の事前条件を逆順にする | 除算の失敗を排除できずコンパイルエラー |
+| override に新しい事前条件を追加 | コンパイルエラー |
+| override で事後条件を追加 | 親、子の順で検査し、親の効果上限を守る |
 | clamp(15, 0, 10) | 10 |
 | clamp(5, 3, 3) | 3 |
 | Comparable<T> を満たさない型で clamp を呼ぶ | 型制約違反 |
