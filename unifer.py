@@ -9,6 +9,7 @@ from pathlib import Path
 
 from grammar.parser import Node, check, location
 
+from typecheck import Checker, StaticError
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
@@ -83,7 +84,15 @@ def boolean(x):
 
 
 def binary(op, a, b):
-    if op in ("/", "//", "%") and b == 0 or op == "**" and a == 0 and b < 0:
+    if type(a) is bool or type(b) is bool:
+        if op not in ("==", "!=", "===", "!==") or type(a) != type(b):
+            raise Unsupported("bool cannot be used as a number")
+    if op == "**":
+        if isinstance(b, Fraction) and b.denominator == 1:
+            b = b.numerator
+        if type(b) is not int:
+            raise Unsupported("expected an integral exponent")
+    if (op in ("/", "//", "%") and b == 0) or (op == "**" and a == 0 and b < 0):
         raise Fault("DivisionByZero")
     if op == "/":
         return Fraction(a, b)
@@ -123,7 +132,7 @@ class Machine:
         self.constant = False
         self.objects = Objects(self)
 
-    def run(self):
+    def run(self, check_only=False):
         root = check(self.source, tree=True)
         for decl in root.parts:
             item = decl.parts[-1]
@@ -146,7 +155,9 @@ class Machine:
             raise Unsupported(f"conflicting enum case: {min(collisions)}")
         for name in self.objects.decls:
             self.objects.layout(name)
-        self.check_direct_matches()
+        Checker(self).run(root)
+        if check_only:
+            return
         for decl in root.parts:
             if decl.get("constant"):
                 self.bind(decl.get("constant"), self.globals)
@@ -191,20 +202,6 @@ class Machine:
                 missing.discard(tag)
         if missing:
             raise Unsupported(f"non-exhaustive match on {name}: missing {', '.join(sorted(missing))}")
-
-    def check_direct_matches(self):
-        # A single match over a declared parameter needs no local type inference.
-        for fn in self.functions.values():
-            node = fn.get("expr")
-            while node and len(node.parts) == 1 and isinstance(node.parts[0], Node):
-                node = node.parts[0]
-            if not node or node.kind != "matchExpr":
-                continue
-            subject = list(node.get("expr").words())
-            for param in fn.get("parameters").all("parameter"):
-                name = "".join(param.get("type").words())
-                if subject == [param.parts[1]] and name in self.enums:
-                    self.check_arms(node, name)
 
     def match_expr(self, node, env):
         value = self.expr(node.get("expr"), env)
@@ -268,6 +265,8 @@ class Machine:
                 raise Unsupported(f"missing argument to {name}")
             return Case(enum, name, tuple(given[key] for key in fields))
         if name in self.aliases:
+            if len(values) != 1:
+                raise Unsupported(f"{name} requires one argument")
             self.conditions(self.aliases[name], dict(self.globals, value=values[0]))
             return values[0]
         if name == "println":
@@ -410,7 +409,13 @@ class Machine:
                          key in self.objects.layouts[value.kind].methods)):
                     value = self.objects.member(value, key, env.get("@owner"))
                 elif isinstance(value, Result) and key == "orElse":
-                    fallback = self.arguments(next(rest), env)[0][1]
+                    args_node = next(rest, None)
+                    if not isinstance(args_node, Node) or args_node.kind != "arguments":
+                        raise Unsupported("orElse requires one argument")
+                    args = self.arguments(args_node, env)
+                    if len(args) != 1:
+                        raise Unsupported("orElse requires one argument")
+                    fallback = args[0][1]
                     value = fallback if value.error else value.value
                 elif isinstance(key, str) and key in self.functions and not (
                         isinstance(value, TupleValue) and key in value.labels):
@@ -425,9 +430,18 @@ class Machine:
                 else:
                     raise Unsupported(f"member {key}")
             elif suffix == "[":
-                index = self.expr(next(rest), env)
+                index_expr = next(rest)
+                suffix_offset = index_expr.offset
+                index = self.expr(index_expr, env)
                 next(rest)
-                value = value.items[index] if isinstance(value, TupleValue) else value[index]
+                items = value.items if isinstance(value, TupleValue) else value
+                if type(index) is not int or not isinstance(items, (list, tuple, str)):
+                    raise Unsupported("expected an integer index and an indexable value")
+                # Negative indices count from the end. Check before normalizing to avoid wrapping twice.
+                if not -len(items) <= index < len(items):
+                    self.offset = suffix_offset
+                    raise Fault("IndexOutOfBounds")
+                value = items[index if index >= 0 else len(items) + index]
             else:
                 value = self.call(value, self.arguments(suffix, env))
         return value
@@ -507,6 +521,8 @@ class Machine:
             if p[0] == "!":
                 return not boolean(x)
             if p[0] in ("-", "+"):
+                if type(x) is bool:
+                    raise Unsupported("bool cannot be used as a number")
                 return -x if p[0] == "-" else +x
             raise Unsupported(p[0])
         if k == "conditional":
@@ -536,13 +552,16 @@ class Machine:
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("file", type=Path)
+    cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
     args = cli.parse_args()
     try:
         machine = Machine(args.file.read_text(encoding="utf-8"), args.debug)
-        machine.run()
+        machine.run(args.check)
     except (OSError, SyntaxError, UnicodeError) as exc:
         sys.exit(f"{args.file}: {exc}")
+    except StaticError as exc:
+        sys.exit(f"{args.file}:{location(machine.source, machine.offset)}: type error: {exc}")
     except Unsupported as exc:
         sys.exit(f"{args.file}:{location(machine.source, machine.offset)}: unsupported or invalid: {exc}")
     except (Fault, ArithmeticError, ValueError, TypeError, LookupError,
