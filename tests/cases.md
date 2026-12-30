@@ -34,3 +34,15 @@
 | reciprocal(NonZeroInt(4)) | 正確な 1/4 |
 | int n = 0 where n; | bool 以外の条件を拒否 |
 | 条件式で Console を使用 | コンパイル時に拒否 |
+
+## 初期化と制約の位置
+
+[Meter の例](../docs/where.md)で、フィールドの where を使う版と、同じ条件をコンストラクタ後の invariant に移した版の両方を検査します。
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| new Meter(100) | 両方成功。コンストラクタによる maxHp の設定を待って検査 |
+| try new Meter(50) | 両方とも InvariantViolation を保持する Err |
+| 通常のローカル宣言 int hp = 100 where hp <= 50; | ConstraintViolation。hp は利用可能にならない |
+| int x = 1; の後に独立した where x > 0; | 条件が真でもコンパイル時に拒否 |
+| int x = 1; に続けて int y = x where y > 0; | 成功。x と y はともに 1 |

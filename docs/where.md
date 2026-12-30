@@ -27,6 +27,42 @@ class Gauge {
 
 フィールドは初期値の有無を問わず制約を持てます。全フィールドの where と独立した invariant をすべて満たす必要があります。with は変更を一括適用し、実行時の具体型まで検証します。検査前の候補を外部に渡すことはできません。失敗しても旧値は有効です。
 
+## 初期値と制約の記述順
+
+クラスのフィールドと制約は、コンストラクタの実行前に宣言全体から収集します。フィールドの where は後に宣言されたフィールドも参照できます。独立した invariant はクラス内の宣言であり、その位置で実行する文ではありません。
+
+```text
+class Meter {
+    private int hp = 100 where 0 <= hp <= maxHp;
+    private int maxHp;
+
+    public Meter(int limit) {
+        this.maxHp = limit;
+    }
+}
+```
+
+初期値とコンストラクタによる設定がすべて完了してから、継承分を含む制約を検査します。上の where を外し、コンストラクタの後に `invariant 0 <= hp <= maxHp;` と書いても同じです。制約の位置を変えても、初期化式の評価順や未初期化フィールドの読み取り規則は変わりません。
+
+- `new Meter(100)` は成功します。
+- `try new Meter(50)` は InvariantViolation を含む Err になります。未検証のオブジェクトは呼び手に渡りません。
+
+### 既存の束縛に条件を加える場合
+
+```text
+int x = readInt();
+int positiveX = x where positiveX > 0;
+```
+
+初期値の後でも、同じ宣言内なら where を書けます。上では x を一度読み、条件が成立した場合だけ positiveX が利用可能になります。失敗すると ConstraintViolation が発生します。元の x の制約は変わりません。
+
+```text
+int x = readInt();
+where x > 0;  ;; コンパイルエラー
+```
+
+宣言を閉じた後に独立した where 文を置くことはできません。既存の値が条件を満たしていても同じです。
+
 ## 関数の入口と出口
 
 ```text
