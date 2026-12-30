@@ -30,6 +30,7 @@ void main() {
 | [tuples.uf](examples/tuples.uf) | 複数戻り値・名前付きタプル・分解 |
 | [constraints.uf](examples/constraints.uf) | 範囲の検査・非ゼロ整数・失敗の捕捉 |
 | [player.uf](examples/player.uf) | 条件を維持した更新と旧状態の保持 |
+| [battle.uf](examples/battle.uf) | 騎士と魔獣の決闘・継承・同じ状態からの分岐（[判定例](tests/cases.md)） |
 | [effects.uf](examples/effects.uf) | 関数値、部分適用、失敗の捕捉 |
 | [delivery.uf](examples/delivery.uf) | データ付き列挙型と網羅的な分岐 |
 | [tasks.uf](examples/tasks.uf) | 非同期処理とホストの提供能力 |

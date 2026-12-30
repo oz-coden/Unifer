@@ -1,0 +1,94 @@
+;; 騎士と魔獣の決闘。派生クラスの構文は暫定。
+enum Move { Strike, Potion }
+
+class Fighter {
+    private int maxHp;
+    private int hp where 0 <= hp <= maxHp;
+    private int power where power > 0;
+
+    public Fighter(int limit, int strength) {
+        this.maxHp = limit;
+        this.hp = limit;
+        this.power = strength;
+    }
+
+    public int health() where {} = hp;
+    public bool alive() where {} = hp > 0;
+
+    protected int incoming(int raw) where {} = raw;
+
+    public Fighter hitBy(Fighter attacker)
+        where {InvariantViolation}
+        = this.with(hp: max(0, hp - max(0, incoming(attacker.power))));
+
+    public Fighter heal(int amount)
+        where {InvariantViolation}
+        where alive()
+        where amount >= 0
+        = this.with(hp: min(maxHp, hp + amount));
+}
+
+class Knight extends Fighter {
+    public Knight() {
+        super(30, 12);
+    }
+
+    protected override int incoming(int raw) where {} = super.incoming(raw) - 4;
+}
+
+class Duel {
+    private Fighter hero;
+    private Fighter beast;
+    private bool hasPotion;
+
+    public Duel() {
+        this.hero = new Knight();
+        this.beast = new Fighter(38, 15);
+        this.hasPotion = true;
+    }
+
+    public (int knightHp, int beastHp) status() where {} =
+        (hero.health(), beast.health());
+
+    public bool ongoing() where {} = hero.alive() && beast.alive();
+
+    private Duel act(Move move)
+        where {Failure}
+        = match (move) {
+            Strike => this.with(beast: beast.hitBy(hero)),
+            Potion => this.with(hero: hero.heal(20), hasPotion: false)
+        };
+
+    private Duel counter() where {Failure} =
+        beast.alive() ? this.with(hero: hero.hitBy(beast)) : this;
+
+    public Duel turn(Move move)
+        where {Failure}
+        where ongoing()
+        where move != Potion || hasPotion
+        = act(move).counter();
+}
+
+void show(Duel state) {
+    auto (knightHp, beastHp) = state.status();
+    println(knightHp);
+    println(beastHp);
+}
+
+void main() {
+    auto start = new Duel();
+    auto fork = start.turn(Strike).turn(Strike);
+    show(fork);                            ;; 8, 14
+
+    auto loss = fork.turn(Strike);
+    show(loss);                            ;; 0, 2
+
+    auto saved = fork.turn(Potion);
+    show(saved);                           ;; 17, 14
+    auto win = saved.turn(Strike).turn(Strike);
+    show(win);                             ;; 6, 0
+
+    show(fork);                            ;; 8, 14
+    auto illegal = try saved.turn(Potion);
+    show(illegal.orElse(saved));           ;; 17, 14
+}
