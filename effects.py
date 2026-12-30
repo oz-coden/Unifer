@@ -1,0 +1,339 @@
+"""Finite-set effect inference over the type checker's resolved calls."""
+from fractions import Fraction
+
+from grammar.parser import Node
+from typecheck import unwrap
+
+PARENT = {
+    child: parent
+    for parent, children in {
+        "Effect": "Failure SideEffect",
+        "Failure": "MathError SystemError ContractError FormatError IndexOutOfBounds",
+        "MathError": "DivisionByZero Overflow DomainError",
+        "SystemError": "FileNotFound PermissionDenied",
+        "ContractError": "InvariantViolation ConstraintViolation PreconditionViolation PostconditionViolation",
+        "SideEffect": "IO Network Random Clock",
+        "IO": "FileRead FileWrite Console",
+    }.items() for child in children.split()
+}
+
+
+def covered(effect, limits):
+    while effect not in limits:
+        if effect not in PARENT:
+            return False
+        effect = PARENT[effect]
+    return True
+
+
+def bare(expr):
+    node = unwrap(expr)
+    while node.kind == "group" and len(node.parts) == 3:
+        node = unwrap(node.parts[1])
+    return tuple(node.words())
+
+
+def nonzero_fact(test):
+    words = bare(test)
+    if len(words) == 3 and words[1] in ("!=", ">", "<"):
+        a, _, b = words
+        if b == "0" and a.isidentifier():
+            return a
+        if a == "0" and b.isidentifier():
+            return b
+    return None
+
+
+def known_nonzero(expr, facts):
+    words = bare(expr)
+    if len(words) == 1 and words[0] in facts:
+        return True
+    if len(words) == 2 and words[0] in ("+", "-"):
+        words = words[1:]
+    if len(words) == 1 and words[0][0].isdigit():
+        try:
+            return Fraction(words[0]) != 0
+        except ValueError:
+            return False
+    return False
+
+
+def constructor(fn):
+    return next((m.get("constructor") for m in fn.all("member") if m.get("constructor")), None)
+
+
+def parameters(fn):
+    if fn.kind == "classDecl":
+        primary = fn.get("primary")
+        if primary:
+            return [p.get("parameter") for p in primary.all("fieldParam")]
+        fn = constructor(fn)
+    return fn.get("parameters").all("parameter") if fn else []
+
+
+def contracts_of(fn):
+    if fn.kind == "classDecl":
+        fn = constructor(fn)
+    return fn.get("contracts").all("contract") if fn else []
+
+
+def bounds(fn):
+    if fn.kind == "classDecl":
+        fn = constructor(fn)
+    if not fn:
+        return None
+    contracts = fn.get("contracts")
+    if "{" not in contracts.parts:
+        return None
+    return {"".join(e.words()) for e in contracts.all("effect")}
+
+
+class Effects:
+    def __init__(self, checker):
+        self.types = checker
+        self.vm = checker.vm
+        self.entries = {}
+        self.names = {}
+        self.summaries = {}
+        self.overrides = {}
+        self.checking = False
+        self.defaults = set()
+
+    def register(self, name, fn, parent=None):
+        key = id(fn)
+        self.entries[key] = fn
+        self.names[key] = name
+        self.summaries[key] = set()
+        if parent:
+            self.overrides[key] = id(parent)
+
+    def run(self):
+        for name, fn in self.vm.functions.items():
+            self.register(name, fn)
+        for name, layout in self.types.classes.items():
+            self.register("new " + name, self.vm.objects.decls[name])
+            base = self.types.classes.get(layout.parent)
+            for key, (owner, _, fn) in layout.methods.items():
+                if owner == name:
+                    parent = base.methods[key][2] if base and key in base.methods else None
+                    self.register(name + "." + key, fn, parent)
+        # Iterate to a least fixed point, including mutual recursion and virtual calls.
+        changed = True
+        while changed:
+            changed = False
+            for key, fn in self.entries.items():
+                new = self.function(fn) - self.summaries[key]
+                if new:
+                    self.summaries[key].update(new)
+                    changed = True
+        self.checking = True
+        self.callbacks = set()
+        for layout in self.types.classes.values():
+            for _, rule in layout.checks:
+                self.condition(rule, set())
+        for alias in self.vm.aliases.values():
+            for rule in alias.all("condition"):
+                self.condition(rule, set())
+        for key, fn in self.entries.items():
+            self.function(fn)
+            for signature in self.lineage(fn):
+                limit = bounds(signature)
+                if limit is None:
+                    continue
+                for item in limit:
+                    if item.startswith("effectOf("):
+                        if item[9:-1] not in self.callbacks:
+                            self.types.fail(signature, f"unknown callback {item}")
+                    elif item not in PARENT and item != "Effect":
+                        self.types.fail(signature, f"unknown effect {item}")
+                excess = sorted(e for e in self.summaries[key] if not covered(e, limit))
+                if excess:
+                    self.types.fail(fn, f"{self.names[key]} exceeds effect bound: {', '.join(excess)}")
+        return {self.names[k]: sorted(v) for k, v in self.summaries.items()}
+
+    def lineage(self, fn):
+        yield fn
+        while id(fn) in self.overrides:
+            fn = self.entries[self.overrides[id(fn)]]
+            yield fn
+
+    def function(self, fn):
+        facts = set()
+        self.callbacks = set()
+        for param in parameters(fn):
+            key = param.parts[1]
+            typ = "".join(param.get("type").words())
+            if "->" in typ:
+                self.callbacks.add(key)
+            alias = self.vm.aliases.get(typ)
+            if alias and any(nonzero_fact(c.get("expr")) == "value" for c in alias.all("condition")):
+                facts.add(f"int({key})")
+        effects = set()
+        post = []
+        for sig in reversed(list(self.lineage(fn))):
+            for c in contracts_of(sig):
+                if "return" in c.words():
+                    post.append(c)
+                else:
+                    self.condition(c, facts)
+        if fn.kind == "classDecl":
+            if self.types.classes[fn.parts[1]].checks:
+                effects.add("InvariantViolation")
+            if fn.get("namedType"):
+                effects.update(self.invocation(fn, facts))
+                if fn.get("arguments"):
+                    effects.update(self.visit(fn.get("arguments"), facts))
+            for member in fn.all("member"):
+                field = member.get("field")
+                if field and field.get("expr"):
+                    effects.update(self.visit(field.get("expr"), facts))
+            ctor = constructor(fn)
+            if ctor:
+                effects.update(self.visit(ctor.get("block"), facts.copy()))
+        else:
+            effects.update(self.visit(fn.get("block") or fn.get("expr"), facts.copy()))
+        for c in post:
+            self.condition(c, facts)
+            if "debug" not in c.parts:
+                effects.add("PostconditionViolation")
+        return effects
+
+    def condition(self, c, facts):
+        expr = c.get("expr")
+        effects = self.visit(expr, facts)
+        if self.checking and effects:
+            self.types.fail(c, "effect in condition: " + ", ".join(sorted(effects)))
+        if "debug" not in c.parts:
+            key = nonzero_fact(expr)
+            if key:
+                facts.add(key)
+
+    def invocation(self, node, facts, label=None):
+        target, args = self.types.calls.get(id(node), (None, []))
+        if any(arg is None for _, (arg, _) in args):
+            return set()  # fixed argument expressions are visited separately
+        if target is None:
+            return {f"effectOf({label})"} if label in self.callbacks else {"UnknownCall"}
+        if not isinstance(target, Node):
+            if target == "println":
+                return {"Console"}
+            if target == "String.format":
+                return {"FormatError"}
+            if target in self.vm.aliases:
+                return {"ConstraintViolation"}
+            if target in self.vm.tags or target in ("int", "min", "max", "abs", "Result.orElse"):
+                return set()
+            return {"UnknownCall"}
+
+        if target.kind == "lambda":
+            body = target.get("expr")
+            return self.visit(body, set()) if body else {"UnknownCall"}
+        effects = set(self.summaries[id(target)])
+        for child in self.overrides:
+            if any(id(sig) == id(target) for sig in self.lineage(self.entries[child])):
+                effects.update(self.summaries[child])
+        params = parameters(target)
+        supplied = {k or params[i].parts[1]: arg for i, (k, (arg, _)) in enumerate(args)
+                    if i < len(params)}
+        symbolic = {e for e in effects if e.startswith("effectOf(")}
+        effects.difference_update(symbolic)
+        for token in symbolic:
+            callback = supplied.get(token[9:-1])
+            words = bare(callback) if callback and callback is not node else ()
+            key = words[0] if len(words) == 1 else None
+            if key in self.callbacks:
+                effects.add(f"effectOf({key})")
+            elif key in self.vm.functions:
+                fn = self.vm.functions[key]
+                effects.update(self.summaries[id(fn)])
+                if any("return" not in c.words() and "debug" not in c.parts
+                       for c in fn.get("contracts").all("contract")):
+                    effects.add("PreconditionViolation")
+            elif key == "println":
+                effects.add("Console")
+            elif callback and unwrap(callback).kind == "lambda":
+                effects.update(self.visit(unwrap(callback).get("expr"), set())
+                               if unwrap(callback).get("expr") else {"UnknownCall"})
+            else:
+                effects.add("UnknownCall")
+        nonzero = set()
+        for param in params:
+            name = param.parts[1]
+            if name in supplied:
+                expr = supplied[name]
+                if expr is not node and known_nonzero(expr, facts):
+                    nonzero.add(name)
+            elif default := param.get("expr"):
+                if id(default) in self.defaults:
+                    effects.add("UnknownCall")
+                    continue
+                self.defaults.add(id(default))
+                effects.update(self.visit(default, nonzero))
+                self.defaults.remove(id(default))
+                if known_nonzero(default, nonzero):
+                    nonzero.add(name)
+        for sig in self.lineage(target):
+            for c in contracts_of(sig):
+                if "debug" in c.parts or "return" in c.words():
+                    continue
+                expr = c.get("expr")
+                parts = bare(expr)
+                if len(parts) == 3 and parts[1] == "!=" and nonzero_fact(expr) in nonzero:
+                    continue
+                effects.add("PreconditionViolation")
+        return effects
+
+    def visit(self, node, facts):
+        k, p = node.kind, node.parts
+        if k == "lambda":
+            return set()
+        if k == "prefix" and p[0] == "try":
+            return {e for e in self.visit(p[1], facts) if not covered(e, {"Failure"})}
+        if k == "block":
+            effects = set()
+            local = facts.copy()
+            for stmt in node.all("statement"):
+                effects.update(self.visit(stmt, local))
+            return effects
+        if k in ("binding", "constant"):
+            effects = self.visit(node.get("expr"), facts)
+            keys = ([s.parts[0] for s in node.get("unpack").all("slot")]
+                    if node.get("unpack") else [p[p.index("=")-1]])
+            for key in keys:
+                facts.difference_update({key, f"int({key})"})
+            for c in node.all("condition"):
+                self.condition(c, facts)
+                effects.add("ConstraintViolation")
+            return effects
+        if k == "foreachStmt":
+            return self.visit(node.get("expr"), facts) | self.visit(node.get("block"), facts - {p[3], f"int({p[3]})"})
+        if k == "arm":
+            facts = facts.copy()
+            for slot in node.get("pattern").all("pattern"):
+                facts.difference_update({slot.parts[0], f"int({slot.parts[0]})"})
+        effects = set()
+        for child in p:
+            if isinstance(child, Node):
+                effects.update(self.visit(child, facts))
+        if k == "product":
+            for op, rhs in zip(p[1::2], p[2::2]):
+                if op in ("/", "//", "%") and not known_nonzero(rhs, facts):
+                    words = bare(rhs)
+                    if len(words) != 4 or words[:2] != ("int", "(") or "".join(words) not in facts:
+                        effects.add("DivisionByZero")
+        if k == "power" and len(p) > 1 and not known_nonzero(p[0], facts):
+            exponent = bare(p[2])
+            if len(exponent) != 1 or not exponent[0].isdigit():
+                effects.add("DivisionByZero")
+        if k == "creation":
+            effects.update(self.invocation(node, facts))
+        if k == "postfix":
+            label = next(p[0].words(), None)
+            for i, child in enumerate(p[1:], 1):
+                if child == "with":
+                    effects.add("InvariantViolation")
+                elif child == "[" and id(p[i+1]) not in self.types.tuple_indices:
+                    effects.add("IndexOutOfBounds")
+                elif isinstance(child, Node) and child.kind == "arguments":
+                    effects.update(self.invocation(child, facts, label if i == 1 else None))
+        return effects

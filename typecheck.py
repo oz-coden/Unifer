@@ -52,6 +52,9 @@ class Checker:
     def __init__(self, machine):
         self.vm = machine
         self.classes = machine.objects.layouts
+        # Call sites are keyed by syntax node identity, not by identifier spelling.
+        self.calls = {}
+        self.tuple_indices = set()
         self.fields = {}
         self.cases = {}
         self.globals = {}
@@ -221,6 +224,15 @@ class Checker:
                 self.fail(node, f"duplicate binding {key}")
             names.add(key)
             env[key] = typ
+            env.pop(("@partial", key), None)
+            env.pop(("@lambda", key), None)
+            value = unwrap(expr)
+            if not unpack and value.kind == "lambda":
+                env["@lambda", key] = value
+            if not unpack and value.kind in ("postfix", "creation") and isinstance(value.parts[-1], Node):
+                call = self.calls.get(id(value if value.kind == "creation" else value.parts[-1]))
+                if call and any(x is None for _, (x, _) in call[1]):
+                    env["@partial", key] = call
         self.conditions(node, env)
 
     def field(self, node, receiver, key):
@@ -294,10 +306,12 @@ class Checker:
         for member in decl.all("member"):
             if ctor := member.get("constructor"):
                 params = ctor.get("parameters").all("parameter")
+        self.calls[id(node)] = (decl, args)
         self.validate(node, name, params, args)
         return name if all(x for _, (x, _) in args) else None
 
     def call(self, node, key, args, env, receiver=None):
+        self.calls[id(node)] = (key, args)
         if not key:
             return None
         partial = any(x is None for _, (x, _) in args)
@@ -338,6 +352,7 @@ class Checker:
             args = [(None, (node, receiver))] + args
         else:
             return None
+        self.calls[id(node)] = (fn, args)
         if fn.get("typeParams"):
             return None
         self.validate(node, key, fn.get("parameters").all("parameter"), args)
@@ -351,6 +366,8 @@ class Checker:
         value = self.infer(atom, env)
         name = atom.get("nameUse")
         key = name.parts[0] if name and not name.get("genericCall") else None
+        closure = env.get(("@lambda", key))
+        partial = env.get(("@partial", key))
         if key in env:
             key = None
         rest = iter(node.parts[1:])
@@ -360,6 +377,7 @@ class Checker:
                 next(rest)
                 self.require(index, "int", self.infer(index, env))
                 if isinstance(value, Product):
+                    self.tuple_indices.add(id(index))
                     literal = "".join(index.words())
                     if not re.fullmatch(r"[+-]?[0-9]+", literal):
                         self.fail(index, "tuple index must be an integer literal")
@@ -397,17 +415,34 @@ class Checker:
                                 self.fail(member, f"unknown tuple label {label}")
                             return None
                         args = self.arguments(args_node, env)
+                        self.calls[id(args_node)] = (None, args)
                         if label == "orElse" and isinstance(value, Applied):
+                            self.calls[id(args_node)] = ("Result.orElse", args)
                             if len(args) != 1:
                                 self.fail(args_node, "orElse requires one argument")
                             value = value.item
                         elif key == "String" and label == "format":
+                            self.calls[id(args_node)] = ("String.format", args)
                             value = "String"
                         elif value is not None:
                             value = self.call(args_node, label, args, env, value)
             else:
-                value = self.call(suffix, key, self.arguments(suffix, env), env)
+                args = self.arguments(suffix, env)
+                if closure:
+                    self.calls[id(suffix)] = (closure, args)
+                    value = None
+                elif partial:
+                    target, fixed = partial
+                    if len(args) != sum(x is None for _, (x, _) in fixed) or any(k for k, _ in args):
+                        self.fail(suffix, "partial application arity")
+                    fill = iter(args)
+                    merged = [(k, next(fill)[1] if pair[0] is None else pair) for k, pair in fixed]
+                    self.calls[id(suffix)] = (target, merged)
+                    value = None
+                else:
+                    value = self.call(suffix, key, args, env)
             key = None
+            partial = closure = None
         return value
 
     def match(self, node, env):

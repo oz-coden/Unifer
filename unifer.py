@@ -10,6 +10,7 @@ from pathlib import Path
 from grammar.parser import Node, check, location
 
 from typecheck import Checker, StaticError
+from effects import Effects
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
@@ -155,7 +156,9 @@ class Machine:
             raise Unsupported(f"conflicting enum case: {min(collisions)}")
         for name in self.objects.decls:
             self.objects.layout(name)
-        Checker(self).run(root)
+        checker = Checker(self)
+        checker.run(root)
+        self.effects = Effects(checker).run()
         if check_only:
             return
         for decl in root.parts:
@@ -552,12 +555,16 @@ class Machine:
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("file", type=Path)
+    cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
     args = cli.parse_args()
     try:
         machine = Machine(args.file.read_text(encoding="utf-8"), args.debug)
-        machine.run(args.check)
+        machine.run(args.check or args.effects)
+        if args.effects:
+            for name, effects in machine.effects.items():
+                print(name, "{" + ", ".join(effects) + "}")
     except (OSError, SyntaxError, UnicodeError) as exc:
         sys.exit(f"{args.file}: {exc}")
     except StaticError as exc:

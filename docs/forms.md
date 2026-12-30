@@ -87,7 +87,7 @@ int identity(int x) where {} = x;
 | 上位分類 | 下位分類の例 |
 |---|---|
 | Effect | Failure、SideEffect |
-| Failure | MathError、SystemError、ContractError |
+| Failure | MathError、SystemError、ContractError、FormatError、IndexOutOfBounds |
 | MathError | DivisionByZero、Overflow、DomainError |
 | SystemError | FileNotFound、PermissionDenied |
 | ContractError | PreconditionViolation、PostconditionViolation、InvariantViolation、ConstraintViolation |
