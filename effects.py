@@ -212,11 +212,15 @@ class Effects:
         target, args = self.types.calls.get(id(node), (None, []))
         if any(arg is None for _, (arg, _) in args):
             return set()  # fixed argument expressions are visited separately
+        if isinstance(target, tuple):
+            return set().union(*(self.call_effects(fn, args, node, facts) for fn in target))
         if target is None:
             return {f"effectOf({label})"} if label in self.callbacks else {"UnknownCall"}
         if not isinstance(target, Node):
             if target == "println":
                 return {"Console"}
+            if target in ("min", "max") and len(args) == 1:
+                return {"IndexOutOfBounds"}
             if target == "String.format":
                 return {"FormatError"}
             if target in self.vm.aliases:
@@ -225,6 +229,9 @@ class Effects:
                 return set()
             return {"UnknownCall"}
 
+        return self.call_effects(target, args, node, facts)
+
+    def call_effects(self, target, args, node, facts):
         if target.kind == "lambda":
             body = target.get("expr")
             return self.visit(body, set()) if body else {"UnknownCall"}
@@ -243,20 +250,21 @@ class Effects:
             formal = token[9:-1]
             callback = supplied.get(formal)
             sig = actual_types.get(formal)
-            origin = sig.target if isinstance(sig, Signature) else None
+            origins = sig.targets() if isinstance(sig, Signature) else ()
             words = bare(callback) if callback and callback is not node else ()
             key = words[0] if len(words) == 1 else None
-            if origin and origin.kind == "lambda":
-                body = origin.get("expr")
-                effects.update(self.visit(body, set()) if body else {"UnknownCall"})
-            elif key in self.callbacks:
+            if not origins and key in self.callbacks:
                 effects.add(f"effectOf({key})")
-            elif origin or key in self.vm.functions:
-                fn = origin or self.vm.functions[key]
-                effects.update(self.summaries[id(fn)])
-                if any("return" not in c.words() and "debug" not in c.parts
-                       for c in fn.get("contracts").all("contract")):
-                    effects.add("PreconditionViolation")
+            elif origins or key in self.vm.functions:
+                for fn in origins or (self.vm.functions[key],):
+                    if fn.kind == "lambda":
+                        body = fn.get("expr")
+                        effects.update(self.visit(body, set()) if body else {"UnknownCall"})
+                        continue
+                    effects.update(self.summaries[id(fn)])
+                    if any("return" not in c.words() and "debug" not in c.parts
+                           for c in fn.get("contracts").all("contract")):
+                        effects.add("PreconditionViolation")
             elif key == "println":
                 effects.add("Console")
             elif callback and unwrap(callback).kind == "lambda":

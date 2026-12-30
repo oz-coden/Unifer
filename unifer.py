@@ -85,7 +85,32 @@ def boolean(x):
     return x
 
 
+def equal(a, b, strict=False):
+    # Python bool is an int subclass. Keep it distinct at every nesting level.
+    if type(a) is not type(b):
+        return not strict and type(a) in (int, Fraction) and type(b) in (int, Fraction) and a == b
+    if isinstance(a, TupleValue):
+        return a.labels == b.labels and equal(a.items, b.items, strict)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(equal(x, y, strict) for x, y in zip(a, b))
+    if isinstance(a, Instance):
+        return a.kind == b.kind and all(equal(v, b.fields[k], strict) for k, v in a.fields.items())
+    if isinstance(a, Case):
+        return a.enum == b.enum and a.tag == b.tag and equal(a.fields, b.fields, strict)
+    if isinstance(a, Result):
+        if a.error or b.error:
+            return bool(a.error and b.error and a.error.args == b.error.args)
+        return equal(a.value, b.value, strict)
+    return a == b
+
+
 def binary(op, a, b):
+    if op == "in":
+        if isinstance(b, list):
+            return any(equal(a, item) for item in b)
+        if (isinstance(b, range) and type(a) is int) or (isinstance(b, str) and isinstance(a, str)):
+            return a in b
+        raise Unsupported("invalid membership operands")
     if type(a) is bool or type(b) is bool:
         if op not in ("==", "!=", "===", "!==") or type(a) != type(b):
             raise Unsupported("bool cannot be used as a number")
@@ -106,12 +131,10 @@ def binary(op, a, b):
         return (a - a % abs(b)) // b
     if op == "..":
         return range(a, b + 1)
-    if op == "in":
-        return a in b
-    if op in ("===", "!=="):
-        return (type(a) is type(b) and a == b) == (op == "===")
+    if op in ("==", "!=", "===", "!=="):
+        return equal(a, b, len(op) == 3) == op.startswith("=")
     ops = {"+": operator.add, "-": operator.sub, "*": operator.mul,
-           "==": operator.eq, "!=": operator.ne, "<": operator.lt,
+           "<": operator.lt,
            "<=": operator.le, ">": operator.gt, ">=": operator.ge}
     if op not in ops:
         raise Unsupported(op)
@@ -291,6 +314,14 @@ class Machine:
             return None
         builtins = {"String.format": format_string, "abs": abs, "int": int, "min": min, "max": max}
         if name in builtins:
+            if name != "String.format" and any(type(v) is bool for v in values):
+                raise Unsupported("bool cannot be used as a number")
+            if name in ("min", "max") and len(values) == 1:
+                seq = values[0]
+                if not seq:
+                    raise Fault("IndexOutOfBounds")
+                if isinstance(seq, list) and any(type(v) is bool for v in seq):
+                    raise Unsupported("bool cannot be used as a number")
             return builtins[name](*values)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)

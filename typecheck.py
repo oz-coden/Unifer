@@ -36,6 +36,10 @@ class Signature:
 
     # Keep call provenance separate from structural function type identity.
     target: object = field(default=None, compare=False, repr=False)
+    alternatives: tuple = field(default=(), compare=False, repr=False)
+
+    def targets(self):
+        return (self.target,) if self.target else self.alternatives
 
 
 def substitute(typ, bindings):
@@ -45,7 +49,7 @@ def substitute(typ, bindings):
         return Product(tuple(substitute(t, bindings) for t in typ.fields), typ.labels)
     if isinstance(typ, Signature):
         return Signature(tuple(substitute(t, bindings) for t in typ.inputs),
-                         substitute(typ.output, bindings), typ.target)
+                         substitute(typ.output, bindings), typ.target, typ.alternatives)
     return bindings.get(typ, typ)
 
 
@@ -144,10 +148,23 @@ class Checker:
         if left is None or right is None:
             return None
         if self.fits(left, right):
-            return left
-        if self.fits(right, left):
-            return right
-        self.fail(node, f"incompatible branches: {left} and {right}")
+            common = left
+        elif self.fits(right, left):
+            common = right
+        else:
+            self.fail(node, f"incompatible branches: {left} and {right}")
+        # Structural equality of function types does not prove identical effects.
+        if isinstance(common, Signature) and not (left.target and left.target is right.target):
+            choices = ()
+            if left.targets() and right.targets():
+                choices = tuple({id(fn): fn for fn in left.targets() + right.targets()}.values())
+            return Signature(common.inputs, common.output, alternatives=choices)
+        if isinstance(common, Applied):
+            return Applied(common.name, self.join(node, left.item, right.item))
+        if isinstance(common, Product):
+            return Product(tuple(self.join(node, a, b) for a, b in zip(left.fields, right.fields)),
+                           common.labels)
+        return common
 
     def run(self, root):
         for decl in root.parts:
@@ -186,6 +203,15 @@ class Checker:
                 self.construct(d, layout.parent, init)
             for member in d.all("member"):
                 if f := member.get("function"):
+                    if "override" in member.parts:
+                        base = self.classes[layout.parent].methods[f.parts[1]][2]
+                        expected = typename(base.get("type"))
+                        actual = typename(f.get("type"))
+                        if expected is None or actual is None:
+                            self.fail(f, "unsupported override return type")
+                        if expected != actual and not (expected in self.classes and
+                                actual in self.classes and self.fits(expected, actual)):
+                            self.fail(f, f"incompatible override return: expected {expected}, got {actual}")
                     self.function(f, env)
                 if ctor := member.get("constructor"):
                     self.function(ctor, env)
@@ -262,7 +288,7 @@ class Checker:
                     got = self.lambda_type(unwrap(expr), env, typ.inputs)
                 self.require(expr, typ, got)
                 if isinstance(typ, Signature) and isinstance(got, Signature):
-                    typ = Signature(typ.inputs, typ.output, got.target)
+                    typ = Signature(typ.inputs, typ.output, got.target, got.alternatives)
                 got = typ
             items = [got]
         for key, typ in zip(keys, items):
@@ -290,6 +316,15 @@ class Checker:
         self.vm.objects.visible(owner, visibility, self.owner)
         return self.fields[owner, key]
 
+    def element(self, node, seq):
+        if seq is None:
+            return None
+        if seq == "String":
+            return "String"
+        if isinstance(seq, Applied) and seq.name in ("array", "range"):
+            return seq.item
+        self.fail(node, f"expected iterable, got {seq}")
+
     def block(self, block, env, result):
         names = set()
         returned = False
@@ -298,7 +333,7 @@ class Checker:
                 self.binding(binding, env, names)
             elif loop := stmt.get("foreachStmt"):
                 seq = self.infer(loop.get("expr"), env)
-                typ = seq.item if isinstance(seq, Applied) else None
+                typ = self.element(loop, seq)
                 if loop.get("type"):
                     declared = typename(loop.get("type"))
                     self.require(loop, declared, typ)
@@ -464,7 +499,7 @@ class Checker:
             if not expr:
                 self.fail(node, "cannot partially bind this function value")
             self.require(expr, expected, actual)
-        self.calls[id(node)] = (sig.target, args)
+        self.calls[id(node)] = (sig.alternatives or sig.target, args)
         return sig.output
 
     def call(self, node, key, args, env, receiver=None, explicit=()):
@@ -472,8 +507,11 @@ class Checker:
         if not key:
             return None
         partial = any(x is None for _, (x, _) in args)
+        if receiver is None and self.owner and key in self.classes[self.owner].methods:
+            receiver = self.owner
         if receiver in self.classes and key in self.classes[receiver].methods:
-            fn = self.classes[receiver].methods[key][2]
+            self.vm.offset = node.offset
+            _, fn = self.vm.objects.resolve_method(receiver, key, self.owner)
         elif receiver is None and key in self.vm.tags:
             fields = self.vm.enums[self.vm.tags[key]][key]
             if not fields:
@@ -496,23 +534,42 @@ class Checker:
                 self.fail(node, "fetchText requires a String URL")
             self.require(node, "String", args[0][1][1])
             return Applied("Task", "String") if not partial else None
+        elif receiver is None and key in ("min", "max"):
+            if not args:
+                self.fail(node, f"{key} requires arguments")
+            if len(args) == 1:
+                item = self.element(node, args[0][1][1])
+                if item != "String":
+                    self.numeric(node, item)
+                return item
+            result = args[0][1][1]
+            for _, (expr, typ) in args:
+                if expr:
+                    if typ != "String":
+                        self.numeric(expr, typ)
+                    result = self.join(node, result, typ)
+            return None if partial else result
         elif receiver is None and key in ("println", "abs", "int"):
             if len(args) != 1:
                 self.fail(node, f"{key} requires one argument")
             if partial:
                 return None
-            return {"println": "void", "abs": args[0][1][1], "int": "int"}[key]
+            typ = args[0][1][1]
+            if key == "abs":
+                self.numeric(node, typ)
+            if key == "int" and typ == "bool":
+                self.fail(node, "bool cannot be used as a number")
+            return {"println": "void", "abs": typ, "int": "int"}[key]
         elif receiver is None and key in self.vm.functions:
             fn = self.vm.functions[key]
-        elif receiver is None and self.owner and key in self.classes[self.owner].methods:
-            receiver = self.owner
-            fn = self.classes[receiver].methods[key][2]
         elif receiver is None and args and args[0][1][1] in self.classes:
             return self.call(node, key, args[1:], env, args[0][1][1])
         elif receiver is not None and key in self.vm.functions:
             fn = self.vm.functions[key]
             args = [(None, (node, receiver))] + args
         else:
+            if receiver is not None:
+                self.fail(node, f"unknown method {receiver}.{key}")
             return None
         self.calls[id(node)] = (fn, args)
         result = self.specialize(node, fn, args, env, explicit)
@@ -545,8 +602,6 @@ class Checker:
                     value = value.item
                 elif value is not None and value != "String":
                     self.fail(index, f"cannot index {value}")
-                else:
-                    value = None
             elif suffix == ".":
                 member = next(rest)
                 if member == "with":
@@ -569,6 +624,9 @@ class Checker:
                     else:
                         args_node = next(rest, None)
                         if not isinstance(args_node, Node) or args_node.kind != "arguments":
+                            if value in self.classes and label in self.classes[value].methods:
+                                self.vm.offset = member.offset
+                                self.vm.objects.resolve_method(value, label, self.owner)
                             if isinstance(value, Product):
                                 self.fail(member, f"unknown tuple label {label}")
                             return None
@@ -605,6 +663,8 @@ class Checker:
                     else:
                         value = self.invoke_value(suffix, value, args)
                 else:
+                    if key is None and value is not None:
+                        self.fail(suffix, f"not callable: {value}")
                     value = self.call(suffix, key, args, env)
             key = None
             partial = None
@@ -734,8 +794,7 @@ class Checker:
                         self.require(node, "bool", other if left == "bool" else left)
                     return "bool"
                 if op == "in":
-                    if isinstance(other, Applied):
-                        self.require(node, other.item, left)
+                    self.require(node, self.element(right, other), left)
                     return "bool"
                 if op == "..":
                     self.require(node, "int", left)

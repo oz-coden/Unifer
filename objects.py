@@ -132,7 +132,11 @@ class Objects:
             return instance.fields[key]
         if key not in table.methods:
             raise Unsupported(f"unknown member {start}.{key}")
-        owner, visibility, fn = table.methods[key]
+        owner, fn = self.resolve_method(start, key, caller)
+        return Method(instance, owner, fn)
+
+    def resolve_method(self, start, key, caller):
+        owner, visibility, fn = self.layouts[start].methods[key]
         # Access belongs to the original declaration, dispatch to the concrete receiver.
         origin = owner
         while base := self.layouts[origin].parent:
@@ -140,7 +144,7 @@ class Objects:
                 break
             origin = self.layouts[base].methods[key][0]
         self.visible(origin, visibility, caller)
-        return Method(instance, owner, fn)
+        return owner, fn
 
     def finish(self, name, fields):
         layout = self.layouts[name]
