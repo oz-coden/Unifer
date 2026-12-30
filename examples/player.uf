@@ -1,8 +1,6 @@
 class Player {
-    private int hp;
     private int maxHp;
-
-    invariant 0 <= hp <= maxHp;
+    private int hp where 0 <= hp <= maxHp;
 
     public Player(int maxHp) {
         this.maxHp = maxHp;

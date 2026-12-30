@@ -17,3 +17,20 @@
 | F3 | `add(readNumber(), _)` で作った関数を2回実行 | readNumber は生成時の1回だけ |
 | S3 | 戻り値が Player の `p.damage(10);` | 暗黙の破棄を拒否 |
 | L3 | [tasks.uf](../examples/tasks.uf) で Network が未提供 | try の有無にかかわらず実行前に診断 |
+
+## where の境界例
+
+[制約の仕様草案](../docs/where.md)と[サンプル](../examples/constraints.uf)に対応します。
+
+| 入力・条件 | 期待結果 |
+|---|---|
+| Gauge の初期値 hp = 10、maxHp = 100 | 成功 |
+| 上の値を resize(5) で更新 | InvariantViolation。変更前の値は有効 |
+| 同時に hp = 150、maxHp = 200 に更新 | 成功。途中の状態では検査しない |
+| clamp(15, 0, 10) | 10 |
+| try clamp(5, 10, 0) | 本体実行前に失敗し Err |
+| clamp の本体だけを x に変え、clamp(15, 0, 10) | 出口で ConstraintViolation |
+| try NonZeroInt(0) | Err。除算は実行されない |
+| reciprocal(NonZeroInt(4)) | 正確な 1/4 |
+| int n = 0 where n; | bool 以外の条件を拒否 |
+| 条件式で Console を使用 | コンパイル時に拒否 |

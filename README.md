@@ -17,6 +17,7 @@ void main() {
 ## 設計を読む
 
 - [言語仕様草案](docs/language.md) — 構文、型、値の更新、失敗、並列実行
+- [where による制約](docs/where.md) — 値の検査と関数の契約
 - [設計判断録](docs/decisions.md) — 32項目の判断と未確定の境界
 - [判定例](tests/cases.md) — 処理系が受理・拒否すべき例と期待結果
 
@@ -25,6 +26,7 @@ void main() {
 | ファイル | 読みどころ |
 |---|---|
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |
+| [constraints.uf](examples/constraints.uf) | 範囲の検査・非ゼロ整数・失敗の捕捉 |
 | [player.uf](examples/player.uf) | 条件を維持した更新と旧状態の保持 |
 | [effects.uf](examples/effects.uf) | 関数値、部分適用、失敗の捕捉 |
 | [tasks.uf](examples/tasks.uf) | 非同期処理とホストの提供能力 |

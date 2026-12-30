@@ -1,0 +1,17 @@
+distinct type NonZeroInt = int where value != 0;
+
+pure rat reciprocal(NonZeroInt n) = 1 / int(n);
+
+pure int clamp(int x, int low, int high)
+    where low <= high
+    where low <= result <= high
+    = x < low ? low : (x > high ? high : x);
+
+void main() {
+    int limit = 10 where limit > 0;
+    println(clamp(15, 0, limit));      ;; 10
+    println(reciprocal(NonZeroInt(4))); ;; 0.25
+
+    auto invalid = try clamp(5, 10, 0);
+    println(invalid.orElse(-1));       ;; -1
+}
