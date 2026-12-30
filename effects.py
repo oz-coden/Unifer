@@ -110,6 +110,8 @@ class Effects:
     def run(self):
         for name, fn in self.vm.functions.items():
             self.register(name, fn)
+        for fn in self.types.local_functions.values():
+            self.register(f"{fn.parts[1]}@{fn.offset}", fn)
         for name, layout in self.types.classes.items():
             self.register("new " + name, self.vm.objects.decls[name])
             base = self.types.classes.get(layout.parent)
@@ -221,7 +223,7 @@ class Effects:
                     effects.update(self.callback_group(fn))
                     continue
                 if fn.kind == "lambda":
-                    body = fn.get("expr")
+                    body = fn.get("expr") or fn.get("block")
                     effects.update(self.visit(body, set()) if body else {"UnknownCall"})
                     continue
                 effects.update(self.summaries[id(fn)])
@@ -272,7 +274,7 @@ class Effects:
         if target.kind == "shift":
             return self.callback_group(target)
         if target.kind == "lambda":
-            body = target.get("expr")
+            body = target.get("expr") or target.get("block")
             return self.visit(body, set()) if body else {"UnknownCall"}
         effects = set(self.summaries[id(target)])
         for child in self.overrides:
@@ -319,7 +321,7 @@ class Effects:
 
     def visit(self, node, facts):
         k, p = node.kind, node.parts
-        if k == "lambda":
+        if k in ("lambda", "function", "type"):
             return set()
         if k == "prefix" and p[0] == "try":
             return {e for e in self.visit(p[1], facts) if not covered(e, {"Failure"})}

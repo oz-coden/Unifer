@@ -95,6 +95,19 @@ class ReplTests(unittest.TestCase):
         Some(b.get())
         ''', ["<Box>", "5", "Err(DivisionByZero)", "Some(5)"])
 
+    def test_local_effects_and_alias(self):
+        self.session("""type Count = int
+        Count n = 2
+        :effects [1, 2].map(x => {
+            int local(int y) = x + y;
+            return local(n);
+        })
+        [1, 2].map(x => {
+            int local(int y) = x + y;
+            return local(n);
+        })
+        """, ["{}", "[3, 4]"])
+
     def test_task_across_entries(self):
         self.session('''auto t = fetchText("https://example.org/message")
         auto h = spawn t

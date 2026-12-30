@@ -97,6 +97,8 @@ def typename(node):
     if not node:
         return "void"
     typ = unwrap(node)
+    if typ.kind == "simpleType" and typ.parts[0] == "typeOf":
+        raise StaticError("typeOf requires a binding declaration")
     if typ.kind == "namedType" and typ.parts[0] in ("Task", "Running"):
         args = typ.all("typeArg")
         if len(args) != 1 or not args[0].get("type"):
@@ -115,8 +117,11 @@ def typename(node):
         return Signature(tuple(typename(t) for t in typ.all("type")), typename(typ.parts[-1]))
     if typ.kind == "tupleType":
         items = typ.all("element")
-        return Product(tuple(typename(x.get("type")) for x in items),
-                       tuple(x.parts[1] if len(x.parts) > 1 else None for x in items))
+        labels = tuple(x.parts[1] if len(x.parts) > 1 else None for x in items)
+        names = [label for label in labels if label is not None]
+        if len(names) != len(set(names)):
+            raise StaticError("duplicate tuple label")
+        return Product(tuple(typename(x.get("type")) for x in items), labels)
     if len(typ.parts) == 1 and typ.kind in ("simpleType", "namedType"):
         return typ.parts[0]
     return None
@@ -134,6 +139,8 @@ class Checker:
         self.shift_failures = set()
         self.composition_scopes = {}
         self.lambda_scopes = {}
+        self.local_functions = {}
+        self.pending_lambda = False
         self.fields = {}
         self.cases = {}
         self.variables = {}
@@ -231,6 +238,8 @@ class Checker:
             scope = scope.union(params.parts[1:-1:2])
         if node.kind == "namedType":
             name = node.parts[0]
+            if name in ("f32", "f64"):
+                self.fail(node, "floating-point types are not implemented")
             args = node.all("typeArg")
             if name in self.variables:
                 expected = len(self.variables[name])
@@ -380,7 +389,15 @@ class Checker:
         else:
             keys = [node.parts[node.parts.index("=")-1]]
             if node.get("type"):
-                typ = typename(node.get("type"))
+                target = unwrap(node.get("type"))
+                if target.kind == "simpleType" and target.parts[0] == "typeOf":
+                    typ = self.infer(target.get("expr"), env)
+                    if typ == "void" or (typ is None and not self.pending_lambda):
+                        self.fail(target, "typeOf requires a known value type")
+                else:
+                    typ = typename(node.get("type"))
+                if isinstance(typ, Product):
+                    self.vm.tuple_types[id(node)] = typ
                 if isinstance(typ, Signature) and unwrap(expr).kind == "lambda":
                     got = self.lambda_type(unwrap(expr), env, typ.inputs)
                 self.require(expr, typ, got)
@@ -428,7 +445,16 @@ class Checker:
         names = set()
         returned = False
         for stmt in block.all("statement"):
-            if binding := stmt.get("binding") or stmt.get("constant"):
+            if fn := stmt.get("function"):
+                key = fn.parts[1]
+                if key in names:
+                    self.fail(fn, f"duplicate binding {key}")
+                names.add(key)
+                env[key] = signature(fn)
+                env.pop(("@partial", key), None)
+                self.local_functions[id(fn)] = fn
+                self.function(fn, env)
+            elif binding := stmt.get("binding") or stmt.get("constant"):
                 self.binding(binding, env, names)
             elif loop := stmt.get("foreachStmt"):
                 seq = self.infer(loop.get("expr"), env)
@@ -440,7 +466,11 @@ class Checker:
                 self.block(loop.get("block"), {**env, loop.parts[3]: typ}, result)
             elif stmt.parts[0] == "return":
                 expr = stmt.get("expr")
-                self.require(stmt, result, self.infer(expr, env) if expr else "void")
+                typ = self.infer(expr, env) if expr else "void"
+                if isinstance(result, list):
+                    result.append(typ)
+                else:
+                    self.require(stmt, result, typ)
                 returned = True
             elif expr := stmt.get("expr"):
                 value = self.infer(expr, env)
@@ -531,7 +561,18 @@ class Checker:
             local[key] = declared or inferred
             inputs.append(local[key])
         body = node.get("expr")
-        output = self.infer(body, local) if body else None
+        previous = self.pending_lambda
+        self.pending_lambda = previous or (not expected and None in inputs)
+        if body:
+            output = self.infer(body, local)
+        else:
+            returns = []
+            if not self.block(node.get("block"), local, returns):
+                returns.append("void")
+            output = returns[0]
+            for other in returns[1:]:
+                output = self.join(node, output, other)
+        self.pending_lambda = previous
         return Signature(tuple(inputs), output, node)
 
     def solve(self, node, pattern, actual, variables, mapping):
@@ -871,7 +912,7 @@ class Checker:
                         value = self.composition(origin, env, args[0][1][1])
                     if origin and origin.kind == "lambda" and None in value.inputs:
                         value = self.lambda_type(origin, env, tuple(pair[1] for _, pair in args))
-                    if origin and origin.get("typeParams"):
+                    if origin and (origin.get("typeParams") or id(origin) in self.local_functions):
                         self.calls[id(suffix)] = (origin, args)
                         value = self.specialize(suffix, origin, args, env, ())
                     else:
@@ -943,7 +984,9 @@ class Checker:
             if word.isdigit():
                 return "int"
             if word[0].isdigit():
-                return "rat" if not word.endswith(("f32", "f64")) else None
+                if word.endswith(("f32", "f64")):
+                    self.fail(node, "floating-point literals are not implemented")
+                return "rat"
             return env.get(word)
         if k == "lambda":
             return self.lambda_type(node, env)

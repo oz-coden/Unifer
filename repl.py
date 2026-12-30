@@ -77,17 +77,20 @@ class Session:
         vm = self.machine(source, self.debug, fetch_text=self.host)
         vm.tasks = tasks
         try:
-            checker, analysis = vm.prepare(Node("program", declarations.copy(), 0))
-            vm.globals.update(self.values)
-            if declaration and not binding:
-                self.declarations = declarations
-                return
+            root = Node("program", declarations.copy(), 0)
+            extra = None if declaration else entry
+            checker = vm.resolve(root, extra)
             if not declaration:
                 checker.check_type_uses(entry)
                 if expr:
                     typ = checker.infer(expr, checker.globals)
                 else:
                     checker.block(Node("block", [entry], 0), checker.globals.copy(), "void")
+            analysis = vm.analyze(root, checker, extra)
+            vm.globals.update(self.values)
+            if declaration and not binding:
+                self.declarations = declarations
+                return
             analysis.callbacks = set()
             effects = analysis.visit(binding or entry, set())
             if query == ":type":

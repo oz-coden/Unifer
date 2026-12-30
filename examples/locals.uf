@@ -1,0 +1,17 @@
+type Point = (int x, int y);
+type Scores = Array<int>;
+
+Scores score(Scores items, int bias) where {} {
+    const int scale = 2 * 3;
+    int adjust(int n) = n * scale + bias;
+
+    return items.map(n => {
+        typeOf(n) adjusted = adjust(n);
+        return adjusted;
+    });
+}
+
+void main() {
+    Point point = (3, 4);
+    println(score([point.x, point.y], 1)); [19, 25]
+}

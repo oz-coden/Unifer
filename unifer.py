@@ -3,15 +3,16 @@ import argparse
 import operator
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
 
 from grammar.parser import Node, check, location
 
-from typecheck import ARRAY_OPS, Checker, StaticError
+from typecheck import ARRAY_OPS, Checker, Product, StaticError, typename
 from effects import Effects
+from declarations import expand_aliases, prepare_constants
 from taskhost import Task, TaskScope, fixture_host, https_host
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
@@ -28,6 +29,13 @@ class TupleValue:
 @dataclass
 class Function:
     name: str
+    fixed: tuple = ()
+
+
+@dataclass
+class LocalFunction:
+    function: Node
+    env: dict
     fixed: tuple = ()
 
 
@@ -68,7 +76,7 @@ def display(x):
         return "<Task>" if x.future is None else "<Running>"
     if isinstance(x, Function):
         return f"<function {x.name}>"
-    if isinstance(x, (Closure, Composition, Method)):
+    if isinstance(x, (Closure, Composition, Method, LocalFunction)):
         return "<function>"
     if isinstance(x, list):
         return "[" + ", ".join(repr(v) if isinstance(v, str) else display(v) for v in x) + "]"
@@ -126,8 +134,8 @@ def equal(a, b, strict=False):
 
 
 def binary(op, a, b):
-    if op == ">>" and isinstance(a, (Closure, Function, Method, Composition)):
-        if not isinstance(b, (Closure, Function, Method, Composition)):
+    if op == ">>" and isinstance(a, (Closure, Function, Method, Composition, LocalFunction)):
+        if not isinstance(b, (Closure, Function, Method, Composition, LocalFunction)):
             raise Unsupported("composition requires two functions")
         return Composition(a, b)
     if op in (">>", "<<"):
@@ -193,13 +201,16 @@ class Machine:
         self.enums, self.tags = {}, {}
         self.offset = 0
         self.constant = False
+        self.tuple_types = {}
+        self.constants = {}
         self.objects = Objects(self)
 
-    def prepare(self, root):
+    def resolve(self, root, entry=None):
         """Resolve declarations and check a fresh program without evaluating it."""
         # Identical local declarations from standalone examples need no second copy.
         local = {tuple(d.words()) for d in root.parts if d.get("enumDecl")}
         root.parts[:0] = [d for d in core_declarations() if tuple(d.words()) not in local]
+        expand_aliases(root, entry)
         for decl in root.parts:
             item = decl.parts[-1]
             self.offset = item.offset
@@ -216,7 +227,7 @@ class Machine:
                 self.declare_enum(item)
             elif item.kind == "alias" and item.parts[0] == "distinct":
                 self.aliases[item.parts[2]] = item
-            elif item.kind not in ("binding", "constant"):
+            elif item.kind not in ("binding", "constant", "alias"):
                 raise Unsupported(item.kind)
         collisions = self.tags.keys() & (self.functions.keys() | self.aliases.keys())
         if collisions:
@@ -225,9 +236,13 @@ class Machine:
             self.objects.layout(name)
         checker = Checker(self)
         checker.run(root)
+        return checker
+
+    def analyze(self, root, checker, entry=None):
         analysis = Effects(checker)
         self.effects = analysis.run()
-        return checker, analysis
+        prepare_constants(self, root, entry)
+        return analysis
 
     def require_host(self, effects, offset):
         if "Network" in effects and self.fetch_text is None:
@@ -236,15 +251,12 @@ class Machine:
 
     def run(self, check_only=False):
         root = check(self.source, tree=True)
-        self.prepare(root)
+        self.analyze(root, self.resolve(root))
         if "main" in self.functions:
             self.require_host(self.effects["main"], self.functions["main"].offset)
         if check_only:
             return
         with TaskScope(self.fetch_text) as self.tasks:
-            for decl in root.parts:
-                if decl.get("constant"):
-                    self.bind(decl.get("constant"), self.globals)
             self.call(Function("main"), [])
 
     def declare_enum(self, item):
@@ -345,8 +357,14 @@ class Machine:
             if len(fn.params) != len(args) or any(k for k, _ in args):
                 raise Unsupported("lambda arguments")
             env = {**fn.env, **dict(zip(fn.params, (v for _, v in args)))}
+            if fn.body.kind == "block":
+                try:
+                    self.block(fn.body, env)
+                except Returned as result:
+                    return result.args[0]
+                return None
             return self.expr(fn.body, env)
-        if not isinstance(fn, Function):
+        if not isinstance(fn, (Function, LocalFunction)):
             raise Unsupported("expected function")
         if fn.fixed:
             if len(args) != sum(v is HOLE for _, v in fn.fixed) or any(k for k, _ in args):
@@ -354,7 +372,9 @@ class Machine:
             it = iter(args)
             args = [(k, next(it)[1] if v is HOLE else v) for k, v in fn.fixed]
         if any(v is HOLE for _, v in args):
-            return Function(fn.name, tuple(args))
+            return replace(fn, fixed=tuple(args))
+        if isinstance(fn, LocalFunction):
+            return self.invoke(fn.function, args, fn.env.copy(), local=True)
         name = fn.name
         values = [v for _, v in args]
         if name.startswith("new "):
@@ -403,21 +423,29 @@ class Machine:
             raise Unsupported("unknown function " + name)
         return self.invoke(self.functions[name], args, self.globals.copy())
 
+    @staticmethod
+    def label_tuple(value, typ):
+        if isinstance(value, TupleValue) and isinstance(typ, Product):
+            return TupleValue(tuple(Machine.label_tuple(v, t) for v, t in zip(value.items, typ.fields, strict=True)),
+                              typ.labels)
+        return value
+
     def parameters(self, name, params, args, env):
         names = [p.parts[1] for p in params]
         given = self.bind_args(name, names, args)
         for p, key in zip(params, names):
             if key not in given and not p.get("expr"):
                 raise Unsupported("missing argument " + key)
-            env[key] = given[key] if key in given else self.expr(p.get("expr"), env)
+            value = given[key] if key in given else self.expr(p.get("expr"), env)
+            env[key] = self.label_tuple(value, typename(p.get("type")))
         return env
 
-    def invoke(self, f, args, env):
+    def invoke(self, f, args, env, local=False):
         params = f.get("parameters").all("parameter")
         env = self.parameters(f.parts[1], params, args, env)
         owner = env.get("@owner")
         signatures = [(owner, f)]
-        while owner:
+        while owner and not local:
             parent = self.objects.layouts[owner].parent
             if not parent or f.parts[1] not in self.objects.layouts[parent].methods:
                 break
@@ -439,10 +467,7 @@ class Machine:
         else:
             value = self.expr(f.get("expr"), env)
         if isinstance(value, TupleValue) and f.get("type"):
-            typ = f.get("type").get("simpleType").get("tupleType")
-            if typ:
-                value = TupleValue(value.items, tuple(
-                    e.parts[1] if len(e.parts) > 1 else None for e in typ.all("element")))
+            value = self.label_tuple(value, typename(f.get("type")))
         if any(sig.get("type") and list(sig.get("type").words()) == ["Self"] for _, sig in signatures):
             if not isinstance(value, Instance) or value.kind != env["this"].kind:
                 raise Unsupported("Self must preserve the receiver class")
@@ -467,10 +492,14 @@ class Machine:
                 raise Fault("ConstraintViolation")
 
     def bind(self, node, env):
+        if id(node) in self.constants:
+            env[node.parts[node.parts.index("=") - 1]] = self.constants[id(node)]
+            return
         saved = self.constant
         self.constant |= node.kind == "constant"
         try:
             value = self.expr(node.get("expr"), env)
+            value = self.label_tuple(value, self.tuple_types.get(id(node)))
             if node.get("unpack"):
                 keys = [s.parts[0] for s in node.get("unpack").all("slot")]
                 env.update((k, v) for k, v in zip(keys, value.items, strict=True) if k != "_")
@@ -483,7 +512,12 @@ class Machine:
     def block(self, block, env):
         for stmt in block.all("statement"):
             self.offset = stmt.offset
-            if stmt.get("binding") or stmt.get("constant"):
+            if fn := stmt.get("function"):
+                key = fn.parts[1]
+                local = LocalFunction(fn, env.copy())
+                local.env[key] = local
+                env[key] = local
+            elif stmt.get("binding") or stmt.get("constant"):
                 self.bind(stmt.get("binding") or stmt.get("constant"), env)
             elif loop := stmt.get("foreachStmt"):
                 for value in self.expr(loop.get("expr"), env):
@@ -579,10 +613,8 @@ class Machine:
                 raise Unsupported("new requires an explicit class")
             return self.call(Function("new " + cls.parts[0]), self.arguments(node.get("arguments"), env))
         if k == "lambda":
-            if not node.get("expr"):
-                raise Unsupported("lambda block")
             keys = [p[0]] if p[0] != "(" else [a.parts[-1] for a in node.all("lambdaArg")]
-            return Closure(keys, node.get("expr"), env.copy())
+            return Closure(keys, node.get("expr") or node.get("block"), env.copy())
         if k == "matchExpr":
             return self.match_expr(node, env)
         if k == "nameUse":

@@ -61,13 +61,13 @@ Knight: LOW
 
 | 対応状況 | サンプル |
 |---|---|
-| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers、arrays |
+| 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers、arrays、locals |
 | オフライン応答を使って出力を確認 | tasks |
 
 [インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
-- ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。const は宣言の評価時に処理し、コンパイル時評価は保証しません。
+- ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。トップレベルとローカルの const は実行前に評価します。
 - ジェネリッククラスを含む継承、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
 
 ### 非同期タスクを試す
@@ -94,6 +94,30 @@ python3 -m unittest discover -s tests
 min と max には複数の値または 1 つの列を渡せます。列を渡すと空の場合に IndexOutOfBounds が発生するため、推論する効果にも含まれます。
 
 初版は型が未確定な箇所の判定を保留します。特にジェネリック関数、部分適用・高階関数、固定長整数、配列長、効果の検査は不完全です。検査成功は実行可能性や型安全性全体の保証にはなりません。
+
+### ローカル関数と型の別名
+
+```java
+type Point = (int x, int y);
+type Scores = Array<int>;
+
+Scores score(Scores items, int bias) where {} {
+    const int scale = 2 * 3;
+    int adjust(int n) = n * scale + bias;
+
+    return items.map(n => {
+        typeOf(n) adjusted = adjust(n);
+        return adjusted;
+    });
+}
+```
+
+`python3 unifer.py examples/locals.uf` は座標 (3, 4) を変換し、`[19, 25]` を出力します。ローカル関数は宣言時に見えている値を捕捉し、自分自身を呼び出せます。ブロック形式のラムダは return で値を返します。どちらも本体の効果を呼び出し時に計上します。
+
+- `type` は型注釈で使える別名です。別名の連鎖は展開し、循環は拒否します。独立した型には `distinct type` を使います。
+- 変数・定数の型に書く `typeOf(expr)` は expr を実行しません。関数のシグネチャでの使用や、和型を表す別名は未対応です。
+- 試作版はトップレベルとブロック内の const を `--check` でも評価します。以前の定数や評価可能な関数を使えます。実行時の引数への依存、出力、未処理の失敗は診断します。クラス内定数は未対応です。
+- f32 と f64 の型やリテラルは未実装のため検査時に拒否します。接尾辞のない十進小数は正確な rat です。
 
 ### 配列と関数合成
 
@@ -186,7 +210,7 @@ python3 unifer.py examples/battle.uf
 
 [クラスの実行処理](objects.py)はプライマリコンストラクタ、単一継承、親の初期化、override と super、private と protected のアクセス検査に対応します。直接のメソッド呼び出しは実行前にも検査します。override の戻り値は同じ型か、クラス型ならその派生型を指定できます。with は更新全体をまとめて親子の不変条件を検査します。Self の具体型維持と事前・事後条件は実行時に確認します。
 
-試作版では通常のコンストラクタは public の 1 個までで、本体は this.field への初期代入だけを扱います。親への引数は extends で指定します。コンストラクタのオーバーロード、型を省略した new、ブロック形式のラムダ、派生型の契約に関する静的な証明は未対応です。
+試作版では通常のコンストラクタは public の 1 個までで、本体は this.field への初期代入だけを扱います。親への引数は extends で指定します。コンストラクタのオーバーロード、型を省略した new、派生型の契約に関する静的な証明は未対応です。
 
 ### ジェネリッククラスと列挙型
 
@@ -246,6 +270,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 |---|---|
 | [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
+| [locals.uf](examples/locals.uf) | 型の別名・ローカル関数・ブロックラムダ・typeOf |
 | [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |
 | [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |
