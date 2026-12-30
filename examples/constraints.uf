@@ -6,7 +6,7 @@ T clamp<T>(T x, T low, T high)
     where T: Comparable<T>
     where pure
     where low <= high
-    where low <= result <= high
+    where low <= return <= high
     = x < low ? low : (x > high ? high : x);
 
 void main() {

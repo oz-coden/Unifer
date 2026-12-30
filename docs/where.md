@@ -21,7 +21,7 @@ class Gauge {
 | フィールド | `private int hp where hp >= 0;` | 初期化または with で全フィールドを設定した後 |
 | ローカル変数 | `int n = count() where n > 0;` | 初期値の評価と型変換の後、束縛を公開する前 |
 | 引数 | `rat divide(int a, int b) where b != 0 = a / b;` | 全引数が揃った後、本体の実行前 |
-| 戻り値 | `int abs(int x) where result >= 0 = x < 0 ? -x : x;` | 正常な戻り値が決まり、呼び手へ返す前 |
+| 戻り値 | `int abs(int x) where return >= 0 = x < 0 ? -x : x;` | 正常な戻り値が決まり、呼び手へ返す前 |
 | 独立型 | `distinct type Probability = rat where 0 <= value <= 1;` | 基底型から値を構築するとき |
 | 型引数 | `where T: Comparable<T>` | コンパイル時に型の適合性を検査 |
 
@@ -73,17 +73,29 @@ T clamp<T>(T x, T low, T high)
     where T: Comparable<T>
     where pure
     where low <= high
-    where low <= result <= high
+    where low <= return <= high
     = x < low ? low : (x > high ? high : x);
 ```
 
 `clamp(15, 0, 10)` では T は int です。コンパイル時に型と純粋性を確認します。入口で 0 <= 10 が成立し、本体が 10 を選び、出口で 0 <= 10 <= 10 が成立するので 10 を返します。`clamp(5, 10, 0)` は入口で失敗します。
 
 - where は複数回書けます。関数では型制約、[効果の上限](forms.md)、事前条件、事後条件の順に並べます。
-- 値条件のうち、戻り値を指す result を参照する節全体が事後条件です。入口で保証したい条件は別の節に書きます。void に result は使えません。
-- result は関数の制約内、value は独立型の制約内だけの特別な名前です。関数の引数名 result と衝突する場合は診断します。通常の本体ではどちらも変数名に使えます。
+- 値条件のうち、戻り値を指す return を参照する節全体が事後条件です。入口で保証したい条件は別の節に書きます。void に return は使えません。
+- 関数の where 内で `return` は正常終了時の戻り値を指し、制御を移しません。本体の `return 式;` は従来どおり値を返す文です。`result` は通常の識別子です。`value` は独立型の制約内で基底値を指します。
 - 引数、初期値、戻り値の式は一度だけ評価します。制約は束縛済みの値を読みます。部分適用では固定引数を生成時に評価し、事前条件は実際の呼び出し時に検査します。
 - 式本体と明示的な return に同じ出口検査を適用します。失敗で抜けた場合は事後条件を実行しません。検査で先行する外部効果が取り消されることはありません。
+
+次の例では `result` は引数なので、最初の値条件は入口で検査します。次の条件は戻り値と引数を出口で比較します。
+
+```text
+int doubleScore(int result)
+    where pure
+    where result >= 0
+    where return == result * 2
+{
+    return result * 2;
+}
+```
 
 ## 独立型で検査を再利用する
 

@@ -27,6 +27,9 @@
 | Gauge の初期値 hp = 10、maxHp = 100 | 成功 |
 | 上の値を resize(5) で更新 | InvariantViolation。変更前の値は有効 |
 | 同時に hp = 150、maxHp = 200 に更新 | 成功。途中の状態では検査しない |
+| doubleScore(4)（[関数の入口と出口](../docs/where.md)） | 引数 result は 4、戻り値は 8 |
+| try doubleScore(-1) | result の事前条件が本体の実行前に失敗し Err |
+| void 関数に `where return >= 0` | 戻り値がないためコンパイル時に拒否 |
 | clamp(15, 0, 10) | 10 |
 | clamp(5, 3, 3) | 3 |
 | Comparable<T> を満たさない型で clamp を呼ぶ | 型制約違反 |
