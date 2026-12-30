@@ -10,7 +10,7 @@ PARENT = {
         "Effect": "Failure SideEffect",
         "Failure": "MathError SystemError ContractError FormatError IndexOutOfBounds",
         "MathError": "DivisionByZero Overflow DomainError",
-        "SystemError": "FileNotFound PermissionDenied",
+        "SystemError": "FileNotFound PermissionDenied NetworkError",
         "ContractError": "InvariantViolation ConstraintViolation PreconditionViolation PostconditionViolation",
         "SideEffect": "IO Network Random Clock",
         "IO": "FileRead FileWrite Console",
@@ -221,7 +221,7 @@ class Effects:
                 return {"FormatError"}
             if target in self.vm.aliases:
                 return {"ConstraintViolation"}
-            if target in self.vm.tags or target in ("int", "min", "max", "abs", "Result.orElse"):
+            if target in self.vm.tags or target in ("int", "min", "max", "abs", "fetchText", "Result.orElse"):
                 return set()
             return {"UnknownCall"}
 
@@ -323,6 +323,8 @@ class Effects:
         for child in p:
             if isinstance(child, Node):
                 effects.update(self.visit(child, facts))
+        if k == "prefix" and p[0] in ("spawn", "await"):
+            effects.update(self.types.task_effects.get(id(node), {"UnknownCall"}))
         if k == "product":
             for op, rhs in zip(p[1::2], p[2::2]):
                 if op in ("/", "//", "%") and not known_nonzero(rhs, facts):

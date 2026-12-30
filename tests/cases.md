@@ -17,6 +17,9 @@
 | F3 | `add(readNumber(), _)` で作った関数を2回実行 | readNumber は生成時の1回だけ |
 | S3 | 戻り値が Player の `p.damage(10);` | 暗黙の破棄を拒否 |
 | L3 | [tasks.uf](../examples/tasks.uf) で Network が未提供 | try の有無にかかわらず実行前に診断 |
+| P2 | fetchText で生成したタスクを開始しない | ホスト呼び出しは 0 回 |
+| P2 | 同じタスクを複数回 await | ホスト呼び出しは 1 回 |
+| P2 | tasks.uf に空の応答表を提供 | started、unavailable の順に出力。main の効果は Console、Network |
 
 ## where の境界例
 

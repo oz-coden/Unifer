@@ -28,13 +28,23 @@ Knight: LOW
 | 対応状況 | サンプル |
 |---|---|
 | 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics |
-| 構文検査のみ | tasks |
+| オフライン応答を使って出力を確認 | tasks |
 
-[インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 tests/test_interpreter.py` で確認できます。
+[インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。const は宣言の評価時に処理し、コンパイル時評価は保証しません。
-- ジェネリッククラス、ジェネリック enum、非同期処理、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+- ジェネリッククラス、ジェネリック enum、ユーザー定義の非同期関数、オーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+
+### 非同期タスクを試す
+
+```sh
+python3 unifer.py --responses examples/responses.json examples/tasks.uf
+```
+
+[サンプル](examples/tasks.uf)は `started`、`Hello from Unifer!` の順に出力します。`--responses` は URL をキー、応答文字列を値とする JSON を読み、外部通信を行いません。空のオブジェクト `{}` を指定すると、取得失敗を `try await` が捕捉し、2 行目は `unavailable` になります。
+
+実際の通信には `--allow-url` で HTTPS URL を完全一致で指定します。複数指定でき、リダイレクトには追従しません。GET の応答は UTF-8、最大 1 MiB、ソケットのタイムアウトは 5 秒です。どちらのオプションも指定せず main に Network が推論された場合、実行前に診断します。
 
 ### プログラムを実行せずに検査する
 

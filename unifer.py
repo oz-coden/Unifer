@@ -11,6 +11,7 @@ from grammar.parser import Node, check, location
 
 from typecheck import Checker, StaticError
 from effects import Effects
+from taskhost import Task, TaskScope, fixture_host, https_host
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
@@ -125,7 +126,8 @@ class Case:
 
 
 class Machine:
-    def __init__(self, source, debug=False):
+    def __init__(self, source, debug=False, *, fetch_text=None):
+        self.fetch_text = fetch_text
         self.source, self.debug = source, debug
         self.globals, self.functions, self.aliases = {}, {}, {}
         self.enums, self.tags = {}, {}
@@ -140,6 +142,8 @@ class Machine:
             self.offset = item.offset
             if item.kind == "function":
                 name = item.parts[1]
+                if name == "fetchText":
+                    raise Unsupported("reserved host function: fetchText")
                 if name in self.functions:
                     raise Unsupported("overloading: " + name)
                 self.functions[name] = item
@@ -159,12 +163,16 @@ class Machine:
         checker = Checker(self)
         checker.run(root)
         self.effects = Effects(checker).run()
+        if "Network" in self.effects.get("main", ()) and self.fetch_text is None:
+            self.offset = self.functions["main"].offset
+            raise Unsupported("Network host unavailable: supply --responses FILE or --allow-url URL")
         if check_only:
             return
-        for decl in root.parts:
-            if decl.get("constant"):
-                self.bind(decl.get("constant"), self.globals)
-        self.call(Function("main"), [])
+        with TaskScope(self.fetch_text) as self.tasks:
+            for decl in root.parts:
+                if decl.get("constant"):
+                    self.bind(decl.get("constant"), self.globals)
+            self.call(Function("main"), [])
 
     def declare_enum(self, item):
         name = item.parts[1]
@@ -272,6 +280,10 @@ class Machine:
                 raise Unsupported(f"{name} requires one argument")
             self.conditions(self.aliases[name], dict(self.globals, value=values[0]))
             return values[0]
+        if name == "fetchText":
+            if len(values) != 1 or not isinstance(values[0], str):
+                raise Unsupported("fetchText requires a String URL")
+            return Task(values[0])
         if name == "println":
             if self.constant:
                 raise Unsupported("output in const")
@@ -476,7 +488,7 @@ class Machine:
                 if name in layout.fields or name in layout.methods:
                     return self.objects.member(env["this"], name, env["@owner"])
             if name in self.functions or name in self.aliases or name in (
-                    "println", "int", "abs", "min", "max", "String"):
+                    "println", "fetchText", "int", "abs", "min", "max", "String"):
                 return Function(name)
             if any(name in table.methods for table in self.objects.layouts.values()):
                 return Function("method " + name)
@@ -522,6 +534,11 @@ class Machine:
                 except Fault as failure:
                     return Result(error=failure)
             x = self.expr(p[1], env)
+            if p[0] in ("spawn", "await"):
+                if self.constant:
+                    raise Unsupported("task execution in const")
+                self.offset = node.offset
+                return self.tasks.start(x) if p[0] == "spawn" else self.tasks.wait(x)
             if p[0] == "!":
                 return not boolean(x)
             if p[0] in ("-", "+"):
@@ -559,9 +576,17 @@ if __name__ == "__main__":
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
+    hosts = cli.add_mutually_exclusive_group()
+    hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
+    hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
     try:
-        machine = Machine(args.file.read_text(encoding="utf-8"), args.debug)
+        host = (fixture_host(args.responses) if args.responses else
+                https_host(args.allow_url) if args.allow_url else None)
+    except (ValueError, OSError) as exc:
+        cli.error(str(exc))
+    try:
+        machine = Machine(args.file.read_text(encoding="utf-8"), args.debug, fetch_text=host)
         machine.run(args.check or args.effects)
         if args.effects:
             for name, effects in machine.effects.items():

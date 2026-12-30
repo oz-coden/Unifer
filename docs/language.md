@@ -116,6 +116,16 @@ int 同士と rat 同士の add があるとき、`auto f = add(_, _);` をロ�
 
 タスク生成時に本体を実行せず、spawn または未開始のタスクへの await で開始します。自動並列化は逐次実行と同じ結果と失敗順を保ちます。Native・WebAssembly と対話環境 REPL で意味規則を共有し、外部操作にはホストの提供能力を要求します。公開 API の型と効果はモジュールの境界を越えて検査します。
 
+試作版では `fetchText(url)` が `Task<String>` を返します。生成だけでは通信しません。`spawn` は処理を開始して `Running<String>` を返します。同じタスクへの開始要求は最初の 1 回だけ実行され、何度待っても同じ結果または失敗を返します。
+
+| 操作 | 式に加わる効果 |
+|---|---|
+| spawn task | Network |
+| await task | Network、NetworkError、PermissionDenied |
+| await running | NetworkError、PermissionDenied |
+
+`try` は失敗を捕捉します。開始に伴う Network は残ります。試作版は最大 4 件を並行実行し、プログラム終了時に開始済みの処理を待ちます。正常終了時に await されていないタスクの失敗があれば診断します。
+
 ## 宣言に付ける制約
 
 フィールドの where はクラス本体の where と同義です。関数では引数の事前条件と return を用いる事後条件を記述できます。独立型の基底値は value として参照します。[検査時点と失敗の規則](where.md)を参照してください。

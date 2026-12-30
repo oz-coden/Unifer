@@ -64,6 +64,11 @@ def typename(node):
     if not node:
         return "void"
     typ = unwrap(node)
+    if typ.kind == "namedType" and typ.parts[0] in ("Task", "Running"):
+        args = typ.all("typeArg")
+        if len(args) != 1 or not args[0].get("type"):
+            raise StaticError(f"{typ.parts[0]} requires one type argument")
+        return Applied(typ.parts[0], typename(args[0].get("type")))
     if typ.kind == "namedType" and typ.parts[0] == "Array" and typ.all("typeArg"):
         return Applied("array", typename(typ.get("typeArg").get("type")))
     if typ.kind == "functionType":
@@ -84,6 +89,7 @@ class Checker:
         # Call sites are keyed by syntax node identity, not by identifier spelling.
         self.calls = {}
         self.tuple_indices = set()
+        self.task_effects = {}
         self.lambda_scopes = {}
         self.fields = {}
         self.cases = {}
@@ -485,6 +491,11 @@ class Checker:
                 self.fail(node, f"{key} requires one argument")
             self.require(node, typename(self.vm.aliases[key].get("type")), args[0][1][1])
             return None if partial else key
+        elif receiver is None and key == "fetchText":
+            if len(args) != 1 or args[0][0] not in (None, "url"):
+                self.fail(node, "fetchText requires a String URL")
+            self.require(node, "String", args[0][1][1])
+            return Applied("Task", "String") if not partial else None
         elif receiver is None and key in ("println", "abs", "int"):
             if len(args) != 1:
                 self.fail(node, f"{key} requires one argument")
@@ -563,10 +574,11 @@ class Checker:
                             return None
                         args = self.arguments(args_node, env)
                         self.calls[id(args_node)] = (None, args)
-                        if label == "orElse" and isinstance(value, Applied):
+                        if label == "orElse" and isinstance(value, Applied) and value.name == "result":
                             self.calls[id(args_node)] = ("Result.orElse", args)
                             if len(args) != 1:
                                 self.fail(args_node, "orElse requires one argument")
+                            self.require(args_node, value.item, args[0][1][1])
                             value = value.item
                         elif key == "String" and label == "format":
                             self.calls[id(args_node)] = ("String.format", args)
@@ -641,7 +653,7 @@ class Checker:
             if key in self.vm.functions:
                 return signature(self.vm.functions[key])
             if (key in self.vm.tags or key in self.vm.aliases
-                    or key in ("println", "String", "abs", "min", "max", "int")
+                    or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
                     or any(key in layout.methods for layout in self.classes.values())):
                 return None
             self.fail(node, "unknown identifier " + key)
@@ -689,6 +701,16 @@ class Checker:
             typ = self.infer(p[1], env)
             if p[0] == "try":
                 return Applied("result", typ)
+            if p[0] in ("await", "spawn"):
+                if not isinstance(typ, Applied) or typ.name not in ("Task", "Running"):
+                    self.fail(node, f"{p[0]} expects a task, got {typ}")
+                if p[0] == "spawn" and typ.name == "Running":
+                    self.fail(node, "cannot spawn a running handle")
+                effects = {"Network"} if typ.name == "Task" else set()
+                if p[0] == "await":
+                    effects.update(("NetworkError", "PermissionDenied"))
+                self.task_effects[id(node)] = effects
+                return Applied("Running", typ.item) if p[0] == "spawn" else typ.item
             if p[0] == "!":
                 self.require(node, "bool", typ)
                 return "bool"

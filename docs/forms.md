@@ -89,7 +89,7 @@ int identity(int x) where {} = x;
 | Effect | Failure、SideEffect |
 | Failure | MathError、SystemError、ContractError、FormatError、IndexOutOfBounds |
 | MathError | DivisionByZero、Overflow、DomainError |
-| SystemError | FileNotFound、PermissionDenied |
+| SystemError | FileNotFound、PermissionDenied、NetworkError |
 | ContractError | PreconditionViolation、PostconditionViolation、InvariantViolation、ConstraintViolation |
 | SideEffect | IO、Network、Random、Clock |
 | IO | FileRead、FileWrite、Console |
