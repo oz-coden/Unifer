@@ -341,7 +341,7 @@ class Checker:
                     self.check_override(this, f)
                     self.function(f, env)
                 if ctor := member.get("constructor"):
-                    self.function(ctor, env)
+                    self.check_constructor(ctor, d, env)
                 if field := member.get("field"):
                     if expr := field.get("expr"):
                         self.require(expr, typename(field.get("type")), self.infer(expr, init))
@@ -349,6 +349,34 @@ class Checker:
                 self.conditions(member, env)
         self.owner = None
         self.generic = set()
+
+    def check_constructor(self, ctor, decl, env):
+        # Every constructor must initialize its own fields exactly once.
+        local = self.globals.copy()
+        self.params(ctor.get("parameters").all("parameter"), local)
+        for rule in ctor.get("contracts").all("contract"):
+            if "return" in rule.words():
+                self.fail(rule, "constructor postcondition")
+            self.condition(rule, local)
+        missing = set()
+        for member in decl.all("member"):
+            field = member.get("field")
+            if field and not field.get("expr"):
+                missing.add(field.parts[1])
+        for key in self.classes[self.owner].fields.keys() - missing:
+            local.setdefault(key, env[key])
+        for stmt in ctor.get("block").all("statement"):
+            if stmt.parts[0] != "this":
+                self.fail(stmt, "constructor requires this.field assignments")
+            key = stmt.parts[2]
+            if key not in missing:
+                self.fail(stmt, f"invalid initialization of {key}")
+            expr = stmt.get("expr")
+            self.require(expr, env[key], self.infer(expr, local))
+            missing.remove(key)
+            local.setdefault(key, env[key])
+        if missing:
+            self.fail(ctor, f"uninitialized fields of {self.owner}: {sorted(missing)}")
 
     def check_override(self, this, fn):
         def shape(method, mapping):
@@ -575,12 +603,18 @@ class Checker:
         params = []
         if primary := decl.get("primary"):
             params = [p.get("parameter") for p in primary.all("fieldParam")]
-        for member in decl.all("member"):
-            if ctor := member.get("constructor"):
-                params = ctor.get("parameters").all("parameter")
-        self.calls[id(node)] = (decl, args)
         named = node.get("namedType")
         explicit = tuple(typename(t.get("type")) for t in named.all("typeArg"))
+        target = decl
+        ctors = self.vm.objects.constructors[name]
+        if ctors:
+            from overloads import choose, inputs
+            target = ctors[0] if len(ctors) == 1 else choose(self, node, name, ctors, args, explicit)
+            if target is None:
+                self.fail(node, f"ambiguous constructor for {name}")
+            self.remember(self.vm.objects.selected_ctors, node, target)
+            params = inputs(target)
+        self.calls[id(node)] = (target, args)
         fields = [p.parts[1] for p in params]
         given = self.vm.bind_args(name, fields, args)
         patterns = [(p.parts[1], typename(p.get("type"))) for p in params]
@@ -734,10 +768,13 @@ class Checker:
         return sig.output
 
     def record_selection(self, node, fn):
+        self.remember(self.vm.selected, node, fn)
+
+    def remember(self, table, node, fn):
         # A shared lambda body has one dispatch table, even when checked repeatedly.
-        if self.vm.selected.get(id(node), fn) is not fn:
+        if table.get(id(node), fn) is not fn:
             self.fail(node, "conflicting overloads in a shared expression")
-        self.vm.selected[id(node)] = fn
+        table[id(node)] = fn
 
     def select_value(self, expr, group, inputs):
         from overloads import choose
@@ -834,7 +871,21 @@ class Checker:
         outer = {}
         if base(receiver) in self.classes and key in self.classes[base(receiver)].methods:
             self.vm.offset = node.offset
-            owner, fn = self.vm.objects.resolve_method(base(receiver), key, self.owner)
+            from overloads import choose
+            if partial:
+                self.fail(node, "use a lambda for partial method calls")
+            group = self.classes[base(receiver)].methods[key]
+            selected = None
+            if len(group) > 1:
+                if self.pending_lambda and any(e is not None and t is None for _, (e, t) in args):
+                    return None
+                bindings = {id(f): self.owner_bindings(receiver, owner) for owner, _, f in group.values()}
+                selected = choose(self, node, key, [f for _, _, f in group.values()], args,
+                                  explicit, lambda f: bindings[id(f)])
+                if selected is None:
+                    self.fail(node, f"ambiguous method {key}")
+            owner, fn = self.vm.objects.resolve_method(base(receiver), key, self.owner, selected)
+            self.remember(self.vm.objects.selected_methods, node, fn)
             outer = self.owner_bindings(receiver, owner)
         elif len(self.vm.groups.get(key, ())) > 1:
             if receiver is not None:
@@ -966,7 +1017,8 @@ class Checker:
                         if not isinstance(args_node, Node) or args_node.kind != "arguments":
                             if base(value) in self.classes and label in self.classes[base(value)].methods:
                                 self.vm.offset = member.offset
-                                self.vm.objects.resolve_method(base(value), label, self.owner)
+                                _, fn = self.vm.objects.resolve_method(base(value), label, self.owner)
+                                self.remember(self.vm.objects.selected_methods, member, fn)
                             if isinstance(value, Product):
                                 self.fail(member, f"unknown tuple label {label}")
                             return None
@@ -989,11 +1041,10 @@ class Checker:
                             self.calls[id(args_node)] = ("String.format", args)
                             value = "String"
                         elif value is not None:
-                            if tuple(atom.words()) == ("super",) and base(value) in self.classes:
-                                method = self.classes[base(value)].methods.get(label)
-                                if method and self.vm.objects.is_abstract(method[2]):
-                                    self.fail(member, f"cannot call abstract method {label}")
                             value = self.call(args_node, label, args, env, value)
+                            method = self.vm.objects.selected_methods.get(id(args_node))
+                            if method and tuple(atom.words()) == ("super",) and self.vm.objects.is_abstract(method):
+                                self.fail(member, f"cannot call abstract method {label}")
             else:
                 args = self.arguments(suffix, env)
                 if partial:
@@ -1198,7 +1249,8 @@ class Checker:
                     args = [(None, (node, left)), (None, (right, other))]
                     from overloads import rank
                     member = self.classes[base(left)].methods.get(key) if base(left) in self.classes else None
-                    if member and rank(self, member[2], args[1:], (), self.owner_bindings(left, member[0])) is not None:
+                    if member and any(rank(self, f, args[1:], (), self.owner_bindings(left, owner))
+                                      is not None for owner, _, f in member.values()):
                         if key in self.vm.groups:
                             if any(rank(self, fn, args, (), {}) is not None for fn in self.vm.groups[key]):
                                 self.fail(right, f"ambiguous member and free {key}")

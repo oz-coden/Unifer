@@ -1,0 +1,26 @@
+class Counter {
+    private int value;
+
+    public Counter() {
+        this.value = 0;
+    }
+
+    public Counter(int start) where start >= 0 {
+        this.value = start;
+    }
+
+    public int add(int n) = value + n;
+    public int add(Counter other) = add(other.value);
+}
+
+class DoubleCounter(int start) extends Counter(start) {
+    public override int add(int n) = super.add(2 * n);
+}
+
+void main() {
+    Counter a = new DoubleCounter(10);
+    Counter b = new Counter(3);
+    println(new Counter().add(3)); 3
+    println(a.add(3)); 16
+    println(a.add(b)); 16
+}

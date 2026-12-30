@@ -59,29 +59,23 @@ def known_nonzero(expr, facts):
     return False
 
 
-def constructor(fn):
-    return next((m.get("constructor") for m in fn.all("member") if m.get("constructor")), None)
-
-
 def parameters(fn):
     if fn.kind == "classDecl":
         primary = fn.get("primary")
         if primary:
             return [p.get("parameter") for p in primary.all("fieldParam")]
-        fn = constructor(fn)
+        return []
     return fn.get("parameters").all("parameter") if fn else []
 
 
 def contracts_of(fn):
     if fn.kind == "classDecl":
-        fn = constructor(fn)
+        return []
     return fn.get("contracts").all("contract") if fn else []
 
 
 def bounds(fn):
-    if fn.kind == "classDecl":
-        fn = constructor(fn)
-    if not fn:
+    if not fn or fn.kind == "classDecl":
         return None
     contracts = fn.get("contracts")
     if "{" not in contracts.parts:
@@ -113,10 +107,13 @@ class Effects:
         for fn in self.types.local_functions.values():
             self.register(f"{fn.parts[1]}@{fn.offset}", fn)
         for name, layout in self.types.classes.items():
-            self.register("new " + name, self.vm.objects.decls[name])
-            for key, (owner, _, fn) in layout.methods.items():
-                if owner == name:
-                    self.register(name + "." + key, fn)
+            ctors = self.vm.objects.constructors[name]
+            for ctor in ctors or [self.vm.objects.decls[name]]:
+                self.register("new " + (overload_label(ctor) if len(ctors) > 1 else name), ctor)
+            for key, group in layout.methods.items():
+                for owner, _, fn in group.values():
+                    if owner == name:
+                        self.register(name + "." + (overload_label(fn) if len(group) > 1 else key), fn)
         # Iterate to a least fixed point, including mutual recursion and virtual calls.
         changed = True
         while changed:
@@ -149,9 +146,10 @@ class Effects:
                 excess = sorted(e for e in self.summaries[key] if not covered(e, limit))
                 if excess:
                     self.types.fail(fn, f"{self.names[key]} exceeds effect bound: {', '.join(excess)}")
-        hidden = {"new " + name for name in self.vm.objects.abstract}
+        hidden = {id(fn) for name in self.vm.objects.abstract
+                  for fn in self.vm.objects.constructors[name] or [self.vm.objects.decls[name]]}
         return {self.names[k]: sorted(v) for k, v in self.summaries.items()
-                if self.names[k] not in hidden}
+                if k not in hidden}
 
     def lineage(self, fn):
         for _, signature in self.vm.objects.lineage(None, fn):
@@ -176,20 +174,20 @@ class Effects:
                     post.append(c)
                 else:
                     self.condition(c, facts)
-        if fn.kind == "classDecl":
-            if self.types.classes[fn.parts[1]].checks:
+        if fn.kind in ("classDecl", "constructor"):
+            decl = self.vm.objects.decls[fn.parts[0]] if fn.kind == "constructor" else fn
+            if self.types.classes[decl.parts[1]].checks:
                 effects.add("InvariantViolation")
-            if fn.get("namedType"):
-                effects.update(self.invocation(fn, facts))
-                if fn.get("arguments"):
-                    effects.update(self.visit(fn.get("arguments"), facts))
-            for member in fn.all("member"):
+            if decl.get("namedType"):
+                effects.update(self.invocation(decl, facts))
+                if decl.get("arguments"):
+                    effects.update(self.visit(decl.get("arguments"), facts))
+            for member in decl.all("member"):
                 field = member.get("field")
                 if field and field.get("expr"):
                     effects.update(self.visit(field.get("expr"), facts))
-            ctor = constructor(fn)
-            if ctor:
-                effects.update(self.visit(ctor.get("block"), facts.copy()))
+            if fn.kind == "constructor":
+                effects.update(self.visit(fn.get("block"), facts.copy()))
         elif not self.vm.objects.is_abstract(fn):
             effects.update(self.visit(fn.get("block") or fn.get("expr"), facts.copy()))
         for c in post:

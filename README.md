@@ -68,7 +68,7 @@ Knight: LOW
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査して基底値を使います。トップレベルとローカルの const は実行前に評価します。
-- インターフェース同士の継承、ユーザー定義の非同期関数、同一クラス内の同名メソッドやローカル関数のオーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
+- インターフェース同士の継承、ユーザー定義の非同期関数、ローカル関数のオーバーロードなどは未対応です。対応するサンプルに現れる構文でも、すべての組み合わせを実装しているわけではありません。再帰深度や数値の大きさは実行環境の制限を受けます。
 
 ### 非同期タスクを試す
 
@@ -170,7 +170,7 @@ apply は入力と出力を別々に推論します。twice では 1 回目の�
 
 ### 関数と演算子のオーバーロード
 
-トップレベル関数は引数型の並びで区別します。[vectors.uf](examples/vectors.uf) では、整数とベクトルの表示を同じ名前の `show` にまとめています。ドット記法でも同じ候補から選びます。
+トップレベル関数、メソッド、通常のコンストラクタは引数型の並びで区別します。[vectors.uf](examples/vectors.uf) では、整数とベクトルの表示を同じ名前の `show` にまとめています。ドット記法でも同じ候補から選びます。
 
 ```unifer
 class Vector(public int x, public int y) {
@@ -225,7 +225,9 @@ python3 unifer.py examples/battle.uf
 
 [クラスの実行処理](objects.py)はプライマリコンストラクタ、単一継承、親の初期化、override と super、private と protected のアクセス検査に対応します。直接のメソッド呼び出しは実行前にも検査します。override の戻り値は同じ型か、クラス型ならその派生型を指定できます。with は更新全体をまとめて親子の不変条件を検査します。Self の具体型維持と事前・事後条件は実行時に確認します。
 
-試作版では通常のコンストラクタは public の 1 個までで、本体は this.field への初期代入だけを扱います。親への引数は extends で指定します。コンストラクタのオーバーロード、型を省略した new、派生型の契約に関する静的な証明は未対応です。
+[overloads.uf](examples/overloads.uf) では、初期値を省略できるカウンターを使って、オーバーロードと override の関係を示します。`Counter a = new DoubleCounter(10);` に対して `a.add(3)` を呼ぶと、型検査で `Counter.add(int)` が選ばれ、実行時には `DoubleCounter.add(int)` が呼ばれます。もう一方の `add(Counter)` は親の実装を継承します。
+
+通常のコンストラクタは public で複数宣言できます。プライマリコンストラクタとの併用はできません。本体は `this.field` への初期代入だけを扱い、初期値のない自クラスのフィールドを各コンストラクタで一度ずつ設定します。親への引数は extends で指定します。型を省略した new、派生型の契約に関する静的な証明は未対応です。
 
 ### インターフェースと抽象クラス
 
@@ -309,6 +311,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
 | [dispatch.uf](examples/dispatch.uf) | デフォルト実装、抽象クラス、sealed、型引数を伴う継承 |
 | [locals.uf](examples/locals.uf) | 型の別名・ローカル関数・ブロックラムダ・typeOf |
+| [overloads.uf](examples/overloads.uf) | コンストラクタの選択・継承とオーバーロード・super |
 | [vectors.uf](examples/vectors.uf) | ベクトルの加算・左右のスカラー倍・同名関数の選択 |
 | [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |
 | [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |

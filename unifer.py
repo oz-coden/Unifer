@@ -363,8 +363,14 @@ class Machine:
         if isinstance(fn, Case) and not fn.fields and not args:
             return fn
         if isinstance(fn, Method):
-            env = self.objects.environment(fn.receiver, fn.owner)
-            return self.invoke(fn.function, args, env)
+            obj = fn.receiver
+            start = obj.parent if isinstance(obj, Super) else obj.kind
+            receiver = obj.instance if isinstance(obj, Super) else obj
+            selected = self.objects.selected_methods.get(id(site), fn.selected)
+            owner, target = self.objects.resolve_method(start, fn.key, fn.caller, selected)
+            if self.objects.is_abstract(target):
+                raise Unsupported(f"cannot call abstract method {fn.key}")
+            return self.invoke(target, args, self.objects.environment(receiver, owner))
         if isinstance(fn, Closure):
             if len(fn.params) != len(args) or any(k for k, _ in args):
                 raise Unsupported("lambda arguments")
@@ -388,17 +394,17 @@ class Machine:
         if isinstance(fn, LocalFunction):
             return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
+        if name.startswith("new "):
+            return self.objects.construct(name[4:], args, fn.target)
         if fn.target is not None:
             return self.invoke(fn.target, args, self.globals.copy())
         if len(self.groups.get(name, ())) > 1:
             raise Unsupported(f"unresolved overloaded function {name}")
         values = [v for _, v in args]
-        if name.startswith("new "):
-            return self.objects.construct(name[4:], args)
         if name.startswith("method "):
             if not values or not isinstance(values[0], Instance):
                 raise Unsupported("expected method receiver")
-            return self.call(self.objects.member(values[0], name[7:], None), args[1:])
+            return self.call(self.objects.member(values[0], name[7:], None), args[1:], site)
         if name in self.tags:
             enum = self.tags[name]
             fields = self.enums[enum][name]
@@ -433,7 +439,7 @@ class Machine:
             return builtins[name](*values)
         if name in ARRAY_OPS and name not in self.functions:
             if values and isinstance(values[0], Instance):
-                return self.call(self.objects.member(values[0], name, None), args[1:])
+                return self.call(self.objects.member(values[0], name, None), args[1:], site)
             return self.array_call(name, values)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)
@@ -575,7 +581,7 @@ class Machine:
                 if (isinstance(value, Super) or isinstance(value, Instance) and
                         (key in self.objects.layouts[value.kind].fields or
                          key in self.objects.layouts[value.kind].methods)):
-                    value = self.objects.member(value, key, env.get("@owner"))
+                    value = self.objects.member(value, key, env.get("@owner"), member)
                 elif isinstance(value, Case) and value.enum in ("Option", "Result") and key == "orElse":
                     args_node = next(rest, None)
                     if not isinstance(args_node, Node) or args_node.kind != "arguments":
@@ -621,7 +627,8 @@ class Machine:
             cls = node.get("namedType")
             if not cls:
                 raise Unsupported("new requires an explicit class")
-            return self.call(Function("new " + cls.parts[0]), self.arguments(node.get("arguments"), env))
+            return self.call(Function("new " + cls.parts[0], target=self.objects.selected_ctors.get(id(node))),
+                             self.arguments(node.get("arguments"), env))
         if k == "lambda":
             keys = [p[0]] if p[0] != "(" else [a.parts[-1] for a in node.all("lambdaArg")]
             return Closure(keys, node.get("expr") or node.get("block"), env.copy())
@@ -729,7 +736,7 @@ class Machine:
                     value = binary(op, value, right)
                 elif isinstance(target, str):
                     method = self.objects.member(value, target, env.get("@owner"))
-                    value = self.call(method, [(None, right)])
+                    value = self.call(method, [(None, right)], term)
                 else:
                     value = self.invoke(target, [(None, value), (None, right)], self.globals.copy())
             return value

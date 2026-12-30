@@ -27,9 +27,10 @@ class Super:
 
 @dataclass(frozen=True)
 class Method:
-    receiver: Instance
-    owner: str
-    function: Node
+    receiver: Instance | Super
+    key: str
+    caller: str | None
+    selected: Node | None = None
 
 
 @dataclass
@@ -52,6 +53,9 @@ class Objects:
         self.interfaces = set()
         self.abstract = set()
         self.parents = {}
+        self.constructors = {}
+        self.selected_ctors = {}
+        self.selected_methods = {}
         self.permitted = {}
 
     def declare(self, decl):
@@ -140,9 +144,25 @@ class Objects:
                 raise Unsupported(f"{name} is not permitted by sealed {key}")
         inherited = self.layout(base, path + (name,)) if base else Layout(None, {}, {}, [])
         fields = inherited.fields.copy()
-        methods = inherited.methods.copy()
+        from overloads import shape
+        from typecheck import substitute, typename
         checks = inherited.checks.copy()
-        candidates = {k: [method] for k, method in methods.items()}
+        candidates = {}
+
+        def inherit(ref, layout):
+            # Project inherited signatures into the type variables of this class.
+            tp = self.decls[ref.parts[0]].get("typeParams")
+            mapping = dict(zip(tp.parts[1:-1:2], (typename(t.get("type"))
+                               for t in ref.all("typeArg")))) if tp else {}
+            for key, group in layout.methods.items():
+                if key in fields:
+                    raise Unsupported(f"field conflicts with interface method {key}")
+                for types, method in group.items():
+                    slot = key, tuple(substitute(t, mapping) for t in types)
+                    candidates.setdefault(slot, []).append(method)
+
+        if parent:
+            inherit(parent, inherited)
         implemented = set()
         ancestor = base
         while ancestor:
@@ -156,11 +176,11 @@ class Objects:
                 if interface not in self.interfaces or interface in implemented:
                     raise Unsupported(f"unknown or duplicate interface {interface}")
                 implemented.add(interface)
-                for key, method in self.layout(interface, path + (name,)).methods.items():
-                    if key in fields:
-                        raise Unsupported(f"field conflicts with interface method {key}")
-                    candidates.setdefault(key, []).append(method)
-                    methods.setdefault(key, method)
+                inherit(ref, self.layout(interface, path + (name,)))
+
+        methods = {}
+        for (key, types), options in candidates.items():
+            methods.setdefault(key, {})[types] = options[0]
 
         def add_field(key, node):
             if key in fields or key in methods:
@@ -172,7 +192,7 @@ class Objects:
             for param in primary.all("fieldParam"):
                 if param.get("access"):
                     add_field(param.get("parameter").parts[1], param)
-        constructors = 0
+        constructors = {}
         for member in decl.all("member"):
             self.vm.offset = member.offset
             if field := member.get("field"):
@@ -182,32 +202,39 @@ class Objects:
                 checks.append((name, member.get("condition")))
             elif fn := member.get("function"):
                 key = fn.parts[1]
-                if key in fields or (key in methods and methods[key][0] == name):
+                group = methods.setdefault(key, {})
+                types = shape(fn)
+                if key in fields or (types in group and group[types][0] == name):
                     raise Unsupported(f"duplicate method {key}")
-                previous = candidates.get(key, [])
+                previous = candidates.get((key, types), [])
                 if "override" in member.parts and not previous:
-                    raise Unsupported(f"incorrect override {key}")
+                    raise Unsupported(f"incorrect override parameters for {key}")
                 if previous:
                     if "override" not in member.parts and any(not self.is_abstract(f) for _, _, f in previous):
-                        raise Unsupported(f"incorrect override {key}")
+                        raise Unsupported(f"override required for {key}")
                     for _, visibility, _ in previous:
                         if visibility == "private" or access(member) != visibility:
                             raise Unsupported(f"incompatible access for {key}")
                     if any("return" not in c.words() for c in fn.get("contracts").all("contract")):
                         raise Unsupported(f"override cannot add preconditions: {key}")
                     self.parents[id(fn)] = [(owner, f) for owner, _, f in previous]
-                methods[key] = (name, access(member), fn)
+                group[types] = (name, access(member), fn)
             elif ctor := member.get("constructor"):
-                constructors += 1
-                if primary or constructors > 1 or ctor.parts[0] != name or access(member) != "public":
+                if primary or ctor.parts[0] != name or access(member) != "public":
                     raise Unsupported(f"unsupported constructor for {name}")
+                types = shape(ctor)
+                if types in constructors:
+                    raise Unsupported(f"duplicate constructor for {name}")
+                constructors[types] = ctor
             else:
                 raise Unsupported("class member")
-        for key, (owner, _, fn) in methods.items():
-            if owner != name and len(candidates.get(key, ())) > 1:
-                raise Unsupported(f"explicit override required for conflicting method {key}")
-            if name not in self.abstract and self.is_abstract(fn):
-                raise Unsupported(f"{name} must implement {key}")
+        self.constructors[name] = list(constructors.values())
+        for key, group in methods.items():
+            for types, (owner, _, fn) in group.items():
+                if owner != name and len(candidates.get((key, types), ())) > 1:
+                    raise Unsupported(f"explicit override required for conflicting method {key}")
+                if name not in self.abstract and self.is_abstract(fn):
+                    raise Unsupported(f"{name} must implement {key}")
         self.layouts[name] = Layout(base, fields, methods, checks)
         return self.layouts[name]
 
@@ -223,7 +250,7 @@ class Objects:
     def environment(self, obj, owner):
         return {**self.vm.globals, "this": obj, "@owner": owner}
 
-    def member(self, obj, key, caller):
+    def member(self, obj, key, caller, site=None):
         start = obj.parent if isinstance(obj, Super) else obj.kind
         instance = obj.instance if isinstance(obj, Super) else obj
         table = self.layouts[start]
@@ -232,21 +259,18 @@ class Objects:
             return instance.fields[key]
         if key not in table.methods:
             raise Unsupported(f"unknown member {start}.{key}")
-        owner, fn = self.resolve_method(start, key, caller)
-        if self.is_abstract(fn):
-            raise Unsupported(f"cannot call abstract method {key}")
-        return Method(instance, owner, fn)
+        return Method(obj, key, caller, self.selected_methods.get(id(site)))
 
-    def resolve_method(self, start, key, caller):
-        owner, visibility, fn = self.layouts[start].methods[key]
-        # Access belongs to the original declaration, dispatch to the concrete receiver.
-        origin = owner
-        while base := self.layouts[origin].parent:
-            if key not in self.layouts[base].methods:
-                break
-            origin = self.layouts[base].methods[key][0]
-        self.visible(origin, visibility, caller)
-        return owner, fn
+    def resolve_method(self, start, key, caller, selected=None):
+        group = self.layouts[start].methods[key].values()
+        if selected is None and len(group) != 1:
+            raise Unsupported(f"ambiguous method {start}.{key}")
+        for owner, visibility, fn in group:
+            chain = list(self.lineage(owner, fn))
+            if selected is None or any(f is selected for _, f in chain):
+                self.visible(chain[-1][0], visibility, caller)
+                return owner, fn
+        raise Unsupported(f"missing implementation for {start}.{key}")
 
     def finish(self, name, fields):
         layout = self.layouts[name]
@@ -262,19 +286,20 @@ class Objects:
                 raise Fault("InvariantViolation")
         return obj
 
-    def construct(self, name, args):
+    def construct(self, name, args, ctor=None):
         if name not in self.decls:
             raise Unsupported(f"unknown class {name}")
         if name in self.abstract:
             raise Unsupported(f"cannot instantiate abstract type {name}")
         fields = {}
-        self.initialize(name, args, fields)
+        self.initialize(name, args, fields, ctor)
         return self.finish(name, fields)
 
-    def initialize(self, name, args, fields):
+    def initialize(self, name, args, fields, ctor):
         decl = self.decls[name]
         members = decl.all("member")
-        ctor = next((m.get("constructor") for m in members if m.get("constructor")), None)
+        if self.constructors[name] and ctor is None:
+            raise Unsupported(f"unresolved constructor for {name}")
         primary = decl.get("primary")
         params = primary.all("fieldParam") if primary else []
         parameters = ([p.get("parameter") for p in params] if not ctor
@@ -288,7 +313,7 @@ class Objects:
         parent = self.layouts[name].parent
         if parent:
             base_args = self.vm.arguments(decl.get("arguments"), env) if decl.get("arguments") else []
-            self.initialize(parent, base_args, fields)
+            self.initialize(parent, base_args, fields, self.selected_ctors.get(id(decl)))
         for p in params:
             if p.get("access"):
                 key = p.get("parameter").parts[1]

@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from unifer import Machine, StaticError
+from unifer import Machine, StaticError, Unsupported, Fault
 
 ADD = """
 int add(int x, int y) = x + y;
@@ -115,3 +115,118 @@ class OverloadTests(unittest.TestCase):
         with self.assertRaisesRegex(StaticError, "ambiguous member"):
             run("class V { public V operator +(V b) = b;\n}\nV operator +(V a, V b) = a;",
                 "auto c = new V() + new V();")
+
+
+class MemberOverloads(unittest.TestCase):
+    def test_sample(self):
+        src = (ROOT / "examples/overloads.uf").read_text(encoding="utf-8")
+        self.assertEqual(run(src), ["3", "16", "16"])
+        with self.assertRaisesRegex(Fault, "PreconditionViolation"):
+            run(src.replace("new DoubleCounter(10)", "new DoubleCounter(-1)"))
+
+    def test_static_choice_virtual_dispatch(self):
+        src = """
+            class Base {
+                int f(rat x) = 1;
+            }
+            class Sub extends Base {
+                override int f(rat x) = 2;
+                int f(int x) = 3;
+            }
+        """
+        self.assertEqual(run(src, """
+            Base b = new Sub();
+            println(b.f(1));
+            println(new Sub().f(1));
+            println(f(b, 1));
+        """), ["2", "3", "2"])
+
+    def test_generic_interface(self):
+        src = """
+            interface Read<T> {
+                int read(T x);
+                int read() = 0;
+            }
+            class Parser implements Read<String> {
+                int read(String x) = 1;
+                int read(int x) = 2;
+            }
+        """
+        self.assertEqual(run(src, """
+            Read<String> r = new Parser();
+            println(r.read());
+            println(r.read("a"));
+            println(new Parser().read(3));
+        """), ["0", "1", "2"])
+
+    def test_duplicate_signatures(self):
+        for decl in ('int f(int x) = 0;\nString f(int y) = "";',
+                     'C(int x) {}\nC(int n = 1) {}'):
+            with self.assertRaisesRegex(Unsupported, "duplicate"):
+                run("class C {\n" + decl + "\n}", "")
+
+    def test_ctor_initialization(self):
+        for code, reason in (("", "uninitialized"), ("this.x = 2;\nthis.x = 3;", "invalid initialization")):
+            with self.assertRaisesRegex(StaticError, reason):
+                run("class C {\nint x;\nC() {\nthis.x = 1;\n}\nC(int a) {\n" + code + "\n}\n}", "")
+
+    def test_effect_isolation(self):
+        src = """
+            int log(int x) {
+                println(x);
+                return x;
+            }
+            class C {
+                int n;
+                C() {
+                    this.n = 0;
+                }
+                C(int x) {
+                    this.n = log(x);
+                }
+                int f(int x) = x;
+                int f(String x) = log(1);
+            }
+        """
+        run(src + "int quiet() where {} = new C().f(0);", "")
+        for expr in ('new C(1).f(0)', 'new C().f("s")'):
+            with self.assertRaisesRegex(StaticError, "Console"):
+                run(src + "int loud() where {} = " + expr + ";", "")
+
+    def test_access_and_ambiguity(self):
+        src = """
+            class C {
+                private int f(int x) = 1;
+                public int f(rat x) = 2;
+                C(int x, rat y) {}
+                C(rat x, int y) {}
+            }
+        """
+        with self.assertRaisesRegex(Unsupported, "private"):
+            run(src, "println(new C(1, 0.5).f(1));")
+        with self.assertRaisesRegex(StaticError, "ambiguous"):
+            run(src, "_ = new C(1, 2);")
+
+    def test_member_operators(self):
+        self.assertEqual(run("""
+            class V(public int x) {
+                int operator +(V b) = x + b.x;
+                int operator +(int n) = x + n;
+            }
+        """, "println(new V(1) + new V(2));\nprintln(new V(1) + 3);"), ["3", "4"])
+
+    def test_inferred_and_explicit_constructor_types(self):
+        self.assertEqual(run("""
+            class Pair<T> {
+                T a;
+                T b;
+                Pair(T x) {
+                    this.a = x;
+                    this.b = x;
+                }
+                Pair(T x, T y) {
+                    this.a = x;
+                    this.b = y;
+                }
+            }
+        """, 'println(new Pair("a").b);\nprintln(new Pair<int>(y: 4, x: 3).b);'), ["a", "4"])

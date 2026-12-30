@@ -21,6 +21,13 @@ def normalize(fn, method=False):
         raise StaticError("binary operator requires two operands and a return value")
 
 
+def shape(fn):
+    tp = fn.get("typeParams")
+    keys = tp.parts[1:-1:2] if tp else ()
+    mapping = {k: f"#{i}" for i, k in enumerate(keys)}
+    return tuple(substitute(t, mapping) for t in signature(fn).inputs)
+
+
 def groups(functions, classes):
     table = defaultdict(list)
     seen = set()
@@ -29,10 +36,7 @@ def groups(functions, classes):
         sig = signature(fn)
         if name.startswith("operator ") and not any(base(t) in classes for t in sig.inputs):
             raise StaticError("an operator requires a class operand")
-        tp = fn.get("typeParams")
-        keys = tp.parts[1:-1:2] if tp else ()
-        mapping = {k: f"#{i}" for i, k in enumerate(keys)}
-        key = name, tuple(substitute(t, mapping) for t in sig.inputs)
+        key = name, shape(fn)
         if key in seen or name == "main" and table[name]:
             raise StaticError(f"duplicate signature for {name}")
         seen.add(key)
@@ -41,7 +45,8 @@ def groups(functions, classes):
 
 
 def label(fn):
-    return fn.parts[1] + "(" + ", ".join(map(str, signature(fn).inputs)) + ")"
+    name = fn.parts[0] if fn.kind == "constructor" else fn.parts[1]
+    return name + "(" + ", ".join(map(str, signature(fn).inputs)) + ")"
 
 
 def rank(checker, fn, args, explicit, outer):
@@ -49,10 +54,12 @@ def rank(checker, fn, args, explicit, outer):
     keys = [p.parts[1] for p in params]
     tp = fn.get("typeParams")
     variables = tuple(tp.parts[1:-1:2]) if tp else ()
+    if fn.kind == "constructor":
+        variables = checker.variables[fn.parts[0]]
     if explicit and len(explicit) != len(variables):
         return None
     try:
-        given = checker.vm.bind_args(fn.parts[1], keys, args)
+        given = checker.vm.bind_args(label(fn), keys, args)
     except Unsupported:
         return None
     if any(k not in given and not p.get("expr") for k, p in zip(keys, params)):
@@ -83,7 +90,8 @@ def rank(checker, fn, args, explicit, outer):
 def choose(checker, node, name, candidates, args, explicit=(), outer=None):
     matches = []
     for fn in candidates:
-        score = rank(checker, fn, args, explicit, outer or {})
+        bindings = outer(fn) if callable(outer) else outer
+        score = rank(checker, fn, args, explicit, bindings or {})
         if score is not None:
             matches.append((fn, score))
     if not matches:
