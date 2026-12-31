@@ -2,7 +2,7 @@
 
 Unifer は、不変な値とクラスによるカプセル化を組み合わせた静的型付き言語の設計案です。型とエフェクトを推論し、明示した制約をコンパイル時に検査することを目指します。
 
-**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。一部のプログラムは JSON 形式の中間表現を経由して C99、TypeScript、JavaScript に変換できます。Web 向けには文字列、配列、Map、Set、Option、タプルも使えます。
+**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。一部のプログラムは JSON 形式の中間表現を経由して C99、TypeScript、JavaScript に変換できます。Web 向けには文字列、配列、Map、Set、Option、タプルに加え、クラスの継承やインターフェースも一部使えます。
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
@@ -39,6 +39,14 @@ python3 unifer.py --emit-html examples/web_counts.uf > counts.html
 ```
 
 counts.html で report を選び、`Red blue red` を入力すると、初出順に red が2回、blue が1回と表示されます。lookup では検索語に red を指定すると `Some(2)`、green を指定すると `None` が返ります。
+
+[クラスとインターフェースの例](examples/web_knight.uf)では、同じ関数に騎士か斥候を渡し、実装の違いを確認できます。
+
+```sh
+python3 unifer.py --emit-html examples/web_knight.uf > knight.html
+```
+
+knight.html で remaining を選び、player の生成関数を knight と scout で切り替えてください。HP が100で攻撃量が12の場合、騎士は防御力4で残り92、斥候は残り88です。[JavaScript からの呼び出し方と対応範囲](docs/ir.md#クラスとインターフェース)も参照してください。
 
 ## ネイティブ実行を試す
 

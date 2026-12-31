@@ -1,0 +1,50 @@
+interface Named {
+    String name();
+    String label() = $"[{name()}]";
+}
+
+abstract class Fighter(private String nick, protected int hp) implements Named {
+    where hp >= 0;
+
+    public override String name() = nick;
+    public int health() = hp;
+    protected int incoming(int amount) = amount;
+
+    public Self hit(int amount) where amount >= 0 {
+        auto loss = incoming(amount);
+        return this.with(hp: hp > loss ? hp - loss : 0);
+    }
+}
+
+class Knight(String nick, int hp, private int armor) extends Fighter(nick, hp) {
+    where armor >= 0;
+
+    protected override int incoming(int amount) {
+        auto raw = super.incoming(amount);
+        return raw > armor ? raw - armor : 0;
+    }
+}
+
+class Scout(String nick, int hp) extends Fighter(nick, hp) {}
+
+Knight knight(int hp) = new Knight("Knight", hp, 4);
+Scout scout(int hp) = new Scout("Scout", hp);
+int remaining(Fighter player, int amount) = player.hit(amount).health();
+String title(Named player) = player.label();
+
+int compare(bool armored, int hp, int amount) {
+    return armored ? remaining(knight(hp), amount)
+                   : remaining(scout(hp), amount);
+}
+
+String battle(String name, int hp, int armor, int amount) {
+    auto start = new Knight(name, hp, armor);
+    auto end = start.hit(amount).hit(amount);
+    return $"{title(end)} {start.health()} → {end.health()}";
+}
+
+void main() {
+    println(battle("Knight", 100, 4, 12));
+    println(compare(true, 100, 12));
+    println(compare(false, 100, 12));
+}

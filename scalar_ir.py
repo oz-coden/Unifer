@@ -8,6 +8,8 @@ SCALARS = ("int", "bool")
 
 
 class Lower:
+    class_step = None
+
     def __init__(self, vm, ids, fn, extra=None):
         self.extra = extra
         self.web = extra is not None
@@ -179,6 +181,8 @@ class Lower:
             self.vm.offset = ins.offset
             offsets[pc] = len(self.code)
             op, data, dst = ins.op, ins.data, ins.dest
+            if self.class_step and self.class_step(ins, plan, regs, callees):
+                continue
             if self.web and op == "constructor" and data[0] in ("Map", "Set"):
                 callees[dst] = ("constructor", "new" + data[0])
                 continue
@@ -319,17 +323,24 @@ class Lower:
 
 
 def export(vm, *, web=False):
-    if ("main" not in vm.functions or vm.objects.decls or vm.aliases or vm.constants
+    if ("main" not in vm.functions or (not web and vm.objects.decls) or vm.aliases or vm.constants
             or set(vm.functions).intersection({"println", "abs", "min", "max", "int", "String"})
             or any(len(group) != 1 for group in vm.groups.values())):
         raise Unsupported("scalar IR requires main and simple top-level functions")
     ids = {name: i for i, name in enumerate(vm.functions)}
     extra = [] if web else None
-    functions = [Lower(vm, ids, fn, extra).lower(fn) for fn in vm.functions.values()]
+    if web and vm.objects.decls:
+        from class_ir import lower_classes
+        functions, classes = lower_classes(vm, ids, extra)
+    else:
+        classes = None
+        functions = [Lower(vm, ids, fn, extra).lower(fn) for fn in vm.functions.values()]
     if web:
         program = dict(format=web_ops.FORMAT, entry=ids["main"], public=len(ids),
                        functions=functions + extra)
-        validate(program, extension=web_ops)
+        if classes:
+            program["classes"] = classes
+        validate(program, extension=web_ops.dialect(program))
         return program
     program = dict(format=FORMAT, entry=ids["main"], functions=functions)
     validate(program)

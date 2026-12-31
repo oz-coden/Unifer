@@ -170,3 +170,96 @@ def check(op, args, read, funcs):
     else:
         require(all(t == "String" for t in types), "concat")
     return "String"
+
+
+def accepts(want, got):
+    return got == "None" and want in OPTIONS
+
+
+CLASS_OPS = ("instance", "slot", "replaceFields", "dispatch", "guard", "minInt", "maxInt")
+FAULTS = ("PreconditionViolation", "PostconditionViolation", "InvariantViolation")
+
+
+class ClassDialect:
+    """Verify nominal references and the complete set of dispatch targets per call."""
+    FORMAT = FORMAT
+
+    def __init__(self, classes):
+        self.classes = classes
+        require(isinstance(classes, dict) and classes, "class table")
+        for name, info in classes.items():
+            require(isinstance(name, str) and name.startswith("@") and name[1:].isidentifier()
+                    and isinstance(info, dict) and type(info.get("concrete")) is bool, "class name")
+            bases, slots = info.get("bases"), info.get("slots")
+            require(isinstance(bases, list) and all(isinstance(b, str) and b in classes for b in bases)
+                    and name not in bases and len(bases) == len(set(bases)), "ancestors")
+            require(isinstance(slots, list) and all(self.valid(t) for t in slots), "field types")
+        for info in classes.values():
+            for base in info["bases"]:
+                parent = classes[base]
+                require(set(parent["bases"]).issubset(info["bases"]) and
+                        info["slots"][:len(parent["slots"])] == parent["slots"], "inherited layout")
+
+    def valid(self, t):
+        return isinstance(t, str) and (t in self.classes or valid(t))
+
+    def accepts(self, want, got):
+        return accepts(want, got) or (got in self.classes and want in self.classes[got]["bases"])
+
+    def kinds(self, typ):
+        return [k for k, v in self.classes.items() if v["concrete"] and (k == typ or typ in v["bases"])]
+
+    @staticmethod
+    def handles(op):
+        return op in CLASS_OPS or handles(op)
+
+    def check(self, op, args, read, funcs):
+        def fits(want, got):
+            return want == got or self.accepts(want, got)
+
+        if op not in CLASS_OPS:
+            return check(op, args, read, funcs)
+        if op == "guard":
+            require(len(args) == 2 and read(args[0]) == "bool" and args[1] in FAULTS, "condition")
+            return "void"
+        if op in ("minInt", "maxInt"):
+            require(args and all(read(r) == "int" for r in args), "integer comparison")
+            return "int"
+        if op == "instance":
+            require(args and isinstance(args[0], str) and args[0] in self.classes
+                    and self.classes[args[0]]["concrete"], "concrete class")
+            slots = self.classes[args[0]]["slots"]
+            require(len(slots) == len(args)-1 and all(fits(t, read(r)) for t, r in zip(slots, args[1:])),
+                    "initial fields")
+            return args[0]
+        require(len(args) >= 2 and read(args[0]) in self.classes, "receiver")
+        receiver = read(args[0])
+        slots = self.classes[receiver]["slots"]
+        if op == "slot":
+            require(len(args) == 2 and index(args[1], len(slots)), "field index")
+            return slots[args[1]]
+        if op == "replaceFields":
+            seen = set()
+            for pair in args[1:]:
+                require(isinstance(pair, list) and len(pair) == 2 and index(pair[0], len(slots))
+                        and pair[0] not in seen and fits(slots[pair[0]], read(pair[1])), "field update")
+                seen.add(pair[0])
+            return receiver
+        require(len(args) >= 3 and (self.valid(args[1]) or args[1] == "void"), "method result")
+        _, result, table, *regs = args
+        require(isinstance(table, dict) and table and set(table) == set(self.kinds(receiver)), "dispatch coverage")
+        for kind, i in table.items():
+            require(index(i, len(funcs)), "method index")
+            target = funcs[i]
+            params = target["types"][:target["params"]]
+            require(len(params) == len(regs)+1 and params[0] == kind
+                    and all(fits(t, read(r)) for t, r in zip(params[1:], regs))
+                    and fits(result, target["returns"]), "method signature")
+        return result
+
+
+def dialect(program):
+    if "classes" in program:
+        return ClassDialect(program["classes"])
+    import sys
+    return sys.modules[__name__]

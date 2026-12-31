@@ -41,7 +41,7 @@ def validate(program, *, extension=None):
 
 def check_body(fn, funcs, extension):
     def accepts(want, got):
-        return want == got or (extension is not None and got == "None" and want in extension.OPTIONS)
+        return want == got or (extension is not None and extension.accepts(want, got))
 
     code, types = fn.get("code"), fn["types"]
     require(isinstance(code, list) and code, "body")

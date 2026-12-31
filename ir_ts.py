@@ -38,6 +38,31 @@ def blocks(code):
     return list(zip(starts, starts[1:] + [len(code)]))
 
 
+def class_statement(op, dst, args):
+    if op == "guard":
+        return f"if (!r{args[0]}) throw new Error({string(args[1])});"
+    if op == "instance":
+        fields = ", ".join(f"r{r}" for r in args[1:])
+        value = f"instance({string(args[0])}, [{fields}])"
+    elif op == "slot":
+        value = f"slot(r{args[0]}, {args[1]})"
+    elif op == "replaceFields":
+        edits = ", ".join(f"[{i}, r{r}]" for i, r in args[1:])
+        value = f"replaceFields(r{args[0]}, [{edits}])"
+    elif op == "dispatch":
+        receiver, _, table, *params = args
+        values = "".join(f", r{r}" for r in (receiver, *params))
+        targets = ", ".join(f"[{string(k)}]: () => f{i}(depth + 1{values})" for k, i in table.items())
+        value = f"dispatch(r{receiver}, {{{targets}}})"
+    elif op in ("minInt", "maxInt"):
+        cmp = "<" if op == "minInt" else ">"
+        values = ", ".join(f"r{r}" for r in args)
+        value = f"[{values}].reduce((a, b) => a {cmp} b ? a : b)"
+    else:
+        raise ValueError("unknown object instruction")
+    return (f"r{dst} = " if dst is not None else "") + value + ";"
+
+
 def statement(ins, pc, types, web):
     op, dst, *args = ins
     if op == "return":
@@ -55,6 +80,8 @@ def statement(ins, pc, types, web):
     if web:
         import web_ops
         import web_runtime
+        if op in web_ops.CLASS_OPS:
+            return class_statement(op, dst, args)
         if web_ops.handles(op) or op in COMPARE:
             expr = web_runtime.expression(op, args, types)
             if expr is not None:
@@ -82,10 +109,17 @@ def emit(program, *, typed=True):
     if web:
         import web_ops
         import web_runtime
-        validate(program, extension=web_ops)
+        dialect = web_ops.dialect(program)
+        validate(program, extension=dialect)
     else:
         validate(program)
+    classes = program.get("classes", {}) if web else {}
     names = TYPES.copy()
+    public_types = {}
+    for tag in classes:
+        variants = " | ".join(string(k) for k in dialect.kinds(tag)) or "never"
+        public_types[tag] = f"Instance<{variants}>"
+        names[tag] = "Instance"
     funcs = program["functions"]
     if web:
         for fn in funcs:
@@ -103,7 +137,7 @@ def emit(program, *, typed=True):
 
     write = ann("(line: string) => void")
     lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
-             *([web_runtime.helpers(typed)] if web else []),
+             *([web_runtime.helpers(typed, bool(classes))] if web else []),
              f"export function createProgram(write{write} = line => console.log(line)) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
     big = ann("bigint")
@@ -147,19 +181,28 @@ def emit(program, *, typed=True):
         if i >= public:
             continue
         name = string(fn["name"])
+        signature = [public_types.get(t, names[t]) for t in fn["types"][:n]]
+        params = ", ".join(f"r{j}{ann(t)}" for j, t in enumerate(signature))
+        result_type = fn["returns"]
+        ret = ann(public_types.get(result_type, names[result_type]))
         checks = [f"arguments.length !== {n}"]
         copies = []
         for j, typ in enumerate(types[:n]):
-            if web and typ not in ("string", "boolean", "bigint"):
+            if typ == "Instance":
+                kinds = string(dialect.kinds(fn["types"][j]))
+                copies.append(f"      requireKind(r{j}, {kinds});")
+            elif web and typ not in ("string", "boolean", "bigint"):
                 shape = string(web_ops.schema(fn["types"][j]))
                 copies.append(f"      r{j} = checked(r{j}, {shape});")
             else:
                 checks.append(f'typeof r{j} !== "{typ}"')
         args = "".join(f", r{j}" for j in range(n))
         result = f"f{i}(0{args})"
+        if typed and result_type in classes:
+            result += " as " + public_types[result_type]
         if names[fn["returns"]].startswith(("readonly ", "ReadonlyArray")):
             result = f"Object.freeze({result})"
-        exports.extend([f"    [{name}]: function({params[2:]}){ret} {{",
+        exports.extend([f"    [{name}]: function({params}){ret} {{",
                         '      if (' + " || ".join(checks) + ') throw new TypeError("InvalidArguments");',
                         *copies, f"      return {result};", "    },"])
     entry = string(funcs[program["entry"]]["name"])
@@ -176,7 +219,7 @@ def html(program, source=None, params=None):
     if program["format"] == "unifer.web/1":
         import web_ops
         payload["shapes"] = {t: web_ops.schema(t) for fn in program["functions"][:program["public"]]
-                             for t in fn["types"][:fn["params"]]}
+                             for t in fn["types"][:fn["params"]] if t not in program.get("classes", {})}
     template = Path(__file__).with_name("web_demo.html").read_text(encoding="utf-8")
     return template.replace("/*PROGRAM_DATA*/", string(payload))
 

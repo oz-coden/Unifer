@@ -3,6 +3,40 @@ import re
 
 from web_ops import CALLBACKS
 
+CLASS_HELPERS = r'''
+/*declare const classBrand: unique symbol;*/
+/*type Instance<K extends string = string> = {readonly [classBrand]: K};*/
+/*type Layout = {kind: string, slots: readonly unknown[]};*/
+const instances = new WeakMap/*<object, Layout>*/();
+function instance(kind/*: string*/, slots/*: unknown[]*/)/*: Instance*/ {
+  const value = Object.freeze(Object.create(null));
+  instances.set(value, {kind, slots: Object.freeze(slots)});
+  return value;
+}
+function layout(value/*: Instance*/) {
+  const stored = instances.get(value);
+  if (!stored) throw new TypeError("InvalidArguments");
+  return stored;
+}
+function requireKind(value/*: Instance*/, allowed/*: string[]*/) {
+  if (!allowed.includes(layout(value).kind)) throw new TypeError("InvalidArguments");
+}
+function slot/*<T>*/(value/*: Instance*/, at/*: number*/)/*: T*/ {
+  return layout(value).slots[at]/* as T*/;
+}
+function replaceFields(value/*: Instance*/, edits/*: [number, unknown][]*/) {
+  const stored = layout(value);
+  const next = stored.slots.slice();
+  for (const [i, v] of edits) next[i] = v;
+  return instance(stored.kind, next);
+}
+function dispatch/*<T>*/(value/*: Instance*/, methods/*: Record<string, () => T>*/)/*: T*/ {
+  const method = methods[layout(value).kind];
+  if (!method) throw new Error("MissingMethod");
+  return method();
+}
+'''
+
 # Only the delimited type fragments differ between the two module targets.
 HELPERS = r'''
 function quoteText(s/*: string*/) {
@@ -66,6 +100,7 @@ function findItem/*<T>*/(xs/*: readonly T[]*/, predicate/*: (x: T) => boolean*/)
 }
 function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
   if (a === b) return true;
+  /*CLASS_EQUALITY*/
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
     for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k))) return false;
@@ -111,6 +146,7 @@ function showItem(v/*: unknown*/)/*: string*/ {
   return typeof v === "string" ? quoteText(v) : formatValue(v);
 }
 export function formatValue(v/*: unknown*/)/*: string*/ {
+  /*CLASS_DISPLAY*/
   if (v instanceof Map)
     return "Map{" + Array.from(v, ([k, x]) => showItem(k) + ": " + showItem(x)).join(", ") + "}";
   if (v instanceof Set) return "Set{" + Array.from(v, showItem).join(", ") + "}";
@@ -174,8 +210,23 @@ function scan/*<T, U>*/(a/*: readonly T[]*/, seed/*: U*/, step/*: (acc: U, x: T)
 '''
 
 
-def helpers(typed):
-    return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", HELPERS)
+CLASS_EQUALITY = """
+  if (a && b && typeof a === "object" && typeof b === "object") {
+    const x = instances.get(a), y = instances.get(b);
+    if (x || y) return !!x && !!y && x.kind === y.kind && same(x.slots, y.slots);
+  }"""
+CLASS_DISPLAY = """
+  if (v && typeof v === "object") {
+    const stored = instances.get(v);
+    if (stored) return "<" + stored.kind.slice(1) + ">";
+  }"""
+
+
+def helpers(typed, classes=False):
+    source = (CLASS_HELPERS if classes else "") + HELPERS
+    source = source.replace("/*CLASS_EQUALITY*/", CLASS_EQUALITY.strip() if classes else "")
+    source = source.replace("/*CLASS_DISPLAY*/", CLASS_DISPLAY.strip() if classes else "")
+    return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
 
 def callback(op, args):

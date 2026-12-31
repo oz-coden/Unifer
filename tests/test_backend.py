@@ -394,6 +394,84 @@ run();
             self.assertEqual(actual, run(COLLECTION_SAMPLE, "ast")[1])
 
 
+    def test_web_class_ir(self):
+        data = self.web(KNIGHT)
+        self.assertEqual(data["classes"]["@Fighter"]["bases"], ["@Named"])
+        with self.assertRaisesRegex(ValueError, "format"):
+            ir_c.emit(data)
+        for name, fault in (("instance", "initial fields"), ("slot", "field index"),
+                            ("dispatch", "dispatch coverage"), ("guard", "condition"),
+                            ("replaceFields", "field update")):
+            copy = deepcopy(data)
+            ins = next(i for f in copy["functions"] for i in f["code"] if i[0] == name)
+            if name == "instance":
+                ins.pop()
+            elif name == "dispatch":
+                ins[4].popitem()
+            elif name == "replaceFields":
+                ins[3][0] = 999
+            else:
+                ins[3] = -1
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, fault):
+                ir_ts.emit(copy)
+        data["classes"]["@Knight"]["slots"][0] = "bool"
+        with self.assertRaisesRegex(ValueError, "inherited layout"):
+            ir_ts.emit(data)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_web_class_dispatch(self):
+        for sample in ("web_knight.uf", "construction.uf", "dispatch.uf"):
+            source = (EXAMPLES / sample).read_text(encoding="utf-8")
+            for opt in (False, True):
+                program = self.web(source, opt)
+                js = ir_ts.emit(program, typed=False) + "\nrun();"
+                out = subprocess.check_output(["node", "--input-type=module"], input=js,
+                                              encoding="utf-8", timeout=15)
+                self.assertEqual(out, run(source, "ast")[1])
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_web_class_guards_and_identity(self):
+        js = ir_ts.emit(self.web(SCORE), typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram(), s = p.make(12n);
+assert.ok(Object.isFrozen(s));
+assert.deepEqual(Object.keys(s), []);
+assert.equal(p.byName(s, 5n), 17n);
+assert.equal(p.get(s), 12n);
+assert.equal(p.chain(2n), 8n);
+assert.equal(p.equalScores(12n), true);
+assert.equal(formatValue(s), "<Score>");
+assert.throws(() => p.get(p.other()), TypeError);
+assert.throws(() => p.get({n:12n}), TypeError);
+assert.throws(() => p.unsafe(10n), /InvariantViolation/);
+assert.throws(() => p.post(5n), /PostconditionViolation/);
+"""
+        subprocess.run(["node", "--input-type=module"], input=js, encoding="utf-8", check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_web_class_types(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "knight.mts"
+            source.write_text(ir_ts.emit(self.web(KNIGHT)) + """
+const p = createProgram();
+const knight = p.knight(100n);
+if (p.title(knight) !== "[Knight]" || p.remaining(knight, 12n) !== 92n) throw Error();
+if (p.remaining(p.scout(100n), 12n) !== 88n) throw Error();
+// @ts-expect-error class instances cannot be fabricated from field records
+if (false) p.title({nick:"Knight", hp:100n, armor:4n});
+// @ts-expect-error fields are not exposed by the module
+if (false) console.log(knight.hp);
+run();
+""", encoding="utf-8")
+            subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                            source.name], cwd=temp, check=True, timeout=45)
+            out = subprocess.check_output(["node", "knight.mjs"], cwd=temp, encoding="utf-8", timeout=15)
+            self.assertEqual(out, run(KNIGHT, "ast")[1])
+
+
+EXAMPLES = ROOT / "extension" if (ROOT / "extension").exists() else ROOT / "examples"
+KNIGHT = (EXAMPLES / "web_knight.uf").read_text(encoding="utf-8")
+
 WEB_SAMPLE = r"""
 String last(String s) = s[-1];
 String part(String s, int a, int b) = s.substring(a, b);
@@ -501,5 +579,29 @@ void main() {
     println((1, "x") == (1, "x"));
     println(m.entries().map(kv => kv[1]));
     println(["a", "b"].mapIndexed((i, x) => (i, x)));
+}
+"""
+
+SCORE = r"""
+class Score(private int n = 1) {
+    where n >= 0;
+    public Self add(int x = 1) = this.with(n: n + x);
+    public int value() = n;
+}
+
+class Other(public int n) {}
+
+Score make(int n) = new Score(n);
+Other other() = new Other(1);
+int get(Score s) = s.value();
+int byName(Score s, int x) = add(s, x).value();
+int increase(int n) = new Score(n).add().value();
+int unsafe(int n) = new Score(n).add(-100).value();
+int chain(int n) = new Score(n).add(x: 5).add().value();
+bool equalScores(int n) = make(n) == make(n);
+int post(int n) where return > n = n;
+void main() {
+    println(increase(5));
+    println(byName(make(10), 11));
 }
 """
