@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
-from valueops import Collection, TextFiles, FILES, text_call
+from valueops import Case, Collection, Distinct, FILES, TextFiles, TupleValue, text_call, underlying
 from pathlib import Path
 
 from packages import PackageError, command
@@ -24,25 +24,6 @@ from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class Distinct:
-    """A checked value and its fully qualified Unifer type name."""
-    name: str
-    value: object
-
-
-def underlying(value):
-    while isinstance(value, Distinct):
-        value = value.value
-    return value
-
-
-@dataclass
-class TupleValue:
-    items: tuple
-    labels: tuple = ()
 
 
 @dataclass
@@ -183,7 +164,7 @@ def binary(op, a, b, ctx=None):
         return a >> b if op == ">>" else a << b
     if op == "in":
         if isinstance(b, Collection):
-            return b.index(a, equal) is not None
+            return b.contains(a, equal)
         if isinstance(b, list):
             return any(equal(a, item) for item in b)
         if (isinstance(b, range) and type(a) is int) or (isinstance(b, str) and isinstance(a, str)):
@@ -224,13 +205,6 @@ def binary(op, a, b, ctx=None):
     if op not in ops:
         raise Unsupported(op)
     return ops[op](a, b)
-
-
-@dataclass(frozen=True)
-class Case:
-    enum: str
-    tag: str
-    fields: tuple
 
 
 @cache

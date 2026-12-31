@@ -48,3 +48,76 @@ class CallbackPaths(unittest.TestCase):
         }""")
         with self.assertRaisesRegex(StaticError, "DomainError"):
             machine.run(check_only=True)
+
+
+HIGHER = """U apply<T, U>((T) -> U f, T x) where {effectOf(f)} = f(x);
+T pick<T>(T a, T b) = a;
+int noisy(int x) {
+    println(x);
+    return x;
+}
+"""
+
+
+class StoredCallbacks(unittest.TestCase):
+    def test_open_builtin_type(self):
+        for body, reason in [
+            ("auto fs = [abs(_)];\nbool x = fs[0](3);", "expected bool"),
+            ('auto p = (abs(_), 1);\nauto y = p[0]("x");', "expected a number"),
+            ('auto xs = ["x"].map(abs(_));', "expected a number"),
+            ("bool y = [1].map(abs(_))[0];", "expected bool"),
+            ("Array<(String) -> int> fs = [abs(_)];", "expected a number"),
+            ("(int) -> bool f = abs(_);", "expected .*bool"),
+            ("(int) -> int f = abs(_);\nauto x = f(2.5r);", "expected int"),
+            ('auto pair = (int(_), 2);\nauto x = pair[0](true);', "cannot be used"),
+        ]:
+            with self.subTest(body=body), self.assertRaisesRegex(StaticError, reason):
+                program(body).run(check_only=True)
+
+    def test_mixed_targets(self):
+        for elements in ("abs(_), echo", "echo, abs(_)"):
+            with self.subTest(elements=elements), self.assertRaisesRegex(StaticError, "expected a number"):
+                Machine("String echo(String x) = x;\nvoid main() {\n auto fs = [" +
+                        elements + "];\n}").run(check_only=True)
+        for elements in ("abs(_), noisy", "noisy, abs(_)"):
+            with self.subTest(elements=elements), self.assertRaisesRegex(StaticError, "Console"):
+                Machine(HIGHER + "int f() where {IndexOutOfBounds} {\n auto fs = [" +
+                        elements + "];\n return fs[0](1);\n}").run(check_only=True)
+
+    def test_builtin_context(self):
+        machine = Machine(HIGHER + """int f() where {} = apply(abs(_), -1);
+        Array<int> g() where {} = [-1, 2].map(abs(_));
+        Array<int> h() where {} = [1, 2].map(int(_));
+        void main() {
+            println(f());
+            println(g());
+            println(h());
+        }""")
+        with redirect_stdout(StringIO()) as out:
+            machine.run()
+        self.assertEqual(out.getvalue(), "1\n[1, 2]\n[1, 2]\n")
+
+    def test_builtin_effects(self):
+        for decl, effect in [
+            ('int f() where {} = apply(int(_), "a");', "DomainError"),
+            ('Array<int> f() where {} = ["x"].map(int(_));', "DomainError"),
+            ('int f() where {} = (int(_), 0)[0]("x");', "DomainError"),
+            ('void f() where {} {\n (println(_), 0)[0](2);\n}', "Console"),
+            ('int f() where {} = apply(apply(noisy, _), 1);', "Console"),
+            ('Array<int> f() where {} = [1].map(apply(noisy, _));', "Console")
+        ]:
+            with self.subTest(decl=decl), self.assertRaisesRegex(StaticError, effect):
+                Machine(HIGHER + decl).run(check_only=True)
+
+    def test_generic_partial(self):
+        src = HIGHER + """void main() {
+            auto a = [pick(1, _)];
+            println(a[0](2));
+            println([2, 3].map(pick(1, _)));
+            println(apply(pick(3, _), 1));
+        }"""
+        with redirect_stdout(StringIO()) as out:
+            Machine(src).run()
+        self.assertEqual(out.getvalue(), "1\n[1, 1]\n3\n")
+        with self.assertRaisesRegex(StaticError, "expected int"):
+            Machine(src.replace('a[0](2)', 'a[0](true)')).run(check_only=True)

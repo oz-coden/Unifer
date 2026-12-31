@@ -216,6 +216,10 @@ class Effects:
             effects.add(f"effectOf({key})")
         elif origins or key in self.vm.functions:
             for fn in origins or (self.vm.functions[key],):
+                if fn.kind in ("bound", "builtin"):
+                    inputs = [(None, (node, typ)) for typ in sig.inputs]
+                    effects.update(self.call_effects(fn, inputs, node, set()))
+                    continue
                 if fn.kind == "shift":
                     effects.update(self.callback_group(fn))
                     continue
@@ -286,6 +290,20 @@ class Effects:
         return effects
 
     def call_effects(self, target, args, node, facts):
+        if target.kind == "builtin":
+            key = target.parts[0]
+            if key == "println":
+                return {"Console"}
+            if key == "int" and self.types.int_source(args[0][1][1]) in (None, "String"):
+                return {"DomainError"}
+            return set()
+        if target.kind == "bound":
+            fn, site = target.parts
+            fixed = self.types.calls[id(site)][1]
+            it = iter(args)
+            merged = [(name, next(it)[1] if pair[0] is None else pair) for name, pair in fixed]
+            # Captures belong to the binding scope, not to same-named locals here.
+            return self.call_effects(fn, merged, node, set())
         if target.kind == "shift":
             return self.callback_group(target)
         if target.kind == "lambda":

@@ -335,10 +335,70 @@ class Checker:
             raw = list(node.words())
             if len(raw) == 1 and raw[0].isdigit():
                 return
+        if has_callback(want) and has_callback(got):
+            self.check_callback_types(node, want, got)
         if not self.fits(want, got):
             self.fail(node, f"expected {want}, got {got}")
         if node.kind == "expr" and want != got and (want in CONVERSIONS or isinstance(want, (Product, Applied))):
             self.vm.coercions[id(node)] = want
+
+    def check_callback_types(self, node, want, got):
+        # Validate the constraint before a type annotation hides an open input.
+        if isinstance(want, Signature) and isinstance(got, Signature):
+            resolved = self.resolve_builtins(node, got, want.inputs)
+            if not self.fits(want, resolved):
+                self.fail(node, f"expected {want}, got {resolved}")
+        elif isinstance(want, Applied) and isinstance(got, Applied):
+            self.check_callback_types(node, want.item, got.item)
+        elif isinstance(want, Product) and isinstance(got, Product):
+            for d, a in zip(want.fields, got.fields):
+                self.check_callback_types(node, d, a)
+        elif isinstance(want, Nominal) and isinstance(got, Nominal) and want.name == got.name:
+            for d, a in zip(want.args, got.args):
+                self.check_callback_types(node, d, a)
+
+    def builtin_result(self, node, key, typ):
+        if key == "abs":
+            self.numeric(node, typ)
+            return typ
+        if key == "int":
+            source = self.int_source(typ)
+            if source is not None and source != "String" and source not in NUMERIC:
+                self.fail(node, f"{typ} cannot be used as a number")
+            return "int"
+        if typ == "void":
+            self.fail(node, "cannot print a void result")
+        return "void"
+
+    def int_source(self, typ):
+        seen = set()
+        while typ in self.vm.aliases:
+            if typ in seen:
+                self.fail(self.vm.aliases[typ], f"cyclic distinct type {typ}")
+            seen.add(typ)
+            typ = typename(self.vm.aliases[typ].get("type"))
+        return typ
+
+    def resolve_builtins(self, node, sig, inputs):
+        # Built-ins such as abs(_) have an input-dependent result. Their origin
+        # travels with the signature through projections, joins and substitution.
+        if len(inputs) != 1 or len(sig.inputs) != 1:
+            return sig
+        source = sig.inputs[0] or inputs[0]
+        if source is None:
+            return sig
+        results = [self.builtin_result(node, fn.parts[0], source)
+                   for fn in sig.targets() if fn.kind == "builtin"]
+        if not results:
+            return sig
+        output = results[0]
+        for result in results[1:]:
+            output = self.join(node, output, result)
+        if sig.output is not None:
+            if not self.fits(sig.output, output):
+                self.fail(node, f"expected {sig.output}, got {output}")
+            output = sig.output
+        return Signature((source,), output, sig.target, sig.alternatives)
 
     def numeric(self, node, typ, integer=False):
         if not self.fits("int" if integer else "real", typ):
@@ -354,6 +414,10 @@ class Checker:
             return Applied("array", item, length)
         if left in NUMERIC and right in NUMERIC and left != right:
             return result_type(left, right)
+        if isinstance(left, Signature) and isinstance(right, Signature):
+            # A concrete arm constrains an open built-in in either order.
+            left = self.resolve_builtins(node, left, right.inputs)
+            right = self.resolve_builtins(node, right, left.inputs)
         if self.fits(left, right):
             common = left
         elif self.fits(right, left):
@@ -691,7 +755,8 @@ class Checker:
             names.add(key)
             env[key] = typ
             env.pop(("@partial", key), None)
-            if partial is not None:
+            if partial is not None and not (isinstance(typ, Signature) and
+                                            any(t.kind == "builtin" for t in typ.targets())):
                 env["@partial", key] = partial
         self.conditions(node, env)
 
@@ -943,12 +1008,13 @@ class Checker:
                 continue
             expr, actual = given[key]
             want = substitute(typename(p.get("type")), outer or {})
-            pairs.append((expr, want, actual))
+            pairs.append((key, expr, want, actual))
         # Collect constraints from ordinary arguments before contextualizing lambdas.
-        ordinary = ((want, actual) for expr, want, actual in pairs if expr and not isinstance(want, Signature))
+        ordinary = ((want, actual) for _, expr, want, actual in pairs if expr and not isinstance(want, Signature))
         self.solve_arguments(node, ordinary, variables, mapping)
         checked = []
-        for expr, want, actual in pairs:
+        contextual = {}
+        for key, expr, want, actual in pairs:
             if not expr:
                 continue
             if isinstance(want, Signature):
@@ -971,10 +1037,19 @@ class Checker:
                         self.fail(expr, "cannot infer generic callback")
                     self.check_bounds(expr, origin, resolved)
                     actual = substitute(actual, resolved)
+                if isinstance(actual, Signature):
+                    actual = self.resolve_builtins(expr, actual, expected)
+                    contextual[key] = actual
                 self.solve(node, want, actual, variables, mapping)
             checked.append((expr, want, actual))
         for expr, want, actual in checked:
             self.require(expr, substitute(want, mapping), actual)
+        if contextual:
+            # Keep the resolved callbacks on this invocation, including the
+            # binding site of a partial. Nested calls can reuse parameter names.
+            typed = [(key, (expr, contextual.get(key or names[i], typ)))
+                     for i, (key, (expr, typ)) in enumerate(args)]
+            self.calls[id(node)] = (fn, typed)
         self.check_bounds(node, fn, mapping)
         holes = []
         for i, (key, (expr, _)) in enumerate(args):
@@ -985,7 +1060,11 @@ class Checker:
         if missing:
             self.fail(node, "cannot infer type argument " + ", ".join(sorted(missing)))
         result = substitute(typename(fn.get("type")), mapping)
-        return Signature(tuple(holes), result, fn) if holes else result
+        if holes:
+            # The remaining inputs are already specialized. Retain fixed
+            # arguments for effectOf without re-instantiating the full function.
+            return Signature(tuple(holes), result, Node("bound", [fn, node], node.offset))
+        return result
 
     def check_bounds(self, node, fn, mapping):
         contracts = fn.get("contracts").parts
@@ -1005,6 +1084,7 @@ class Checker:
             if not expr:
                 self.fail(node, "cannot partially bind this function value")
             self.require(expr, expected, actual)
+        sig = self.resolve_builtins(node, sig, tuple(t for _, (_, t) in args))
         self.calls[id(node)] = (sig.alternatives or sig.target, args)
         return sig.output
 
@@ -1048,7 +1128,7 @@ class Checker:
             sig = substitute(sig, mapping)
         for want, got in zip(sig.inputs, inputs):
             self.require(node, want, got)
-        return sig
+        return self.resolve_builtins(node, sig, inputs)
 
     def composition(self, node, env, initial=None):
         # Recontextualizing a lambda must not rebind captured names at the call site.
@@ -1247,20 +1327,13 @@ class Checker:
         elif receiver is None and key in ("println", "abs", "int"):
             if len(args) != 1:
                 self.fail(node, f"{key} requires one argument")
-            if partial:
-                return Signature((None,), {"println": "void", "int": "int", "abs": None}[key])
             typ = args[0][1][1]
-            if key == "abs":
-                self.numeric(node, typ)
-            if key == "int":
-                source = typename(self.vm.aliases[typ].get("type")) if typ in self.vm.aliases else typ
-                if source == "String":
-                    self.domain_checks.add(id(node))
-                elif source is not None and source not in NUMERIC:
-                    self.fail(node, f"{typ} cannot be used as a number")
-            if key == "println" and typ == "void":
-                self.fail(node, "cannot print a void result")
-            return {"println": "void", "abs": typ, "int": "int"}[key]
+            result = self.builtin_result(node, key, typ)
+            if partial:
+                return Signature((None,), result, Node("builtin", [key], node.offset))
+            if key == "int" and self.int_source(typ) == "String":
+                self.domain_checks.add(id(node))
+            return result
         elif receiver is None and key in self.vm.functions:
             fn = self.vm.functions[key]
         elif receiver is None and args and base(args[0][1][1]) in self.classes:

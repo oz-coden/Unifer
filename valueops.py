@@ -3,8 +3,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import os
 import stat
+import sys
+from typing import NamedTuple
 
-from objects import Unsupported, Fault
+from objects import Fault, Instance, Unsupported
 
 FILES = {"readText": "FileRead", "writeText": "FileWrite"}
 LIMIT = 4 * 1024 * 1024
@@ -59,63 +61,205 @@ class TextFiles:
 
 
 @dataclass(frozen=True)
+class Distinct:
+    """A checked value and its fully qualified Unifer type name."""
+    name: str
+    value: object
+
+
+def underlying(value):
+    while isinstance(value, Distinct):
+        value = value.value
+    return value
+
+
+@dataclass
+class TupleValue:
+    items: tuple
+    labels: tuple = ()
+
+
+@dataclass(frozen=True)
+class Case:
+    enum: str
+    tag: str
+    fields: tuple
+
+
+# One persistent radix tree maps hashes to collision buckets. A second maps
+# monotonically increasing slots to pairs, so walking it gives insertion order.
+# A branch skips all nibbles shared by its children. A leaf holds one full code.
+class _Leaf(NamedTuple):
+    code: int
+    value: object
+
+
+class _Branch(NamedTuple):
+    code: int  # representative key, only its prefix above shift is significant
+    shift: int
+    children: tuple
+
+
+_EMPTY = (None,) * 16
+_MASK = (1 << sys.hash_info.width) - 1
+
+
+def _get(tree, code):
+    while isinstance(tree, _Branch):
+        tree = tree.children[(code >> tree.shift) & 15]
+    return tree.value if tree is not None and tree.code == code else ()
+
+
+def _write(tree, code, value):
+    """Copy just the changed path. A None value deletes an existing leaf."""
+    if tree is None:
+        return _Leaf(code, value)
+    difference = tree.code ^ code
+    if isinstance(tree, _Leaf) and not difference:
+        return None if value is None else _Leaf(code, value)
+    if isinstance(tree, _Leaf) or difference >> (tree.shift + 4):
+        shift = (difference.bit_length() - 1) & ~3
+        children = list(_EMPTY)
+        children[(tree.code >> shift) & 15] = tree
+        children[(code >> shift) & 15] = _Leaf(code, value)
+        return _Branch(code, shift, tuple(children))
+    i = (code >> tree.shift) & 15
+    children = list(tree.children)
+    children[i] = _write(children[i], code, value)
+    if children[i] is None and children.count(None) == 15:
+        return next(child for child in children if child is not None)
+    return _Branch(tree.code, tree.shift, tuple(children))
+
+
+def _ordered(tree):
+    if isinstance(tree, _Leaf):
+        yield tree.value
+    elif tree is not None:
+        for child in tree.children:
+            if child is not None:
+                yield from _ordered(child)
+
+
+def _hash(value):
+    """Equal keys must share a bucket. Confirm collisions with Unifer ==."""
+    value = underlying(value)
+    if type(value) in (int, str, bool, float, type(None)):
+        return hash(value)
+    if isinstance(value, (tuple, list)):
+        return hash(tuple(map(_hash, value)))
+    if isinstance(value, TupleValue):
+        return hash((value.labels, _hash(value.items)))
+    if isinstance(value, Instance):
+        return hash((value.kind, frozenset((k, _hash(v)) for k, v in value.fields.items())))
+    if isinstance(value, Case):
+        return hash((value.enum, value.tag, _hash(value.fields)))
+    if isinstance(value, Collection):
+        return hash((value.kind, frozenset(_hash(pair) for pair in value.pairs)))
+    if isinstance(value, Fault):
+        return hash(Fault)
+    # Python's numeric hashes agree across equal fractions, decimals and floats.
+    # Opaque unhashable values such as closures share a bucket per type.
+    try:
+        return hash(value)
+    except TypeError:
+        return hash(type(value))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class Collection:
     kind: str
-    pairs: tuple = ()
+    _buckets: object = None
+    _order: object = None
+    _size: int = 0
+    _next: int = 0
+
+    @property
+    def pairs(self):
+        return _ordered(self._order)
 
     def __iter__(self):
         return (k for k, _ in self.pairs)
 
     def __len__(self):
-        return len(self.pairs)
+        return self._size
 
-    def index(self, key, equal):
-        return next((i for i, (k, _) in enumerate(self.pairs) if equal(k, key)), None)
+    def _find(self, key, equal):
+        code = _hash(key) & _MASK
+        bucket = _get(self._buckets, code)
+        for slot, existing in bucket:
+            if equal(existing, key):
+                return code, bucket, slot
+        return code, bucket, None
+
+    def contains(self, key, equal):
+        return self._find(key, equal)[2] is not None
 
     def put(self, key, value, equal):
-        i = self.index(key, equal)
-        if i is None:
-            return Collection(self.kind, self.pairs + ((key, value),))
+        code, bucket, slot = self._find(key, equal)
+        if slot is None:
+            slot = self._next
+            buckets = _write(self._buckets, code, bucket + ((slot, key),))
+            order = _write(self._order, slot, (key, value))
+            return Collection(self.kind, buckets, order, self._size + 1, slot + 1)
         if self.kind == "Set":
             return self
-        return Collection(self.kind, self.pairs[:i] + ((self.pairs[i][0], value),) + self.pairs[i+1:])
+        original = _get(self._order, slot)[0]
+        order = _write(self._order, slot, (original, value))
+        return Collection(self.kind, self._buckets, order, self._size, self._next)
+
+    def remove(self, key, equal):
+        code, bucket, slot = self._find(key, equal)
+        if slot is None:
+            return self
+        if self._size == 1:
+            return Collection(self.kind)
+        rest = tuple(pair for pair in bucket if pair[0] != slot)
+        buckets = _write(self._buckets, code, rest or None)
+        order = _write(self._order, slot, None)
+        return Collection(self.kind, buckets, order, self._size - 1, self._next)
 
     def same(self, other, equal, strict):
-        if self.kind != other.kind or len(self.pairs) != len(other.pairs):
+        if self.kind != other.kind or len(self) != len(other):
             return False
-        for key, value in self.pairs:
-            i = other.index(key, equal)
-            if i is None or not equal((key, value), other.pairs[i], strict):
+        for pair in self.pairs:
+            slot = other._find(pair[0], equal)[2]
+            if slot is None or not equal(pair, _get(other._order, slot), strict):
                 return False
         return True
 
     def invoke(self, op, args, equal, case, product):
         if op == "size":
-            return len(self.pairs)
+            return len(self)
         if op == "isEmpty":
-            return not self.pairs
+            return not self
         if op in ("keys", "toArray"):
-            return [k for k, _ in self.pairs]
+            return list(self)
         if op == "values":
             return [v for _, v in self.pairs]
         if op == "entries":
             return [product(pair) for pair in self.pairs]
         if op in ("union", "intersection", "difference"):
             other = args[0]
+            result = self
             if op == "union":
-                return Collection("Set", self.pairs + tuple(
-                    pair for pair in other.pairs if self.index(pair[0], equal) is None))
-            return Collection("Set", tuple(pair for pair in self.pairs
-                if (other.index(pair[0], equal) is not None) == (op == "intersection")))
+                for key in other:
+                    result = result.put(key, None, equal)
+            else:
+                for key in self:
+                    if other.contains(key, equal) != (op == "intersection"):
+                        result = result.remove(key, equal)
+            return result
         if op in ("put", "add"):
             return self.put(args[0], args[1] if op == "put" else None, equal)
-        i = self.index(args[0], equal)
         if op == "contains":
-            return i is not None
+            return self.contains(args[0], equal)
         if op == "remove":
-            return self if i is None else Collection(self.kind, self.pairs[:i] + self.pairs[i+1:])
+            return self.remove(args[0], equal)
         if op == "get":
-            return case("Option", "None", ()) if i is None else case("Option", "Some", (self.pairs[i][1],))
+            slot = self._find(args[0], equal)[2]
+            if slot is None:
+                return case("Option", "None", ())
+            return case("Option", "Some", (_get(self._order, slot)[1],))
         raise Unsupported(f"unknown collection operation {op}")
 
 
