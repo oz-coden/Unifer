@@ -1,6 +1,7 @@
 """Experimental tree-walking interpreter for a subset of Unifer."""
 import argparse
 import operator
+import ir
 import numeric
 from decimal import Decimal
 import re
@@ -214,7 +215,16 @@ def core_declarations():
 
 
 class Machine:
-    def __init__(self, source, debug=False, *, fetch_text=None, precision=numeric.DEFAULT_PRECISION):
+    function = Function
+    binary = staticmethod(binary)
+    boolean = staticmethod(boolean)
+
+    def __init__(self, source, debug=False, *, fetch_text=None, precision=numeric.DEFAULT_PRECISION,
+                 engine="ir"):
+        if engine not in ("ast", "ir"):
+            raise ValueError("expected ast or ir engine")
+        self.engine = engine
+        self.plans = {}
         self.context = numeric.context(precision)
         self.coercions = {}
         self.native = {}
@@ -286,6 +296,8 @@ class Machine:
         analysis = Effects(checker)
         self.effects = analysis.run()
         prepare_constants(self, root, entry)
+        if self.engine == "ir":
+            self.plans = ir.compile_program(checker, root, entry)
         return analysis
 
     def require_host(self, effects, offset):
@@ -294,9 +306,10 @@ class Machine:
             raise Unsupported("Network host unavailable: supply --responses FILE or --allow-url URL")
 
     @classmethod
-    def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None, precision=numeric.DEFAULT_PRECISION):
+    def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None,
+                  precision=numeric.DEFAULT_PRECISION, engine="ir"):
         project = Project(path, buffers, packages)
-        vm = cls(project.source, debug, fetch_text=fetch_text, precision=precision)
+        vm = cls(project.source, debug, fetch_text=fetch_text, precision=precision, engine=engine)
         vm.project = project
         return vm
 
@@ -734,22 +747,65 @@ class Machine:
                 suffix_offset = index_expr.offset
                 index = self.expr(index_expr, env)
                 next(rest)
-                items = value.items if isinstance(value, TupleValue) else value
-                if type(index) is not int or not isinstance(items, (list, tuple, str)):
-                    raise Unsupported("expected an integer index and an indexable value")
-                # Negative indices count from the end. Check before normalizing to avoid wrapping twice.
-                if not -len(items) <= index < len(items):
-                    self.offset = suffix_offset
-                    raise Fault("IndexOutOfBounds")
-                value = items[index if index >= 0 else len(items) + index]
+                value = self.index(value, index, suffix_offset)
             else:
                 value = self.call(value, self.arguments(suffix, env), suffix)
         return value
 
+    def index(self, value, index, suffix_offset):
+        items = value.items if isinstance(value, TupleValue) else value
+        if type(index) is not int or not isinstance(items, (list, tuple, str)):
+            raise Unsupported("expected an integer index and an indexable value")
+        # Negative indices count from the end. Check before normalizing to avoid wrapping twice.
+        if not -len(items) <= index < len(items):
+            self.offset = suffix_offset
+            raise Fault("IndexOutOfBounds")
+        return items[index if index >= 0 else len(items) + index]
+
     def expr(self, node, env):
+        plan = self.plans.get(id(node))
+        if plan is not None:
+            return plan.execute(self, env)
         value = self.eval_node(node, env)
         typ = self.coercions.get(id(node))
         return self.coerce(value, typ) if typ is not None else value
+
+    def lookup(self, name, env):
+        if name in env:
+            return env[name]
+        if "this" in env:
+            layout = self.objects.layouts[env["this"].kind]
+            if name in layout.fields or name in layout.methods:
+                return self.objects.member(env["this"], name, env["@owner"])
+        if name == "pi" and name not in self.functions:
+            return numeric.pi(self.context.prec)
+        if name in MATH_CALLS or name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
+                "println", "fetchText", "int", "abs", "min", "max", "String"):
+            return Function(name)
+        if any(name in table.methods for table in self.objects.layouts.values()):
+            return Function("method " + name)
+        raise Unsupported("unknown identifier " + name)
+
+    def literal(self, x):
+        if x in ("true", "false"):
+            return x == "true"
+        if x.startswith('"'):
+            return unescape(x[1:-1])
+        if x[0].isdigit():
+            return numeric.literal(x, self.context)
+        raise Unsupported(x)
+
+    @staticmethod
+    def unary(op, x):
+        if op == "!":
+            return not boolean(x)
+        if op in ("-", "+"):
+            if type(x) is bool:
+                raise Unsupported("bool cannot be used as a number")
+            if isinstance(x, Decimal):
+                return x.copy_negate() if op == "-" else x
+            return type(x)(-x) if op == "-" else x
+        raise Unsupported(op)
 
     def eval_node(self, node, env):
         k, p = node.kind, node.parts
@@ -770,21 +826,7 @@ class Machine:
             if generic := node.get("genericCall"):
                 args = self.arguments(generic.get("arguments"), env)
                 return self.call(Function(generic.parts[0]), args, generic)
-            name = p[0]
-            if name in env:
-                return env[name]
-            if "this" in env:
-                layout = self.objects.layouts[env["this"].kind]
-                if name in layout.fields or name in layout.methods:
-                    return self.objects.member(env["this"], name, env["@owner"])
-            if name == "pi" and name not in self.functions:
-                return numeric.pi(self.context.prec)
-            if name in MATH_CALLS or name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
-                    "println", "fetchText", "int", "abs", "min", "max", "String"):
-                return Function(name)
-            if any(name in table.methods for table in self.objects.layouts.values()):
-                return Function("method " + name)
-            raise Unsupported("unknown identifier " + name)
+            return self.lookup(p[0], env)
         if k == "interpolated":
             return "".join(display(self.expr(x, env)) if isinstance(x, Node) else unescape(x)
                            for x in p[1:-1] if x not in ("{", "}"))
@@ -811,13 +853,7 @@ class Machine:
                 return Super(env["this"], parent)
             if x == "return":
                 return env[x]
-            if x in ("true", "false"):
-                return x == "true"
-            if x.startswith('"'):
-                return unescape(x[1:-1])
-            if x[0].isdigit():
-                return numeric.literal(x, self.context)
-            raise Unsupported(x)
+            return self.literal(x)
         if len(p) == 1 and isinstance(p[0], Node):
             value = self.expr(p[0], env)
             if isinstance(value, Function) and id(node) in self.selected:
@@ -837,15 +873,7 @@ class Machine:
                     raise Unsupported("task execution in const")
                 self.offset = node.offset
                 return self.tasks.start(x) if p[0] == "spawn" else self.tasks.wait(x)
-            if p[0] == "!":
-                return not boolean(x)
-            if p[0] in ("-", "+"):
-                if type(x) is bool:
-                    raise Unsupported("bool cannot be used as a number")
-                if isinstance(x, Decimal):
-                    return x.copy_negate() if p[0] == "-" else x
-                return type(x)(-x) if p[0] == "-" else x
-            raise Unsupported(p[0])
+            return self.unary(p[0], x)
         if k == "conditional":
             return self.expr(p[2] if boolean(self.expr(p[0], env)) else p[4], env)
         if k in ("conjunction", "disjunction"):
@@ -889,6 +917,9 @@ if __name__ == "__main__":
     cli.add_argument("--locked", action="store_true", help="require matching unifer.lock.json")
     cli.add_argument("file", type=Path, nargs="?", help="Unifer file (default: interactive session)")
     cli.add_argument("--repl", action="store_true", help="start an interactive session")
+    cli.add_argument("--engine", choices=("ir", "ast"), default="ir",
+                     help="execute checked expression IR (default) or use the tree walker")
+    cli.add_argument("--emit-ir", action="store_true", help="list checked expression IR without running main")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
@@ -902,6 +933,8 @@ if __name__ == "__main__":
         cli.error("--precision must be between 1 and 10000")
     if args.repl and args.file:
         cli.error("--repl does not take a file")
+    if args.emit_ir and (not args.file or args.engine != "ir"):
+        cli.error("--emit-ir requires a file and the ir engine")
     if not args.file and (args.check or args.effects):
         cli.error("--check and --effects require a file")
     try:
@@ -916,9 +949,9 @@ if __name__ == "__main__":
             cli.error("file grants require a source file")
         from repl import interact
         from functools import partial
-        sys.exit(interact(partial(Machine, precision=args.precision), display, args.debug, host))
+        sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine), display, args.debug, host))
     try:
-        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision)
+        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine)
         if args.locked:
             if not machine.project.packages:
                 cli.error("--locked requires a package")
@@ -927,7 +960,11 @@ if __name__ == "__main__":
             machine.text_files = TextFiles(args.allow_read, args.allow_write)
         except ValueError as exc:
             cli.error(str(exc))
-        machine.run(args.check or args.effects)
+        machine.run(args.check or args.effects or args.emit_ir)
+        if args.emit_ir:
+            for plan in machine.plans.values():
+                for line in plan.listing(machine):
+                    print(line)
         if args.effects:
             for name, effects in machine.effects.items():
                 print(name, "{" + ", ".join(effects) + "}")

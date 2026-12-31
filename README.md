@@ -6,6 +6,18 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 式の中間表現を確認する
+
+通常は型と効果を検査した後、式を[型付きの命令列](ir.py)に変換して実行します。次のコマンドは順に、main を呼ばずに命令列を表示し、既定の方式で実行し、比較用に構文木を直接評価します。
+
+```sh
+python3 unifer.py --emit-ir examples/generics.uf
+python3 unifer.py --engine ir examples/generics.uf
+python3 unifer.py --engine ast examples/generics.uf
+```
+
+式ごとに一時変数と命令番号が分かれます。`ast` は既存の評価器に渡す操作です。対応範囲や分岐の読み方は[式の中間表現](docs/ir.md)を参照してください。
+
 ## 実行前の検査と数値変換
 
 - 関数を返す `Option.orElse` と `Result.orElse` では、通常値と代替値の両方が呼び出し候補になります。関数を取り出した後の呼び出しには両方の効果が伝播します。仮想メソッドをコールバックに渡す場合も、可能な実装の効果を合わせます。
@@ -112,7 +124,7 @@ Knight: LOW
 | 出力を実行テストで確認 | status、numbers、effects、tuples、constraints、delivery、player、battle、generics、containers、arrays、locals、dispatch |
 | オフライン応答を使って出力を確認 | tasks |
 
-[インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を評価します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
+[インタプリタ](unifer.py)は [EBNF](grammar/unifer.ebnf) から[共通パーサー](grammar/parser.py)が構築する構文木を検査し、式の命令列と構文木の評価を併用します。整数と有理数、関数、範囲、foreach、タプル、文字列補間、契約の一部に対応します。実行テストは `python3 -m unittest discover -s tests` で確認できます。
 
 - 通常の where を実行時に検査します。where debug は --debug 指定時のみ検査します。
 - ジェネリクスや効果上限の静的検査は部分的です。distinct type は構築条件を検査し、実行時にも型名と基底値を保持します。トップレベルとローカルの const は実行前に評価します。

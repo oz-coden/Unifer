@@ -229,6 +229,8 @@ class Checker:
         self.classes = machine.objects.layouts
         # Call sites are keyed by syntax node identity, not by identifier spelling.
         self.calls = {}
+        self.expr_types = {}
+        self.step_types = {}
         self.tuple_indices = set()
         self.task_effects = {}
         self.callbacks = {}
@@ -1548,6 +1550,11 @@ class Checker:
     def infer(self, node, env, expected=None):
         term = unwrap(node)
         typ = self.infer_value(term, env, expected)
+        # A shared lambda can be specialized at several unrelated call sites.
+        # Never label its common body with only the last inferred type.
+        if not self.pending_lambda:
+            previous = self.expr_types.get(id(node), typ)
+            self.expr_types[id(node)] = typ if previous == typ else None
         # Branches and collection literals can join values of different numeric types.
         if term.kind in ("conditional", "matchExpr", "array", "postfix", "genericCall"):
             if typ in CONVERSIONS or isinstance(typ, (Product, Applied)):
@@ -1706,6 +1713,7 @@ class Checker:
                     if not "".join(right.words()).isdigit():
                         self.domain_checks.add(id(node))
                     left = "int"
+                    self.step_types[id(right)] = left
                     continue
                 if self.pending_lambda and (left is None or other is None) and k in ("sum", "product", "power"):
                     left = None
@@ -1729,6 +1737,7 @@ class Checker:
                         self.fail(right, f"no matching {key}")
                     continue
                 if op == "+" and left == other == "String":
+                    self.step_types[id(right)] = left
                     continue
                 self.numeric(node, left, integer=op in ("//", "%"))
                 # A nested power returns a rat, even for 3 ** 2. Verify integrality at runtime.
@@ -1745,6 +1754,7 @@ class Checker:
                     left = None
                 else:
                     left = result_type(left, other, op)
+                    self.step_types[id(right)] = left
                     if left in ("f32", "f64") or (op == "**" and left == "real"):
                         self.overflow_checks.add(id(node))
             return left
