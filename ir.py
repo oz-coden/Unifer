@@ -510,7 +510,7 @@ class Block:
                 vm.bind(stmt.data, env)
             elif stmt.op == "foreach":
                 typ, body = stmt.data
-                for item in stmt.expr.execute(vm, env):
+                for item in vm.iterate(stmt.expr.execute(vm, env)):
                     value = vm.coerce(item, typ) if typ is not None else item
                     body.execute(vm, {**env, stmt.name: value})
             elif stmt.op == "return":

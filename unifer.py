@@ -4,6 +4,7 @@ import operator
 import ir
 import numeric
 import library_ops as lib
+import lazy_ops
 from decimal import Decimal
 import re
 import sys
@@ -95,7 +96,7 @@ def display(x):
         return "<Task>" if x.future is None else "<Running>"
     if isinstance(x, Function):
         return f"<function {x.name}>"
-    if isinstance(x, (Closure, Composition, Method, LocalFunction)):
+    if isinstance(x, (Closure, Composition, Method, LocalFunction, lazy_ops.Memo)):
         return "<function>"
     if isinstance(x, list):
         return "[" + ", ".join(repr(v) if isinstance(v, str) else display(v) for v in x) + "]"
@@ -164,8 +165,8 @@ def equal(a, b, strict=False):
 
 
 def binary(op, a, b, ctx=None):
-    if op == ">>" and isinstance(a, (Closure, Function, Method, Composition, LocalFunction)):
-        if not isinstance(b, (Closure, Function, Method, Composition, LocalFunction)):
+    if op == ">>" and isinstance(a, (Closure, Function, Method, Composition, LocalFunction, lazy_ops.Memo)):
+        if not isinstance(b, (Closure, Function, Method, Composition, LocalFunction, lazy_ops.Memo)):
             raise Unsupported("composition requires two functions")
         return Composition(a, b)
     if op in (">>", "<<"):
@@ -470,6 +471,8 @@ class Machine:
         if len(values) != (3 if seeded else 2) or not isinstance(values[0], list):
             raise Unsupported(f"invalid arguments to {name}")
         items, callback = values[0], values[-1]
+        if name in ("parallelMap", "parallelFilter"):
+            return lazy_ops.parallel(self, name, items, callback)
         if name in ("sortedBy", "sortedByDescending", "uniqueBy", "groupBy", "countBy"):
             return keyed(items, name, lambda x: self.call(callback, [(None, x)]), equal)
         if name == "sumOf":
@@ -543,6 +546,8 @@ class Machine:
         return count if name == "count" else result
 
     def call(self, fn, args, site=None, *, transfer=None):
+        if isinstance(fn, lazy_ops.Memo):
+            return fn.call(self, args)
         if isinstance(fn, BoundCall):
             key = fn.member.parts[0]
             receiver = fn.receiver
@@ -556,6 +561,10 @@ class Machine:
             values = [v for _, v in args]
             if key == "toString":
                 return display(receiver)
+            if key == "lazy" and isinstance(receiver, (list, range)):
+                return lazy_ops.Pipeline(receiver)
+            if isinstance(receiver, lazy_ops.Pipeline):
+                return receiver.invoke(self, key, values)
             if isinstance(receiver, Case):
                 return lib.case_call(self, receiver, key, values)
             if isinstance(receiver, std.VALUES):
@@ -670,6 +679,10 @@ class Machine:
             self.conditions(alias, dict(self.globals, value=value))
             return Distinct(name, value)
         if name in lib.FUNCTIONS and name not in self.functions:
+            if name in ("generate", "unfold"):
+                return lazy_ops.Pipeline(values[0], name, values[1])
+            if name == "memoize":
+                return lazy_ops.Memo(*values)
             if name == "utcNow":
                 if self.constant or self.native.get(id(site)) != name:
                     raise Unsupported("clock operations require a direct runtime call")
@@ -741,7 +754,12 @@ class Machine:
             raise Unsupported("unknown function " + name)
         return self.invoke(self.functions[name], args, self.globals.copy(), transfer=transfer)
 
+    def iterate(self, value):
+        return value.iterate(self) if isinstance(value, lazy_ops.Pipeline) else value
+
     def coerce(self, value, typ):
+        if isinstance(value, lazy_ops.Pipeline) and isinstance(typ, Applied):
+            return value.append("coerce", typ.item)
         if type(value) in numeric.KINDS and typ in numeric.CONVERSIONS:
             return numeric.convert(value, typ, self.context)
         if isinstance(value, TupleValue) and isinstance(typ, Product):
@@ -841,7 +859,7 @@ class Machine:
             elif stmt.get("binding") or stmt.get("constant"):
                 self.bind(stmt.get("binding") or stmt.get("constant"), env)
             elif loop := stmt.get("foreachStmt"):
-                for value in self.expr(loop.get("expr"), env):
+                for value in self.iterate(self.expr(loop.get("expr"), env)):
                     if loop.get("type"):
                         value = self.coerce(value, typename(loop.get("type")))
                     self.block(loop.get("block"), {**env, loop.parts[3]: value})
@@ -1100,6 +1118,8 @@ if __name__ == "__main__":
     cli.add_argument("--repl", action="store_true", help="start an interactive session")
     cli.add_argument("--engine", choices=("ir", "ast"), default="ir",
                      help="execute checked expression IR (default) or use the tree walker")
+    cli.add_argument("--parallel-processes", action="store_true",
+                     help="use worker processes for eligible scalar parallel calls in a single file")
     cli.add_argument("--no-opt", action="store_true", help="disable expression IR optimizations")
     exports = cli.add_mutually_exclusive_group()
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
@@ -1153,6 +1173,8 @@ if __name__ == "__main__":
     except (ValueError, OSError) as exc:
         cli.error(str(exc))
     if args.file is None:
+        if args.parallel_processes:
+            cli.error("--parallel-processes requires a source file")
         if args.locked:
             cli.error("--locked requires a package")
         if args.allow_read or args.allow_write or args.allow_list:
@@ -1162,6 +1184,7 @@ if __name__ == "__main__":
         sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine, optimize=not args.no_opt), display, args.debug, host))
     try:
         machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine, optimize=not args.no_opt, npm=npm)
+        machine.use_processes = args.parallel_processes
         npm = machine.project.npm
         graph = machine.project.packages
         npm_root = machine.project.entry.parent

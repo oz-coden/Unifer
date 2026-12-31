@@ -1,0 +1,19 @@
+Stream<int> naturals() = generate(1, n => n + 1);
+
+Option<(int, int)> countdown(int n) = n > 0 ? Some((n, n - 1)) : None;
+
+void main() {
+    Sequence<int> squares = naturals()
+        .filter(n => n % 2 == 0)
+        .map(n => n * n)
+        .take(5);
+    println(squares.toArray());
+    println(squares.first());
+    auto fib = generate((0, 1), pair => (pair[1], pair[0] + pair[1]));
+    println(fib.take(10).map(pair => pair[0]).toArray());
+    println(unfold(4, countdown).take(10).toArray());
+    println([1, 2, 3].lazy().drop(1).flatMap(x => [x, x]).toArray());
+    foreach (auto x in squares.take(2)) {
+        println(x);
+    }
+}

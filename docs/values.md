@@ -96,6 +96,10 @@ auto title = doc.map(j => j.get("title").flatMap(v => v.asString()));
 - 不正な JSON、重複キー、NaN、Infinity は `Err("InvalidJson")` です。数値を読むときに浮動小数点を経由しません。
 - 出力対象は Json、文字列、真偽値、数値、配列、文字列キーの Map です。有限小数で表せない有理数は `Err("NonTerminatingDecimal")`、対応しないキーや型は Err になります。任意のクラスからフィールドを自動抽出する機能はありません。
 
+## 遅延列と並列操作
+
+配列と Range の lazy() は有限の遅延列を返します。配列の parallelMap と parallelFilter は入力順を維持します。[遅延列、メモ化、並列処理](lazy.md)に使い方と制約をまとめています。
+
 ## 配列の基本操作
 
 ```unifer

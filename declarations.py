@@ -9,14 +9,14 @@ from typecheck import NUMERIC, StaticError, typename
 
 def expand_aliases(root, entry=None):
     aliases = {}
-    reserved = NUMERIC | {"bool", "String", "Array", "Range", "Json", "Random", *std.CONSTRUCTORS, "Map", "Set", "Task", "Running", "Failure", "Self"}
+    reserved = NUMERIC | {"bool", "String", "Array", "Range", "Json", "Random", "Sequence", "Stream", *std.CONSTRUCTORS, "Map", "Set", "Task", "Running", "Failure", "Self"}
     for decl in root.parts:
         item = decl.parts[-1]
         if item.kind in ("classDecl", "enumDecl"):
             reserved.add(item.parts[1])
         elif item.kind == "alias":
             if item.parts[0] == "distinct":
-                if item.parts[2] in ("Map", "Set", "Range", "Json", "Random", *std.CONSTRUCTORS):
+                if item.parts[2] in ("Map", "Set", "Range", "Json", "Random", "Sequence", "Stream", *std.CONSTRUCTORS):
                     raise StaticError(f"conflicting type alias {item.parts[2]}")
                 reserved.add(item.parts[2])
                 continue

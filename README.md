@@ -6,6 +6,16 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 遅延列と並列処理を試す
+
+```sh
+python3 unifer.py examples/lazy.uf
+python3 unifer.py examples/parallel.uf
+python3 unifer.py --parallel-processes examples/parallel.uf
+```
+
+[遅延列の例](examples/lazy.uf)では無限列から偶数を選び、最初の 5 個の平方を求めます。[並列処理の例](examples/parallel.uf)では関数のメモ化と順序を保つ並列変換を試せます。[遅延列、メモ化、並列処理](docs/lazy.md)に、終了条件と実行方式の選び方をまとめています。
+
 ## データ構造と数値計算を試す
 
 ```sh

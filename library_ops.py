@@ -14,7 +14,7 @@ from valueops import Case, Collection, TupleValue
 
 CONSOLE = ("print", "readInt", "readLine")
 MATH = ("gcd", "lcm", "factorial", "floor", "ceil", "round", "average")
-FUNCTIONS = ("utcNow", "assert", "assertEqual", *CONSOLE, *MATH, "toIntOrNone", "toRatOrNone", "toString", "parseJson", "toJson")
+FUNCTIONS = ("memoize", "generate", "unfold", "utcNow", "assert", "assertEqual", *CONSOLE, *MATH, "toIntOrNone", "toRatOrNone", "toString", "parseJson", "toJson")
 RANDOM = ("nextInt", "choice", "shuffle")
 CASE_CALLS = ("map", "flatMap", "filter", "mapError")
 INTEGER = re.compile(r"[+-]?[0-9]+")

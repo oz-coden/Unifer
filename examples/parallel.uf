@@ -1,0 +1,10 @@
+int square(int x) = x * x;
+bool odd(int x) = x % 2 == 1;
+
+void main() {
+    auto cached = memoize(square);
+    println([4, 4, 5, 4].map(cached));
+    auto xs = [2, 3, 1, 4, 7];
+    println(xs.parallelMap(square));
+    println(xs.parallelFilter(odd));
+}

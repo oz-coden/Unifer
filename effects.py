@@ -123,6 +123,13 @@ class Effects:
                     self.summaries[key].update(new)
                     changed = True
         self.checking = True
+        # Include indirect calls, even for a pipeline in an unused closure.
+        self.callbacks = set()
+        for node, name in self.types.restricted_callbacks.values():
+            effects = self.callback_group(node)
+            unsafe = sorted(e for e in effects if not covered(e, {"Failure"}))
+            if unsafe:
+                self.types.fail(node, f"{name} needs a side-effect-free callback: {', '.join(unsafe)}")
         self.callbacks = set()
         for layout in self.types.classes.values():
             for _, rule in layout.checks:
@@ -252,6 +259,10 @@ class Effects:
     def invocation(self, node, facts, label=None):
         target, args = self.types.calls.get(id(node), (None, []))
         if id(node) in self.types.callbacks:
+            restricted = self.types.restricted_callbacks.get(id(node))
+            if restricted and restricted[1] not in ("parallelMap", "parallelFilter"):
+                # Building a pipeline or wrapping a function does not execute the callback.
+                return set()
             effects = self.callback_group(node)
             if isinstance(target, str) and target in npm_bridge.for_vm(self.vm).calls:
                 effects.add("Npm")
@@ -387,7 +398,10 @@ class Effects:
                 effects.add("ConstraintViolation")
             return effects
         if k == "foreachStmt":
-            return self.visit(node.get("expr"), facts) | self.visit(node.get("block"), facts - {p[3], f"int({p[3]})"})
+            effects = self.visit(node.get("expr"), facts) | self.visit(node.get("block"), facts - {p[3], f"int({p[3]})"})
+            if id(node) in self.types.lazy_forces:
+                effects.add("Failure")
+            return effects
         if k == "arm":
             facts = facts.copy()
             for slot in node.get("pattern").all("pattern"):
@@ -398,6 +412,8 @@ class Effects:
                 effects.update(self.visit(child, facts))
         if k == "prefix" and p[0] in ("spawn", "await"):
             effects.update(self.types.task_effects.get(id(node), {"UnknownCall"}))
+        if id(node) in self.types.lazy_forces:
+            effects.add("Failure")
         if id(node) in self.types.overflow_checks:
             effects.add("Overflow")
         if id(node) in self.types.domain_checks:

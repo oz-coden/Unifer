@@ -14,7 +14,7 @@ import library_ops as lib
 from numeric import APPROX, CONVERSIONS, EXACT, NUMERIC, literal, literal_type, result_type
 
 MATH_CALLS = (*CONVERSIONS, "sqrt", "approxEqual")
-ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap",
+ARRAY_OPS = ("parallelMap", "parallelFilter", "map", "filter", "fold", "any", "all", "count", "find", "flatMap",
              "partition", "takeWhile", "dropWhile", "mapIndexed", "scan",
              "sortedBy", "sortedByDescending", "uniqueBy", "groupBy", "countBy", "sumOf")
 
@@ -165,7 +165,7 @@ def typename(node):
         if typ.all("typeArg"):
             raise StaticError("Range takes no type arguments")
         return Applied("range", "int")
-    if typ.kind == "namedType" and typ.parts[0] in ("Task", "Running"):
+    if typ.kind == "namedType" and typ.parts[0] in ("Task", "Running", "Sequence", "Stream"):
         args = typ.all("typeArg")
         if len(args) != 1 or not args[0].get("type"):
             raise StaticError(f"{typ.parts[0]} requires one type argument")
@@ -238,8 +238,15 @@ def value_methods(typ):
     if isinstance(typ, Nominal) and typ.name in ("Option", "Result"):
         names = ("isSome", "isNone") if typ.name == "Option" else ("isOk", "isErr")
         return {name: ((), "bool") for name in names}
+    if isinstance(typ, Applied) and typ.name in ("Sequence", "Stream"):
+        finite = Applied("Sequence", typ.item)
+        methods = {"take": (("int",), finite), "drop": (("int",), typ),
+                   "first": ((), opt(typ.item))}
+        if typ.name == "Sequence":
+            methods["toArray"] = ((), Applied("array", typ.item))
+        return methods
     if typ == Applied("range", "int"):
-        return {"length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
+        return {"lazy": ((), Applied("Sequence", "int")), "length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
                 "contains": (("int",), "bool"), "step": (("int",), typ),
                 "reversed": ((), typ), "toArray": ((), Applied("array", "int")), "sum": ((), "int")}
     if typ == text:
@@ -255,6 +262,7 @@ def value_methods(typ):
         seq = Applied("array", item)
         longer = Applied("array", item, None if typ.length is None else typ.length + 1)
         methods = {
+            "lazy": ((), Applied("Sequence", item)),
             "length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
             "indices": ((), Applied("array", "int", typ.length)),
             "contains": ((item,), "bool"), "indexOf": ((item,), "int"),
@@ -310,6 +318,8 @@ class Checker:
         self.task_effects = {}
         self.await_sites = set()
         self.callbacks = {}
+        self.restricted_callbacks = {}
+        self.lazy_forces = set()
         self.domain_checks = set()
         self.overflow_checks = set()
         self.composition_scopes = {}
@@ -538,7 +548,7 @@ class Checker:
                             and typ not in self.vm.aliases and typ not in NUMERIC
                             and typ not in ("String", "bool", "Failure", "Self", "Json", "Random", *std.CONSTRUCTORS)):
                         self.fail(arg, f"unknown type argument {typ}")
-            elif name in ("Array", "Task", "Running"):
+            elif name in ("Array", "Task", "Running", "Sequence", "Stream"):
                 if not args:
                     self.fail(node, f"{name} requires a type argument")
                 typename(node)
@@ -560,7 +570,7 @@ class Checker:
                 name = d.parts[1]
                 params = d.get("typeParams")
                 keys = tuple(params.parts[1:-1:2]) if params else ()
-                if name in ("Range", "Random", "Json", *std.CONSTRUCTORS) or name in self.variables or len(keys) != len(set(keys)):
+                if name in ("Range", "Random", "Json", "Sequence", "Stream", *std.CONSTRUCTORS) or name in self.variables or len(keys) != len(set(keys)):
                     self.fail(d, f"duplicate type or type parameter in {name}")
                 self.variables[name] = keys
             for v in d.all("variant"):
@@ -877,7 +887,11 @@ class Checker:
                 self.binding(binding, env, names)
             elif loop := stmt.get("foreachStmt"):
                 seq = self.infer(loop.get("expr"), env)
-                typ = self.element(loop, seq)
+                if isinstance(seq, Applied) and seq.name == "Sequence":
+                    typ = seq.item
+                    self.lazy_forces.add(id(loop))
+                else:
+                    typ = self.element(loop, seq)
                 if loop.get("type"):
                     declared = typename(loop.get("type"))
                     self.require(loop, declared, typ)
@@ -1252,6 +1266,16 @@ class Checker:
         self.callbacks[id(node)] = [(expr, sig)]
         if sig.output == "void":
             self.fail(expr, f"{key} callback cannot return void")
+        if key in ("parallelMap", "parallelFilter"):
+            self.restricted_callbacks[id(node)] = (node, key)
+            if self.pending_lambda and (seq.item is None or sig.output is None):
+                return None
+            if seq.item is None or sig.output is None:
+                self.fail(expr, f"{key} requires known element and result types")
+            if key == "parallelFilter":
+                self.require(expr, "bool", sig.output)
+                return Applied("array", seq.item)
+            return Applied("array", sig.output, seq.length)
         if key in ("sortedBy", "sortedByDescending"):
             if sig.output not in NUMERIC and sig.output != "String":
                 self.fail(expr, f"{key} needs a numeric or String key")
@@ -1357,6 +1381,59 @@ class Checker:
             self.calls[id(node)] = ("native.Random." + name, args)
         return Product((out, "Random")) if seeded else out
 
+    def deferred_call(self, node, key, args, env, receiver):
+        if any(label or not arg for label, (arg, _) in args):
+            self.fail(node, f"{key} requires positional arguments")
+        if self.pending_lambda:
+            return None
+        if key == "memoize":
+            if len(args) not in (1, 2):
+                self.fail(node, "memoize expects a function and optional capacity")
+            expr, sig = args[0][1]
+            if (not isinstance(sig, Signature) or None in sig.inputs or sig.output in (None, "void")
+                    or sig.target and sig.target.get("typeParams")):
+                self.fail(expr, "memoize requires a concrete function with known inputs and result")
+            if len(args) == 2:
+                self.require(args[1][1][0], "int", args[1][1][1])
+                self.domain_checks.add(id(node))
+            result = sig
+        else:
+            if len(args) != (2 if receiver is None else 1):
+                self.fail(node, f"wrong number of arguments to {key}")
+            item = args[0][1][1] if receiver is None else receiver.item
+            if item is None or item == "void" or isinstance(item, PendingNew):
+                self.fail(node, f"{key} requires a known input type")
+            expr, callback = args[-1][1]
+            sig = self.callback(expr, callback, (item,), env)
+            out = sig.output
+            if out is None or out == "void":
+                self.fail(expr, f"{key} needs a known callback result")
+            if key == "generate":
+                if not self.fits(item, out) or not self.fits(out, item):
+                    self.fail(expr, f"generate step must preserve state type {item}")
+                result = Applied("Stream", item)
+            elif key == "unfold":
+                pair = out.args[0] if isinstance(out, Nominal) and out.name == "Option" else None
+                if not isinstance(pair, Product) or len(pair.fields) != 2:
+                    self.fail(expr, "unfold expects Option<(value, nextState)>")
+                state = pair.fields[1]
+                if not self.fits(item, state) or not self.fits(state, item):
+                    self.fail(expr, f"unfold step must preserve state type {item}")
+                result = Applied("Stream", pair.fields[0])
+            elif key in ("filter", "takeWhile"):
+                self.require(expr, "bool", out)
+                result = receiver
+            elif key == "flatMap":
+                if not isinstance(out, Applied) or out.name != "array" or out.item is None:
+                    self.fail(expr, "flatMap requires a typed array result")
+                result = Applied(receiver.name, out.item)
+            else:
+                result = Applied(receiver.name, out)
+        self.vm.native[id(node)] = key
+        self.callbacks[id(node)] = [(expr, sig)]
+        self.restricted_callbacks[id(node)] = (node, key)
+        return result
+
     def standard_call(self, node, key, args):
         inputs, out = {
             "utcNow": ((), "DateTime"), "assert": (("bool",), "void"),
@@ -1454,7 +1531,18 @@ class Checker:
             self.native_call(node, key, args, ("String",) if key == "readText" else ("String", "String"))
             return Nominal("Result", ("String" if key == "readText" else "int", "String"))
         if receiver is None and key in lib.FUNCTIONS and key not in self.vm.functions:
+            if key in ("generate", "unfold", "memoize"):
+                return self.deferred_call(node, key, args, env, None)
             return self.standard_call(node, key, args)
+        if isinstance(receiver, Applied) and receiver.name in ("Stream", "Sequence"):
+            if key in ("map", "filter", "flatMap", "takeWhile"):
+                return self.deferred_call(node, key, args, env, receiver)
+            if receiver.name == "Stream" and key == "toArray":
+                self.fail(node, "use take(n) before collecting an unbounded Stream")
+            if key in ("take", "drop"):
+                self.domain_checks.add(id(node))
+            if key in ("first", "toArray"):
+                self.lazy_forces.add(id(node))
         if isinstance(receiver, Nominal) and receiver.name in ("Option", "Result") and key in lib.CASE_CALLS:
             return self.case_method(node, key, receiver, args, env)
         if receiver == "Random" and key in lib.RANDOM:
