@@ -79,7 +79,7 @@ class CheckedExpressions(unittest.TestCase):
             println(0 == 0 ? (true ? 10 : 2) : 3);"""),
             "30\nhello\nErr(IndexOutOfBounds)\nErr(DivisionByZero)\ntrue\n10\n")
 
-    def test_calls_and_fallback(self):
+    def test_calls_and_partial_application(self):
         src = program("""auto fs = [abs(_)];
             println(fs[0](-3));
             println(id<int>(4));
@@ -88,7 +88,7 @@ class CheckedExpressions(unittest.TestCase):
             println(new Set([3, 1, 3]).toArray());""",
             "T id<T>(T x) = x;\nint delta(int x, int y) = x - y;")
         vm = self.compare(src, "3\n4\n6\n[2, 3]\n[3, 1]\n")
-        self.assertTrue({"global", "ast", "call"} <= {i.op for p in vm.plans.values() for i in p.code})
+        self.assertTrue({"global", "hole", "call"} <= {i.op for p in vm.plans.values() for i in p.code})
 
     def test_polymorphic_lambda(self):
         vm = self.compare(program("""auto f = x => x;
@@ -98,7 +98,7 @@ class CheckedExpressions(unittest.TestCase):
                              for p in vm.plans.values() for i in p.code))
 
     def test_fault_positions(self):
-        for expr in ('int("bad")', 'sqrt(-1)', '1 / 0', '[1][-2]', '2 ** (1 / 2)',
+        for expr in ('int($"bad")', 'int($"")', 'int($"a{1}b")', 'int("bad")', 'sqrt(-1)', '1 / 0', '[1][-2]', '2 ** (1 / 2)',
                      'true ? 1 / 0 : 2', 'false || 1 / 0 == 1'):
             with self.subTest(expr=expr):
                 results = []
@@ -240,3 +240,90 @@ class LoweringAndOptimization(unittest.TestCase):
         vm.run(check_only=True)
         self.assertEqual([i.data for p in vm.plans.values() for i in p.code if i.op == "binary"],
                          ["**", "+"])
+
+    def test_temporary_storage_and_captured_alias(self):
+        src = program("""auto p = new Point(0, 1).with(x: 2);
+            auto alias = p;
+            auto read = () => p.x;
+            auto q = p.with(x: trace(3)).with(y: trace(4)).with(x: trace(5));
+            println($"{alias.x},{p.y},{read()} / {q.x},{q.y}");""",
+            """class Point(public int x, public int y) {}
+            int trace(int n) {
+                println(n);
+                return n;
+            }""")
+        raw, opt = self.compare(src, "3\n4\n5\n2,1,2 / 5,4\n")
+        self.assertEqual(sum(i.op == "with" for p in raw.plans.values() for i in p.code), 4)
+        ops = [i.op for p in opt.plans.values() for i in p.code]
+        self.assertEqual(ops.count("construct_with"), 1)
+        self.assertEqual(ops.count("with_chain"), 1)
+        self.assertNotIn("ast", ops)
+
+    def test_dynamic_invariant_before_next_update(self):
+        src = program("""Base original = new Bounded(5);
+            println(try original.with(n: trace(-1)).with(n: trace(4)));
+            println(try new Bounded(-2).with(n: trace(5)));
+            println(original.n);""", """class Base(public int n) {}
+            class Bounded(int start) extends Base(start) {
+                where n >= 0;
+            }
+            int trace(int n) {
+                println(n);
+                return n;
+            }""")
+        self.compare(src, "-1\nErr(InvariantViolation)\nErr(InvariantViolation)\n5\n")
+
+    def test_private_storage_stays_inside_branch(self):
+        src = program("""auto p = new Point(1);
+            foreach (bool b in [true, false]) {
+                auto q = b ? p.with(x: 2).with(x: 3) : new Point(4).with(x: 5);
+                println(q.x);
+            }
+            println(try p.with(x: 7).with(x: [8][1]));
+            println(p.x);""", "class Point(public int x) {}")
+        self.compare(src, "3\n5\nErr(IndexOutOfBounds)\n1\n")
+
+    def test_calls_spread_and_failure_boundary(self):
+        src = program("""auto xs = [trace(1), trace(2)];
+            auto f = add(3, _);
+            println($"n={add(...xs)}, {f(4)}");
+            println([0, ...xs].map(twice >> inc).fold(0, add));
+            println((try [3][0]).orElse(trace(9)));
+            println(try add(trace(4), [1][2]));
+            println(String.format("{0}", " TeST ").trim().lower());""",
+            """int add(int a, int b) = a + b;
+            int twice(int a) = 2 * a;
+            int inc(int a) = a + 1;
+            int trace(int n) {
+                println(n);
+                return n;
+            }""")
+        raw, opt = self.compare(src, "1\n2\nn=3, 7\n9\n9\n3\n4\nErr(IndexOutOfBounds)\ntest\n")
+        for vm in (raw, opt):
+            ops = {i.op for p in vm.plans.values() for i in p.code}
+            self.assertTrue({"spread", "hole", "join", "try", "member"} <= ops)
+            self.assertNotIn("ast", ops)
+
+    def test_single_use_required_for_update_fusion(self):
+        from ir_opt import optimize
+        code = (Instruction("load", 0, 0, data="original"),
+                Instruction("with", 1, 1, (0,), ()),
+                Instruction("with", 2, 2, (1,), ()),
+                Instruction("tuple", 3, 3, (1, 2)),
+                Instruction("result", 4, inputs=(3,)))
+        plan = Plan("alias", 0, ("Point", "Point", "Point", "pair"), code)
+        plan.verify()
+        self.assertEqual(optimize(plan, None), plan)
+
+    def test_materialize_only_final_unchecked_instance(self):
+        from unittest.mock import patch
+        source = program("""auto p = new Point(1).with(x: 2);
+            auto q = p.with(x: 3).with(x: 4).with(x: 5);
+            println(p.x + q.x);""", "class Point(public int x) {}")
+        for flag, count in [(False, 5), (True, 2)]:
+            vm = Machine(source, optimize=flag)
+            with patch.object(vm.objects, "finish", wraps=vm.objects.finish) as finish:
+                with redirect_stdout(StringIO()) as out:
+                    vm.run()
+                self.assertEqual(out.getvalue(), "7\n")
+                self.assertEqual(finish.call_count, count)

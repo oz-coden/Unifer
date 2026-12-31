@@ -34,6 +34,13 @@ class Function:
     target: Node | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class BoundCall:
+    kind: str
+    receiver: object
+    member: Node
+
+
 @dataclass
 class LocalFunction:
     function: Node
@@ -216,6 +223,10 @@ def core_declarations():
 
 class Machine:
     equal = staticmethod(equal)
+    spread = staticmethod(spread)
+    hole = HOLE
+    unescape = staticmethod(unescape)
+    display = staticmethod(display)
     closure = Closure
     returned = Returned
     local_function = LocalFunction
@@ -456,6 +467,20 @@ class Machine:
         return count if name == "count" else result
 
     def call(self, fn, args, site=None):
+        if isinstance(fn, BoundCall):
+            key = fn.member.parts[0]
+            receiver = fn.receiver
+            if fn.kind == "extension":
+                return self.call(Function(key), [(None, receiver)] + args, site)
+            if fn.kind == "orElse":
+                if len(args) != 1:
+                    raise Unsupported("orElse requires one argument")
+                return receiver.fields[0] if receiver.tag in ("Some", "Ok") else args[0][1]
+            self.offset = fn.member.offset
+            values = [v for _, v in args]
+            if isinstance(receiver, Collection):
+                return receiver.invoke(key, values, equal, Case, TupleValue)
+            return text_call(receiver, key, values)
         if isinstance(fn, Function) and id(site) in self.selected:
             fn = replace(fn, target=self.selected[id(site)])
         if isinstance(fn, Composition):
@@ -704,6 +729,24 @@ class Machine:
                     pairs.append((key, value))
         return pairs
 
+    def resolve_member(self, value, member, env):
+        key = member.parts[0]
+        if (isinstance(value, Super) or isinstance(value, Instance) and
+                (key in self.objects.layouts[value.kind].fields or
+                 key in self.objects.layouts[value.kind].methods)):
+            return self.objects.member(value, key, env.get("@owner"), member)
+        if self.native.get(id(member)) == key:
+            return BoundCall("native", value, member)
+        if isinstance(value, Case) and value.enum in ("Option", "Result") and key == "orElse":
+            return BoundCall("orElse", value, member)
+        if isinstance(value, TupleValue) and key in value.labels:
+            return value.items[value.labels.index(key)]
+        if isinstance(key, str) and (key in self.functions or key in ARRAY_OPS):
+            return BoundCall("extension", value, member)
+        if value == Function("String") and key == "format":
+            return Function("String.format")
+        raise Unsupported(f"member {key}")
+
     def postfix(self, node, env):
         value = self.expr(node.parts[0], env)
         rest = iter(node.parts[1:])
@@ -720,40 +763,7 @@ class Machine:
                             updates.append(part)
                     value = self.objects.update(value, updates, env)
                     continue
-                key = member.parts[0]
-                if (isinstance(value, Super) or isinstance(value, Instance) and
-                        (key in self.objects.layouts[value.kind].fields or
-                         key in self.objects.layouts[value.kind].methods)):
-                    value = self.objects.member(value, key, env.get("@owner"), member)
-                elif self.native.get(id(member)) == key:
-                    args = next(rest)
-                    values = [v for _, v in self.arguments(args, env)]
-                    self.offset = member.offset
-                    if isinstance(value, Collection):
-                        value = value.invoke(key, values, equal, Case, TupleValue)
-                    else:
-                        value = text_call(value, key, values)
-                elif isinstance(value, Case) and value.enum in ("Option", "Result") and key == "orElse":
-                    args_node = next(rest, None)
-                    if not isinstance(args_node, Node) or args_node.kind != "arguments":
-                        raise Unsupported("orElse requires one argument")
-                    args = self.arguments(args_node, env)
-                    if len(args) != 1:
-                        raise Unsupported("orElse requires one argument")
-                    fallback = args[0][1]
-                    value = value.fields[0] if value.tag in ("Some", "Ok") else fallback
-                elif isinstance(key, str) and (key in self.functions or key in ARRAY_OPS) and not (
-                        isinstance(value, TupleValue) and key in value.labels):
-                    args = next(rest, None)
-                    if not isinstance(args, Node) or args.kind != "arguments":
-                        raise Unsupported(f"expected arguments after .{key}")
-                    value = self.call(Function(key), [(None, value)] + self.arguments(args, env), args)
-                elif isinstance(value, TupleValue):
-                    value = value.items[value.labels.index(key)]
-                elif value == Function("String") and key == "format":
-                    value = Function("String.format")
-                else:
-                    raise Unsupported(f"member {key}")
+                value = self.resolve_member(value, member, env)
             elif suffix == "[":
                 index_expr = next(rest)
                 suffix_offset = index_expr.offset
@@ -819,6 +829,25 @@ class Machine:
             return type(x)(-x) if op == "-" else x
         raise Unsupported(op)
 
+    def super_value(self, env):
+        parent = self.objects.layouts[env["@owner"]].parent
+        if not parent:
+            raise Unsupported("no superclass")
+        return Super(env["this"], parent)
+
+    def task_action(self, op, x, offset):
+        if self.constant:
+            raise Unsupported("task execution in const")
+        self.offset = offset
+        return self.tasks.start(x) if op == "spawn" else self.tasks.wait(x)
+
+    def operator_call(self, term, value, right, env):
+        target = self.operators[id(term)]
+        if isinstance(target, str):
+            method = self.objects.member(value, target, env.get("@owner"))
+            return self.call(method, [(None, right)], term)
+        return self.invoke(target, [(None, value), (None, right)], self.globals.copy())
+
     def eval_node(self, node, env):
         k, p = node.kind, node.parts
         self.offset = node.offset
@@ -859,10 +888,7 @@ class Machine:
             if x == "this":
                 return env[x]
             if x == "super":
-                parent = self.objects.layouts[env["@owner"]].parent
-                if not parent:
-                    raise Unsupported("no superclass")
-                return Super(env["this"], parent)
+                return self.super_value(env)
             if x == "return":
                 return env[x]
             return self.literal(x)
@@ -881,10 +907,7 @@ class Machine:
                     return Case("Result", "Err", (failure,))
             x = self.expr(p[1], env)
             if p[0] in ("spawn", "await"):
-                if self.constant:
-                    raise Unsupported("task execution in const")
-                self.offset = node.offset
-                return self.tasks.start(x) if p[0] == "spawn" else self.tasks.wait(x)
+                return self.task_action(p[0], x, node.offset)
             return self.unary(p[0], x)
         if k == "conditional":
             return self.expr(p[2] if boolean(self.expr(p[0], env)) else p[4], env)
@@ -908,11 +931,8 @@ class Machine:
                 target = self.operators.get(id(term))
                 if target is None:
                     value = binary(op, value, right, self.context)
-                elif isinstance(target, str):
-                    method = self.objects.member(value, target, env.get("@owner"))
-                    value = self.call(method, [(None, right)], term)
                 else:
-                    value = self.invoke(target, [(None, value), (None, right)], self.globals.copy())
+                    value = self.operator_call(term, value, right, env)
             return value
         raise Unsupported(k)
 

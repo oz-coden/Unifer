@@ -231,6 +231,7 @@ class Checker:
         self.calls = {}
         self.expr_types = {}
         self.step_types = {}
+        self.suffix_types = {}
         self.tuple_indices = set()
         self.task_effects = {}
         self.callbacks = {}
@@ -1382,8 +1383,9 @@ class Checker:
             key = None
         rest = iter(node.parts[1:])
         for suffix in rest:
+            site = suffix
             if suffix == "[":
-                index = next(rest)
+                index = site = next(rest)
                 next(rest)
                 self.require(index, "int", self.infer(index, env))
                 if isinstance(value, Product):
@@ -1400,7 +1402,7 @@ class Checker:
                 elif value is not None and value != "String":
                     self.fail(index, f"cannot index {value}")
             elif suffix == ".":
-                member = next(rest)
+                member = site = next(rest)
                 if member == "with":
                     if value is not None and base(value) not in self.classes:
                         self.fail(node, "with requires an instance")
@@ -1410,6 +1412,7 @@ class Checker:
                         if update == ")":
                             break
                         if isinstance(update, Node):
+                            site = update
                             if update.parts[0] in updated:
                                 self.fail(update, f"duplicate update {update.parts[0]}")
                             updated.add(update.parts[0])
@@ -1456,6 +1459,7 @@ class Checker:
                             if value is not None:
                                 self.fail(member, f"unknown member {value}.{label}")
                             return None
+                        site = args_node
                         args = self.arguments(args_node, env)
                         self.calls[id(args_node)] = (None, args)
                         if label == "orElse" and base(value) in ("Option", "Result") and isinstance(value, Nominal):
@@ -1521,6 +1525,9 @@ class Checker:
                     if key is None and value is not None:
                         self.fail(suffix, f"not callable: {value}")
                     value = self.call(suffix, key, args, env)
+            if not self.pending_lambda:
+                previous = self.suffix_types.get(id(site), value)
+                self.suffix_types[id(site)] = value if previous == value else None
             key = None
             partial = None
         return value
@@ -1735,6 +1742,7 @@ class Checker:
                         self.vm.operators[id(right)] = self.vm.selected[id(right)]
                     else:
                         self.fail(right, f"no matching {key}")
+                    self.step_types[id(right)] = left
                     continue
                 if op == "+" and left == other == "String":
                     self.step_types[id(right)] = left

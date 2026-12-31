@@ -1,4 +1,5 @@
 """Local optimizations of verified, forward-only expression plans."""
+from collections import Counter
 from dataclasses import replace
 
 BRANCHES = {"if_true", "if_false", "jump"}
@@ -60,9 +61,40 @@ def _simplify(code, vm):
     return result
 
 
+def _fuse_updates(code):
+    """Consume only fresh, single-use temporaries within a straight-line run."""
+    if not any(i.op == "with" for i in code.values()):
+        return
+    uses = Counter(r for i in code.values() for r in i.inputs)
+    definitions = Counter(i.dest for i in code.values())
+    targets = {i.data for i in code.values() if i.op in BRANCHES}
+    # Keep the final PC. Branches to the start get redirected by compaction.
+    for pc in list(code):
+        if pc not in code or code[pc].op not in ("construct", "with"):
+            continue
+        start = code[pc]
+        end = pc
+        while end + 1 in code and end + 1 not in targets:
+            reg = code[end].dest
+            consumer = code[end + 1]
+            if (consumer.op != "with" or consumer.inputs != (reg,)
+                    or uses[reg] != 1 or definitions[reg] != 1):
+                break
+            end += 1
+        if end == pc:
+            continue
+        fresh = start.op == "construct"
+        groups = tuple(code[j].data for j in range(pc + int(fresh), end + 1))
+        code[end] = replace(start, op="construct_with" if fresh else "with_chain",
+                            data=(groups, start.data[1]) if fresh else groups, dest=code[end].dest)
+        for j in range(pc, end):
+            del code[j]
+
+
 def optimize(plan, vm):
     """Prune unreachable instructions and unused, non-failing computations."""
     code = _simplify(plan.code, vm)
+    _fuse_updates(code)
     # For each original PC compute the live-in registers and next retained PC.
     # A branch needs the union of both successor sets.
     live = [0] * (len(plan.code) + 1)

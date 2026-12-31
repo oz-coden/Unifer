@@ -288,14 +288,19 @@ class Objects:
                 raise Fault("InvariantViolation")
         return obj
 
-    def construct(self, name, args, ctor=None):
+    def construct(self, name, args, ctor=None, *, updates=(), env=None):
         if name not in self.decls:
             raise Unsupported(f"unknown class {name}")
         if name in self.abstract:
             raise Unsupported(f"cannot instantiate abstract type {name}")
         fields = {}
         self.initialize(name, args, fields, ctor)
-        return self.finish(name, fields)
+        if updates and not self.layouts[name].checks:
+            # Initialization must succeed before any update expression runs.
+            if fields.keys() == self.layouts[name].fields.keys():
+                return self._update_owned(name, fields, updates, env)
+        obj = self.finish(name, fields)
+        return self.update_chain(obj, updates, env) if updates else obj
 
     def initialize(self, name, args, fields, ctor):
         decl = self.decls[name]
@@ -342,15 +347,33 @@ class Objects:
                     raise Unsupported("constructor requires this.field assignments")
                 assign(stmt.parts[2], stmt.get("expr"))
 
-    def update(self, instance, updates, env):
-        if not isinstance(instance, Instance):
-            raise Unsupported("with requires an instance")
+    def _changes(self, kind, updates, env):
         changes = {}
+        fields = self.layouts[kind].fields
         for update in updates:
             key = update.parts[0]
-            fields = self.layouts[instance.kind].fields
             if key not in fields or key in changes:
                 raise Unsupported(f"unknown or duplicate update {key}")
             self.visible(*fields[key], env.get("@owner"))
             changes[key] = self.vm.expr(update.get("expr"), env)
+        return changes
+
+    def update(self, instance, updates, env):
+        if not isinstance(instance, Instance):
+            raise Unsupported("with requires an instance")
+        changes = self._changes(instance.kind, updates, env)
         return self.finish(instance.kind, {**instance.fields, **changes})
+
+    def _update_owned(self, kind, fields, groups, env):
+        # Only a fresh, unpublished dictionary may enter this path.
+        for updates in groups:
+            fields.update(self._changes(kind, updates, env))
+        return self.finish(kind, fields)
+
+    def update_chain(self, instance, groups, env):
+        if isinstance(instance, Instance) and not self.layouts[instance.kind].checks:
+            return self._update_owned(instance.kind, dict(instance.fields), groups, env)
+        # Dynamic subclasses can introduce invariants. Check every intermediate value.
+        for updates in groups:
+            instance = self.update(instance, updates, env)
+        return instance
