@@ -1,0 +1,10 @@
+namespace std::math;
+
+public int clamp(int value, int low, int high)
+    where {}
+    where low <= high
+    = value < low ? low : (value > high ? high : value);
+
+public int sum(Array<int> values) where {} = values.fold(0, (a, b) => a + b);
+public int product(Array<int> values) where {} = values.fold(1, (a, b) => a * b);
+public int square(int value) where {} = value * value;

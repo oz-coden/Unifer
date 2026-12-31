@@ -1,0 +1,6 @@
+namespace wholesale;
+
+import "std:math" as math;
+
+internal int fee(int n) = n - 2;
+public int price(int n) = math::clamp(fee(n), 0, 100);

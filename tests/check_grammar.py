@@ -4,10 +4,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from grammar.parser import ROOT, RULES, check
+from modules import Project
 
 
 def regression():
     valid = [
+        'int cost(int n) = store::price(n);',
+        'math::Point make() = new math::Point(1, 2);',
+        'int value() = lib::utils::identity<int>(5);',
+        'bool test(State s) = match (s) { ui::Open => true, ui::Closed => false };',
         "V operator *(V v, int k) = v;",
         "class V { public V operator +(V other) = other;\n}",
         'interface Sized { int size();\n bool empty() = size() == 0;\n}',
@@ -57,6 +62,10 @@ def regression():
         'void f() {\n auto g = f(x: _, y: 2);\n}',
     ]
     invalid = [
+        'int f() = util::();',
+        'int util::f() = 1;',
+        'int f() = util::::value;',
+        'int f() = ::value;',
         "V operator @(V a, V b) = a;",
         "V operator ==(V a, V b) = a;",
         'class C implements {}',
@@ -99,10 +108,10 @@ def regression():
 
 
 if __name__ == "__main__":
-    paths = list(map(Path, sys.argv[1:])) or sorted((ROOT / "examples").glob("*.uf")) + sorted((ROOT / "stdlib").glob("*.uf"))
+    paths = list(map(Path, sys.argv[1:])) or sorted((ROOT / "examples").rglob("*.uf")) + sorted((ROOT / "stdlib").glob("*.uf"))
     for path in paths:
         try:
-            print(path.name, check(path.read_text(encoding="utf-8")), "tokens")
+            print(path.name, check(Project(path).source), "tokens")
         except (SyntaxError, ValueError) as exc:
             raise SystemExit(f"{path}: {exc}") from exc
     if not sys.argv[1:]:

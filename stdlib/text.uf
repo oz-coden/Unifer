@@ -1,0 +1,13 @@
+namespace std::text;
+
+public Array<String> words(String input) where {} = input.lines()
+    .flatMap(line => line.replace("\t", " ").split(" "))
+    .filter(word => !word.isEmpty());
+
+public bool isBlank(String input) where {} = input.trim().isEmpty();
+
+private Map<String, int> countWord(Map<String, int> counts, String word) where {}
+    = counts.put(word, counts.get(word).orElse(0) + 1);
+
+public Map<String, int> frequencies(String input) where {}
+    = words(input).fold(new Map<String, int>(), countWord);

@@ -9,6 +9,7 @@ from functools import cache
 from valueops import Collection, TextFiles, FILES, text_call
 from pathlib import Path
 
+from packages import PackageError, command
 from modules import Project, ModuleError, SYNTAX
 from grammar.parser import Node, check, location
 
@@ -279,8 +280,8 @@ class Machine:
             raise Unsupported("Network host unavailable: supply --responses FILE or --allow-url URL")
 
     @classmethod
-    def from_file(cls, path, debug=False, fetch_text=None, buffers=None):
-        project = Project(path, buffers)
+    def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None):
+        project = Project(path, buffers, packages)
         vm = cls(project.source, debug, fetch_text=fetch_text)
         vm.project = project
         return vm
@@ -825,7 +826,14 @@ class Machine:
 
 
 if __name__ == "__main__":
-    cli = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["pkg"]:
+        try:
+            command(sys.argv[2:], Machine)
+        except (PackageError, OSError, ValueError, SyntaxError, Unsupported, RuntimeError) as exc:
+            sys.exit(str(exc))
+        sys.exit(0)
+    cli = argparse.ArgumentParser(description=__doc__, epilog="Package management: unifer.py pkg --help")
+    cli.add_argument("--locked", action="store_true", help="require matching unifer.lock.json")
     cli.add_argument("file", type=Path, nargs="?", help="Unifer file (default: interactive session)")
     cli.add_argument("--repl", action="store_true", help="start an interactive session")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
@@ -847,12 +855,18 @@ if __name__ == "__main__":
     except (ValueError, OSError) as exc:
         cli.error(str(exc))
     if args.file is None:
+        if args.locked:
+            cli.error("--locked requires a package")
         if args.allow_read or args.allow_write:
             cli.error("file grants require a source file")
         from repl import interact
         sys.exit(interact(Machine, display, args.debug, host))
     try:
         machine = Machine.from_file(args.file, args.debug, fetch_text=host)
+        if args.locked:
+            if not machine.project.packages:
+                cli.error("--locked requires a package")
+            machine.project.packages.verify(machine.project)
         try:
             machine.text_files = TextFiles(args.allow_read, args.allow_write)
         except ValueError as exc:
@@ -861,7 +875,7 @@ if __name__ == "__main__":
         if args.effects:
             for name, effects in machine.effects.items():
                 print(name, "{" + ", ".join(effects) + "}")
-    except ModuleError as exc:
+    except (PackageError, ModuleError) as exc:
         sys.exit(str(exc))
     except SyntaxError as exc:
         match = SYNTAX.match(str(exc))

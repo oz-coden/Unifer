@@ -219,10 +219,11 @@ class Checker:
 
     def package_access(self, node, owner, mode):
         project = self.vm.project
-        if project and mode == "package":
+        if project and mode in ("internal", "package"):
             path = project.origin(self.vm.objects.decls[owner].offset)[0]
-            if path.parent != project.origin(node.offset)[0].parent:
-                self.fail(node, f"package member of {owner}")
+            here = project.origin(node.offset)[0]
+            if project.owners[path] != project.owners[here] or (mode == "package" and path.parent != here.parent):
+                self.fail(node, f"{mode} member of {owner}")
 
     def instance(self, name, mapping):
         keys = self.variables.get(name, ())

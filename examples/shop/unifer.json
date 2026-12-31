@@ -1,0 +1,15 @@
+{
+  "dependencies": {
+    "retail": {
+      "path": "vendor/retail",
+      "version": "1.0.0"
+    },
+    "wholesale": {
+      "path": "vendor/wholesale",
+      "version": "1.0.0"
+    }
+  },
+  "entry": "main.uf",
+  "name": "shop",
+  "version": "0.1.0"
+}

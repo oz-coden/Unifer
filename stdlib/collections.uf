@@ -1,0 +1,9 @@
+namespace std::collections;
+
+public Array<T> unique<T>(Array<T> items) where {} = new Set<T>(items).toArray();
+public Array<T> flatten<T>(Array<Array<T>> groups) where {} = groups.flatMap(group => group);
+public Option<T> first<T>(Array<T> items) where {} = items.find(x => true);
+public Array<T> compact<T>(Array<Option<T>> items) where {} = items.flatMap(item => match (item) {
+    Some(value) => [value],
+    None => []
+});

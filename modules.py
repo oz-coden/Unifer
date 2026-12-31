@@ -3,10 +3,14 @@ from bisect import bisect_right
 from pathlib import Path
 import re
 
-from grammar.parser import Node, check, location
-from objects import access, Unsupported
+from grammar.parser import check, location
+from packages import STD, MODULES, Packages, find_root
+from namespaces import bind, slot
+from objects import Unsupported, access
 
-IMPORT = re.compile(r'[ \t]*import[ \t]+"([^"\r\n]+)"[ \t]*;[^\n]*')
+IDENT = r'[a-zA-Z_][a-zA-Z_0-9]*'
+NAMESPACE = re.compile(rf'[ \t]*namespace[ \t]+({IDENT}(?:::{IDENT})*)[ \t]*;[^\n]*')
+IMPORT = re.compile(rf'[ \t]*import[ \t]+"([^"\r\n]+)"(?:[ \t]+as[ \t]+({IDENT}))?[ \t]*;[^\n]*')
 START = re.compile(r'[ \t]*import(?=[ \t"])')
 SYNTAX = re.compile(r'(\d+):(\d+) (.*)', re.S)
 
@@ -19,19 +23,57 @@ class ModuleError(ValueError):
 
 class Project:
     """One entry and its imports form a module. Every directory is a package."""
-    def __init__(self, entry, buffers=None):
+    def __init__(self, entry, buffers=None, packages=None):
         self.entry = Path(entry).resolve()
+        self.packages = packages
+        if self.entry.is_dir():
+            self.packages = Packages(self.entry)
+            self.entry = self.packages.entries[self.entry]
+        if not self.packages and (root := find_root(self.entry)):
+            self.packages = Packages(root)
         self.buffers = buffers or {}
+        self.original, self.owners, self.namespaces = {}, {}, {}
+        self.aliases, self.imports, self.headers = {}, {}, {}
+        self.resolved, self.declared, self.exports = {}, {}, {}
+        self.owners_by_ns = {}
         self.sources, self.starts, self.edges = {}, [], {}
         self.paths, self.symbols = [], {}
         self.active = []
         self.size = 0
-        self.visit(self.entry)
+        self.visit(self.entry, self.packages.root if self.packages else self.entry.parent)
         self.source = '\n'.join(self.sources.values())
 
-    def visit(self, path):
+    def target(self, path, line, rel, owner):
+        if rel.startswith("std:"):
+            name = rel[4:]
+            if name not in MODULES:
+                raise ModuleError(path, line, f"unknown standard module {name}")
+            return STD / (name + ".uf"), STD
+        if rel.startswith("pkg:"):
+            name = rel[4:]
+            if not self.packages or name not in self.packages.edges.get(owner, {}):
+                raise ModuleError(path, line, f"undeclared dependency {name}")
+            child = self.packages.edges[owner][name]
+            return self.packages.entries[child], child
+        if ('\\' in rel or ':' in rel or '\0' in rel or not rel.endswith('.uf')
+                or rel.startswith('/') or any(p in ('', '.', '..') for p in rel.split('/'))):
+            raise ModuleError(path, line, 'expected a relative .uf path below this directory')
+        child = (path.parent / rel).resolve()
+        if not child.is_relative_to(path.parent) or child.suffix != '.uf':
+            raise ModuleError(path, line, "import outside package tree")
+        if owner != STD and (self.packages and self.packages.owner(child) != owner or
+                             find_root(child) != find_root(path)):
+            raise ModuleError(path, line, "use pkg: to cross a package boundary")
+        return child, owner
+
+    def visit(self, path, owner):
         if path in self.sources:
+            if owner != self.owners[path]:
+                raise ModuleError(path, 1, "inconsistent package owner")
             return
+        self.owners[path] = owner
+        self.aliases[path], self.imports[path] = {}, set()
+        self.headers[path] = 0
         if len(self.active) >= 64 or len(self.sources) + len(self.active) >= 256:
             raise ModuleError(path, 1, "module graph too large")
         self.active.append(path)
@@ -47,36 +89,68 @@ class Project:
         self.size += len(src)
         if self.size > 4_194_304:
             raise ModuleError(path, 1, "module sources exceed 4 Mi characters")
+        self.original[path] = src
+        ns = ""
         lines = src.split('\n')
         for i, line in enumerate(lines):
             if not line.strip() or line.lstrip().startswith(';'):
+                continue
+            if match := NAMESPACE.fullmatch(line):
+                if self.headers[path]:
+                    raise ModuleError(path, i+1, "namespace must precede imports and declarations")
+                ns = match[1]
+                self.headers[path] = i+1
+                lines[i] = line.replace("namespace", ";amespace", 1)
                 continue
             if not START.match(line):
                 break
             m = IMPORT.fullmatch(line)
             if not m:
                 raise ModuleError(path, i+1, 'expected import "path.uf";')
-            rel = m[1]
-            if ('\\' in rel or ':' in rel or '\0' in rel or not rel.endswith('.uf')
-                    or rel.startswith('/') or any(p in ('', '.', '..') for p in rel.split('/'))):
-                raise ModuleError(path, i+1, 'expected a relative .uf path below this directory')
-            child = (path.parent / rel).resolve()
-            if not child.is_relative_to(path.parent) or child.suffix != '.uf':
-                raise ModuleError(path, i+1, "import outside package tree")
+            rel, alias = m.groups()
+            child, child_owner = self.target(path, i+1, rel, owner)
             if child in self.active:
                 chain = self.active[self.active.index(child):] + [child]
                 raise ModuleError(path, i+1, "cyclic import: " + " -> ".join(p.name for p in chain))
             if child not in self.buffers and not child.is_file():
                 raise ModuleError(path, i+1, f"module not found: {rel}")
             self.edges[path, i] = child
-            self.visit(child)
+            self.visit(child, child_owner)
+            self.headers[path] = i+1
+            target = self.namespaces[child]
+            if target:
+                self.imports[path].add(target)
+            if alias:
+                if not target or alias in self.aliases[path]:
+                    raise ModuleError(path, i+1, "alias requires a namespace and a unique name")
+                self.aliases[path][alias] = target
             # Keep all code point and UTF-16 positions intact.
             lines[i] = line.replace('import', ';mport', 1)
+        if ns.split("::")[0] == "std" and owner != STD and not path.is_relative_to(STD):
+            raise ModuleError(path, 1, "reserved namespace std")
+        if self.packages and owner not in (STD, self.packages.root):
+            name = self.packages.manifests[owner]["name"]
+            if ns.split("::")[0] != name or (path == self.packages.entries[owner] and ns != name):
+                raise ModuleError(path, 1, f"dependency must use namespace {name}")
+        if ns and self.owners_by_ns.setdefault(ns, owner) != owner:
+            raise ModuleError(path, 1, f"namespace {ns} belongs to another package")
+        for alias, target in self.aliases[path].items():
+            if alias == ns or (alias in self.imports[path] and alias != target):
+                raise ModuleError(path, 1, f"ambiguous alias {alias}")
+        self.namespaces[path] = ns
         self.active.pop()
         text = '\n'.join(lines)
         if path != self.entry:
             try:
-                check(text)
+                root = check(text, tree=True)
+                if ns:
+                    exports = self.exports.setdefault(ns, {})
+                    for d in root.parts:
+                        item = d.parts[-1]
+                        if item.kind != "operatorDecl":
+                            for node in [item] + item.all("variant"):
+                                name = node.parts[0 if node.kind == "variant" else slot(node)]
+                                exports[name] = (path, access(d), node.kind)
             except (SyntaxError, ValueError) as exc:
                 m = SYNTAX.match(str(exc))
                 raise ModuleError(path, int(m[1]) if m else 1, str(exc)) from exc
@@ -98,8 +172,12 @@ class Project:
             return True
         path, mode = self.symbols[name]
         here = self.origin(offset)[0]
-        return (path == here or mode in ('internal','public') or
-                mode == 'package' and path.parent == here.parent)
+        if path == here:
+            return True
+        same = self.owners[path] == self.owners[here]
+        if not same:
+            return mode == "public" and self.namespaces[path] in self.imports[here]
+        return mode in ("internal", "public") or mode == "package" and path.parent == here.parent
 
     def require(self, name, offset):
         if not self.allowed(name, offset):
@@ -107,35 +185,5 @@ class Project:
             raise Unsupported(f"{mode} declaration {name} in {path.name} is not accessible")
 
     def validate(self, root, vm):
-        if len(self.paths) == 1:
-            return
-        for decl in root.parts:
-            item = decl.parts[-1]
-            vm.offset = item.offset
-            path = self.origin(item.offset)[0]
-            mode = access(decl)
-            if item.kind == 'constant':
-                names = [item.parts[item.parts.index('=')-1]]
-            elif item.kind == 'operatorDecl':
-                names = ['operator ' + item.parts[2]]
-            elif item.kind == 'alias' and item.parts[0] == 'distinct':
-                names = [item.parts[2]]
-            else:
-                names = [item.parts[1]]
-            names.extend(v.parts[0] for v in item.all('variant'))
-            for name in names:
-                if name == 'main' and path != self.entry:
-                    raise Unsupported('only the entry file can declare main')
-                pair = (path, mode)
-                if name in self.symbols and self.symbols[name] != pair:
-                    raise Unsupported(f"conflicting module declaration: {name}")
-                self.symbols[name] = pair
-
-        def types(node):
-            if node.kind in ('namedType', 'pattern'):
-                vm.offset = node.offset
-                self.require(node.parts[0], node.offset)
-            for child in node.parts:
-                if isinstance(child, Node):
-                    types(child)
-        types(root)
+        if len(self.paths) > 1 or self.namespaces[self.entry] or "::" in self.source:
+            bind(self, root, vm)

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RULES = {}
 LITERALS = set()
 PAIRS = {"(": ")", "[": "]", "{": "}"}
-BUILTINS = {"ID", "INT", "REAL", "STRING", "RESULT", "DOC", "FBEGIN", "FTEXT", "FEND"}
+BUILTINS = {"ID", "QID", "INT", "REAL", "STRING", "RESULT", "DOC", "FBEGIN", "FTEXT", "FEND"}
 references = set()
 
 
@@ -61,6 +61,7 @@ operators = sorted((s for s in LITERALS if not s.isalpha() and s != ">>"), key=l
 lexer = re.compile(
     r'(?P<skip>\s+)|(?P<end>;[^\r\n]*)|(?P<STRING>"(?:[^"\\\r\n]|\\["\\nrt{}])*")'
     r'|(?P<REAL>[0-9]+(?:\.[0-9]+(?:f32|f64)?|f32|f64))'
+    r'|(?P<QID>[a-zA-Z_][a-zA-Z_0-9]*(?:::[a-zA-Z_][a-zA-Z_0-9]*)+)'
     r'|(?P<INT>[0-9]+)|(?P<ID>[a-zA-Z_][a-zA-Z_0-9]*)'
     r'|(?P<op>' + '|'.join(map(re.escape, operators)) + ')'
 )

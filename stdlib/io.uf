@@ -1,0 +1,10 @@
+namespace std::io;
+
+public Result<Array<String>, String> readLines(String name) where {FileRead}
+    = match (readText(name)) {
+        Ok(text) => Ok(text.lines()),
+        Err(error) => Err(error)
+    };
+
+public Result<int, String> writeLines(String name, Array<String> lines) where {FileWrite}
+    = writeText(name, lines.join("\n"));

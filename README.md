@@ -6,6 +6,10 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 標準ライブラリとパッケージ
+
+`python3 unifer.py --locked examples/shop` は、同じ名前の関数を持つ二つのパッケージを別名で呼び分けます。標準の math、text、collections、io は必要なものだけを import します。[プロジェクトの作成、依存関係の管理と名前空間](docs/packages.md) に CLI とアクセス範囲をまとめています。
+
 ## テキストファイルの単語を集計する
 
 `python3 unifer.py --allow-read examples/words.txt --allow-write counts.txt examples/wordcount.uf` で、UTF-8 の入力を集計して counts.txt を新規作成します。既存ファイルは上書きできません。[Map、Set、文字列操作と読み書きの仕様](docs/values.md)を参照してください。
@@ -339,6 +343,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 
 | ファイル | 読みどころ |
 |---|---|
+| [shop/main.uf](examples/shop/main.uf) | 名前空間、ローカル依存、ロック、標準モジュール |
 | [wordcount.uf](examples/wordcount.uf) | Map、Set、UTF-8 の読み書き、文字列の分割と連結 |
 | [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |

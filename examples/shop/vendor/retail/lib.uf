@@ -1,0 +1,4 @@
+namespace retail;
+
+private int fee(int n) = n + 2;
+public int price(int n) = fee(n);

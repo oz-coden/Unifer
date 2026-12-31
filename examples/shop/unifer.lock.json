@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "packages": {
+    ".": {
+      "dependencies": {
+        "retail": {
+          "path": "vendor/retail",
+          "version": "1.0.0"
+        },
+        "wholesale": {
+          "path": "vendor/wholesale",
+          "version": "1.0.0"
+        }
+      },
+      "entry": "main.uf",
+      "name": "shop",
+      "version": "0.1.0"
+    },
+    "vendor/retail": {
+      "dependencies": {},
+      "entry": "lib.uf",
+      "name": "retail",
+      "version": "1.0.0"
+    },
+    "vendor/wholesale": {
+      "dependencies": {},
+      "entry": "lib.uf",
+      "name": "wholesale",
+      "version": "1.0.0"
+    }
+  },
+  "sha256": {
+    "std:collections": "ac924b2e721aa088ff374b15679fd494914bdcbf68e4bcd3eed4154dbccf025a",
+    "std:core": "26b57628536d19e02e7961d14a5cee8798b255ec7555cc2d59c4427371ad94b5",
+    "std:math": "d4e0dbfeb4afebc9863482aee87396e250368d7fd92811581786ff7d426fecf3",
+    "std:text": "b67800ed137107324c3f25a23e25d17fa31e36a4bbcd243b9ee2f3a092b515ee",
+    "vendor/retail/lib.uf": "6cb3341f39d2a8a42539560476ee2258427fccefb8a61bdcb6870d1c3bdccd25",
+    "vendor/wholesale/lib.uf": "d8a2c4c0d15a42893aa64dc818026bd5a3ec46eabe782cac94e4caf1744a2092"
+  }
+}
