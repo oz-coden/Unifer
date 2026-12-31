@@ -51,7 +51,7 @@ class Machine:
         self._started = False
         self.checked = frontend.AnalysisTables()
         self.plans, self.blocks = {}, {}
-        self.groups, self.effects = {}, {}
+        self.groups, self.effects, self.effect_reports = {}, {}, {}
         self.globals, self.functions, self.aliases = {}, {}, {}
         self.enums, self.tags = {}, {}
         self.offset = 0
@@ -122,6 +122,14 @@ class Machine:
                 print(f"FAIL {name}  {pos}  {exc}")
         print(f"{len(cases) - failures} passed, {failures} failed")
         return failures == 0
+
+    def inspect_effects(self):
+        """Resolve and check effects without evaluating constants or requiring a host."""
+        if self._started:
+            self._reset_program()
+        root = check(self.source, tree=True)
+        frontend.check_effects(self.resolve(root))
+        return self.effect_reports
 
     def prepare(self):
         """Check the complete source before choosing an execution or export root."""

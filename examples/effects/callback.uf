@@ -1,0 +1,17 @@
+int divide(int n) = 12 // n;
+
+int logged(int n) {
+    println(n);
+    return divide(n);
+}
+
+int recover((int) -> int f, int n) where {effectOf(f)} =
+    (try f(n)).orElse(-1);
+
+int quiet(int n) where {} = recover(divide, n);
+int report(int n) where {Console} = recover(logged, n);
+
+void main() {
+    println(quiet(0));
+    println(report(0));
+}

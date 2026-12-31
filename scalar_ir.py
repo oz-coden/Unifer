@@ -1,6 +1,6 @@
 """Build the portable scalar or extended typed program before target code generation."""
 from diagnostics import Unsupported
-from class_ir import lower_classes
+from class_ir import lower_classes, needs_specialization
 from ir_schema import FORMAT, validate
 from lowering import Lower
 import npm_bridge
@@ -35,7 +35,7 @@ def lower(vm, target="typed", *, exports=()):
         # Overload resolution is static. Compile each selected signature on
         # demand, keeping the public JS namespace unambiguous.
         concrete = [n for n, f in vm.functions.items()
-                    if not f.get("typeParams") and len(vm.groups[n]) == 1 and not n.startswith("operator ")]
+                    if not needs_specialization(f) and len(vm.groups[n]) == 1 and not n.startswith("operator ")]
         ids = {name: i for i, name in enumerate(exports if library else concrete)}
         if library:
             if len(ids) != len(exports) or ids.keys() - set(concrete) or "main" in ids:

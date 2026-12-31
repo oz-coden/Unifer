@@ -6,6 +6,31 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 0.52.0 の変更点
+
+**効果の発生元を追跡できます。** [コールバックの例](examples/effects/callback.uf)では、同じ関数でゼロ除算を処理しても、渡す関数によって出力の有無が変わります。
+
+```sh
+python3 unifer.py --explain-effects examples/effects/callback.uf
+python3 unifer.py --explain-effects examples/npm/heading-ids
+```
+
+1 つ目の例で、位置情報を省いた抜粋を示します。
+
+```text
+quiet {}
+  caught DivisionByZero: recover -> try -> f -> divide -> // divisor
+report {Console}
+  Console: recover -> try -> f -> logged -> println
+  caught DivisionByZero: recover -> try -> f -> logged -> divide -> // divisor
+```
+
+`quiet` も `report` も失敗時に -1 を返します。`report` では割り算の前に入力を表示するため、Console が外に伝わります。`report` を `where {}` に変更すると、通常の検査でも許可されていない Console の経路と各式の位置が表示されます。
+
+2 つ目の例では、見出しを処理する `headingIds` から `fold`、`insert` を通じて npm の `kebabCase` を呼ぶ経路を確認できます。効果の表示には npm パッケージのインストールは不要です。
+
+型引数のない高階関数でも、渡す関数が静的に決まる場合は呼び出しごとにコードを生成できます。上のコールバック例は JS と C99 でも実行できます。関数を受け取るヘルパーは変換先で内部関数になり、npm ライブラリの公開関数には指定できません。
+
 ## 0.51.0 の変更点
 
 **Unifer の関数を既存の TypeScript プロジェクトから使えます。** [ライブラリの作成と利用](docs/packages.md#npm-ライブラリの作成)に、公開範囲と型の制約、別のプロジェクトから検査する手順をまとめています。
@@ -592,6 +617,10 @@ main {Console}
 ```
 
 `--effects` はプログラムを実行せず、各関数・メソッド・コンストラクタの本体から伝播し得る効果を表示します。通常実行と `--check` でも宣言した上限を検査します。上限を省略すると推論だけを行います。
+
+`--explain-effects` では、外へ伝わる効果と `try` が処理する失敗（`caught`）を分け、それぞれの種類ごとに代表的な経路を 1 本示します。呼び出し側から発生元の順に、ファイル、行、列を表示します。複数の候補があるときは最短の経路を優先します。実際に通る分岐や実行回数は確定しません。
+
+効果の表示だけを指定した場合、定数の初期化を省略し、通信ホストの設定も要求しません。初期化やホストの要件を含む検査には `--check` を使用してください。例として `python3 unifer.py --explain-effects examples/tasks.uf` では、`spawn` による Network と、`try await` で処理する NetworkError、PermissionDenied を別々に確認できます。
 
 - divide は除数が 0 かもしれません。checked は入口で非ゼロを要求するため本体の失敗はありません。証明できない事前条件の責任は呼び出し側に残ります。
 - main は try で失敗を捕捉します。println による Console は消えません。`where {Failure}` でも出力は許されません。

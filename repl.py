@@ -93,7 +93,6 @@ class Session:
             if declaration and not binding:
                 self.declarations = declarations
                 return
-            analysis.callbacks = set()
             effects = analysis.visit(binding or entry, set())
             if query == ":type":
                 return str(typ) if typ is not None else "?"

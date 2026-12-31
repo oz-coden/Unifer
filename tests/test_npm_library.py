@@ -91,6 +91,20 @@ class Libraries(unittest.TestCase):
         self.assertIn("pkg install", self.cli("--build-lib", "dist", ".", ok=False))
         self.assertFalse(self.output.exists())
 
+    def test_callback_effects_in_export_metadata(self):
+        vm = self.checked("""int noisy(int n) {
+    println(n);
+    return 1 // n;
+}
+int guard((int) -> int f, int n) = (try f(n)).orElse(0);
+int answer(int n) where {Console} = guard(noisy, n);""")
+        manifest, module = npm_library.prepare(vm)
+        self.assertEqual(manifest["unifer"]["effects"], {"answer": ["Console"]})
+        self.assertIn("(n: bigint) => bigint", module)
+        self.assertNotIn("as guard }", module)
+        self.assertNotIn("as noisy }", module)
+        self.assertNotIn("caught DivisionByZero", module)
+
     def test_library_names(self):
         for exports in ([], ["answer", "answer"], ["main"], ["then"], ["default"], ["x.y"], [None]):
             with self.subTest(exports=exports), self.assertRaises(PackageError):
@@ -142,7 +156,9 @@ private bool inner(String key) = await ext.contains(key);
 bool answer(String label) = inner(label);""", npm=npm)
         manifest, source = npm_library.prepare(vm)
         self.assertEqual(manifest["dependencies"], {"example": "1.2.3"})
-        self.assertIn("Npm", manifest["unifer"]["effects"]["answer"])
+        self.assertEqual(["Npm"], manifest["unifer"]["effects"]["answer"])
+        steps = dict(vm.effect_reports["answer"].escaping)["Npm"]
+        self.assertEqual([step.label for step in steps], ["inner", "await", "npm::example::contains"])
         self.assertIn("(label: string) => Promise<boolean>", source)
 
     def test_no_unpinned_dependency(self):

@@ -8,6 +8,12 @@ from type_model import Nominal, Signature, base, typename, substitute
 import ir_types
 
 
+def needs_specialization(fn):
+    """Public IR parameters are data. Bind callbacks at each concrete call site."""
+    return fn.get("typeParams") is not None or any(
+        isinstance(typename(p.get("type")), Signature) for p in inputs(fn))
+
+
 class Classes:
     def __init__(self, vm, ids, extra, available=None):
         self.vm, self.ids, self.extra = vm, ids, extra
@@ -334,17 +340,17 @@ class ClassLower(Lower):
             self.finish(target)
             src = target
 
-    def generic_call(self, fn, site, labels, args):
+    def specialized_call(self, fn, site, labels, args):
         bindings = self.arguments_at(site)
-        if not bindings or "..." in labels:
+        if (fn.get("typeParams") and not bindings) or "..." in labels:
             self.reject("unresolved generic call or spread")
         for t in bindings.values():
             if not self.allowed(self.ctx.normalize(t)):
                 self.reject(f"type argument {t}")
-        callbacks, values = self.bind_callbacks(fn, bindings, labels, args)
+        callbacks, values = self.bind_callbacks(fn, bindings, labels, args, partial=True)
         return self.ctx.function(fn, bindings, labels, callbacks), values
 
-    def bind_callbacks(self, fn, bindings, labels, args):
+    def bind_callbacks(self, fn, bindings, labels, args, *, partial=False):
         params = inputs(fn)
         names = [p.parts[1] for p in params]
         given = self.vm.bind_args(fn.parts[1], names, list(zip(labels, args)))
@@ -356,7 +362,7 @@ class ClassLower(Lower):
                 index, closed = self.callback(arg, expected)
                 callbacks[name] = (index, tuple(self.types[r] for r in closed))
                 values.extend(closed)
-            elif type(arg) is int:
+            elif type(arg) is int or (partial and arg is None):
                 values.append(arg)
             else:
                 self.reject("expected a value argument")
@@ -459,15 +465,19 @@ class ClassLower(Lower):
         params = inputs(self.vm.functions[name])
         if len(params) != len(values) or any(r is not None and type(r) is not int for r in values):
             self.reject("partial arguments")
+        types = [self.ctx.normalize(typename(p.get("type"))) for p in params]
+        ret = self.ctx.normalize(typename(self.vm.functions[name].get("type")))
+        return self.lift_partial(self.function_id(name), types, ret, values)
+
+    def lift_partial(self, target, params, ret, values):
         holes = [i for i, r in enumerate(values) if r is None]
         bound = [i for i, r in enumerate(values) if r is not None]
         order = holes + bound
-        types = [self.ctx.normalize(typename(params[i].get("type"))) for i in order]
-        ret = self.ctx.normalize(typename(self.vm.functions[name].get("type")))
+        types = [params[i] for i in order]
         if ret == "void":
             self.reject("void partial")
         dest = len(types)
-        code = [["call", dest, self.function_id(name), *(order.index(i) for i in range(dest))], ["return", dest]]
+        code = [["call", dest, target, *(order.index(i) for i in range(dest))], ["return", dest]]
         index = len(self.ids) + len(self.extra)
         self.extra.append(dict(name=f"@partial{index}", params=dest, returns=ret,
                                types=types + [ret], code=code))
@@ -550,8 +560,8 @@ class ClassLower(Lower):
         elif op == "load" and isinstance(self.locals.get(data), tuple):
             callees[dst] = self.locals[data]
         elif (op in ("global", "load") and data not in self.locals and data in self.vm.functions
-              and self.vm.functions[data].get("typeParams")):
-            callees[dst] = ("generic", self.vm.functions[data])
+              and needs_specialization(self.vm.functions[data])):
+            callees[dst] = ("specialize", self.vm.functions[data])
         elif op == "constructor" and data[0] in self.obj.decls:
             callees[dst] = ("class", *data)
         elif op in ("construct", "construct_with"):
@@ -671,7 +681,7 @@ class ClassLower(Lower):
         # those of the enclosing call, even when both use the name T.
         for pos, r in enumerate(args[1:]):
             ref = callees.get(r)
-            if isinstance(ref, tuple) and ref[0] == "generic":
+            if isinstance(ref, tuple) and ref[0] == "specialize":
                 site = data[0]
                 nodes = Builder.arguments(site.get("arguments") or site)
                 bindings = self.arguments_at(nodes[pos].get("expr"))
@@ -680,10 +690,17 @@ class ClassLower(Lower):
                 labels = (None,) * len(inputs(ref[1]))
                 index = self.ctx.function(ref[1], bindings, labels, {})
                 callees[r] = ("bound", index, [])
-        if isinstance(target, tuple) and target[0] == "generic":
+        if isinstance(target, tuple) and target[0] == "specialize":
             values = [regs.get(r, callees.get(r)) for r in args[1:]]
-            index, values = self.generic_call(target[1], data[0], data[1], values)
-            self.code.append(["call", register(), index, *values])
+            index, values = self.specialized_call(target[1], data[0], data[1], values)
+            if None in values:
+                # Callback captures already occupy slots in the specialized signature.
+                fn = self.extra[index - len(self.ids)]
+                if fn is None:
+                    self.reject("recursive partial specialization")
+                regs[dst] = self.lift_partial(index, fn["types"][:fn["params"]], fn["returns"], values)
+            else:
+                self.code.append(["call", register(), index, *values])
             return True
         if isinstance(target, tuple) and target[0] == "bound":
             if any(data[1]) or any(r not in regs for r in args[1:]):

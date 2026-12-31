@@ -119,8 +119,8 @@ int identity(int x) where {} = x;
 | Failure | MathError、SystemError、ContractError、FormatError、IndexOutOfBounds |
 | MathError | DivisionByZero、Overflow、DomainError |
 | SystemError | FileNotFound、PermissionDenied、NetworkError |
-| ContractError | PreconditionViolation、PostconditionViolation、InvariantViolation、ConstraintViolation |
-| SideEffect | IO、Network、Random、Clock |
+| ContractError | AssertionError、PreconditionViolation、PostconditionViolation、InvariantViolation、ConstraintViolation |
+| SideEffect | IO、Network、Random、Clock、Npm |
 | IO | FileRead、FileWrite、Console |
 
 FileRead は読み取りそのもの、FileNotFound は読み取りが失敗する可能性を表します。try で失敗を捕捉しても FileRead は残ります。SystemError は言語が報告できる失敗を扱います。

@@ -51,9 +51,9 @@ class Checker:
         self.generic = set()
         self.comparable = set()
 
-    def fail(self, node, message):
+    def fail(self, node, message, *, evidence=()):
         self.vm.offset = node.offset
-        raise StaticError(message)
+        raise StaticError(message, evidence=evidence)
 
     def accessible(self, node, key):
         if self.vm.project:
@@ -470,6 +470,9 @@ class Checker:
                 self.require(default, typ, self.infer(default, env, typ))
             elif optional:
                 self.fail(p, "required parameter after default")
+            # Retain the formal's identity through aliases, composition and joins.
+            if isinstance(typ, Signature):
+                typ = Signature(typ.inputs, typ.output, p)
             env[key] = typ
 
     def function(self, fn, scope):

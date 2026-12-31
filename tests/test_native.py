@@ -80,6 +80,26 @@ class Execution(unittest.TestCase):
                 path = EXAMPLES / (name + ".uf")
                 self.compare(Machine.from_file(path), Machine.from_file(path, engine="ast"))
 
+    def test_callback_with_caught_failure(self):
+        source = """int noisy(int n) {
+    println(n);
+    return 12 // n;
+}
+int recover((int) -> int f, int n) = (try f(n)).orElse(-1);
+int fallback((int) -> int f = noisy) = recover(f, 0);
+void main() {
+    auto alias = noisy;
+    auto partial = recover(alias, _);
+    println(partial(0));
+    println(fallback());
+    int bias = 2;
+    auto add = recover((int n) => noisy(n + bias), _);
+    println(add(1));
+}"""
+        vm = Machine(source)
+        self.compare(vm, Machine(source, engine="ast"))
+        self.assertEqual(vm.effects["main"], ["Console"])
+
     def test_closures_and_failure_cleanup(self):
         source = '''int sum(int bias) {
     auto xs = [1, 2, 3].map(i => bias + i);

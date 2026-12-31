@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from effect_flow import diagnostic, listing
 from diagnostics import Fault, Unsupported, StaticError
 from modules import ModuleError, SYNTAX
 from packages import PackageError, command
@@ -53,6 +54,8 @@ def main(Machine, display):
                              help="export checked program as " + description)
     cli.add_argument("--emit-ir", action="store_true", help="list checked expression IR without running main")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
+    cli.add_argument("--explain-effects", action="store_true",
+                     help="trace inferred effects and failures handled by try to source locations")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
     runners = cli.add_mutually_exclusive_group()
@@ -65,6 +68,7 @@ def main(Machine, display):
     hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
+    args.effects = args.effects or args.explain_effects
     if args.build_lib is not None:
         args.target = "library"
         if args.responses or args.allow_url or args.allow_list or args.allow_read or args.allow_write:
@@ -95,7 +99,7 @@ def main(Machine, display):
     if args.emit_ir and (not args.file or args.engine != "ir"):
         cli.error("--emit-ir requires a file and the ir engine")
     if not args.file and (args.check or args.effects):
-        cli.error("--check and --effects require a file")
+        cli.error("--check, --effects and --explain-effects require a file")
     try:
         host = (fixture_host(args.responses) if args.responses else
                 https_host(args.allow_url) if args.allow_url else None)
@@ -144,7 +148,10 @@ def main(Machine, display):
                 _, source = npm_library.prepare(machine, typed=args.target == "ts")
                 sys.stdout.buffer.write((source + "\n").encode("utf-8"))
             return
-        machine.run(args.check or args.effects or args.emit_ir or args.target is not None)
+        if args.effects and not (args.check or args.emit_ir):
+            machine.inspect_effects()
+        else:
+            machine.run(args.check or args.emit_ir or args.target is not None)
         if args.target:
             import json
             import scalar_ir
@@ -192,8 +199,9 @@ def main(Machine, display):
             for line in machine.ir_listing():
                 print(line)
         if args.effects:
-            for name, effects in machine.effects.items():
-                print(name, "{" + ", ".join(effects) + "}")
+            position = machine.project.describe if args.explain_effects else None
+            for line in listing(machine.effect_reports, position):
+                print(line)
     except (PackageError, ModuleError) as exc:
         sys.exit(str(exc))
     except SyntaxError as exc:
@@ -205,7 +213,8 @@ def main(Machine, display):
     except (OSError, UnicodeError) as exc:
         sys.exit(f"{args.file}: {exc}")
     except StaticError as exc:
-        sys.exit(f"{machine.project.describe(machine.offset)}: type error: {exc}")
+        message = diagnostic(exc, machine.project.describe)
+        sys.exit(f"{machine.project.describe(machine.offset)}: type error: {message}")
     except Unsupported as exc:
         sys.exit(f"{machine.project.describe(machine.offset)}: unsupported or invalid: {exc}")
     except (Fault, ArithmeticError, ValueError, TypeError, LookupError,

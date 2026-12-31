@@ -10,3 +10,7 @@ class Unsupported(Exception):
 
 class StaticError(Unsupported):
     """A source error diagnosed before evaluation."""
+
+    def __init__(self, message, *, evidence=()):
+        super().__init__(message)
+        self.evidence = evidence

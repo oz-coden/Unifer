@@ -151,6 +151,8 @@ def check_effects(checker):
     checker.finish_arguments()
     analysis = Effects(checker)
     analysis.public_effects = analysis.run()
+    checker.vm.effects = analysis.public_effects
+    checker.vm.effect_reports = MappingProxyType(analysis.public_reports)
     return analysis
 
 
@@ -159,7 +161,6 @@ def analyze(vm, root, checker, entry=None):
     vm.checked.lazy_items.update({site: typ.item for site, typ in checker.suffix_types.items()
                             if isinstance(typ, Applied) and typ.name in ("Stream", "Sequence")})
     mark_tail_calls(checker, root)
-    vm.effects = analysis.public_effects
     vm.checked = vm.checked.snapshot(checker)
     prepare_constants(vm, root, entry)
     if vm.engine == "ir":

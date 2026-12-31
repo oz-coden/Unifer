@@ -399,6 +399,10 @@ class Lower:
                 continue
             if op == "result":
                 bound = callees.get(ins.inputs[0])
+                if self.typed and isinstance(bound, str) and bound in self.available:
+                    # A named function kept in a local or used as a default
+                    # is a closure without captures.
+                    bound = ("bound", self.function_id(bound), [])
                 if self.typed and isinstance(bound, tuple) and bound[0] == "closure":
                     params, _ = bound[1]
                     if any(t is None for _, t in params):
