@@ -43,7 +43,12 @@ def blocks(code):
 def class_statement(op, dst, args, suspended):
     if op == "guard":
         return f"if (!r{args[0]}) throw new Error({string(args[1])});"
-    if op == "instance":
+    if op == "variantIs":
+        value = f"layout(r{args[0]}).kind === {string(args[1])}"
+    elif op == "variantField":
+        return (f"requireKind(r{args[0]}, [{string(args[1])}]); "
+                f"r{dst} = slot(r{args[0]}, {args[2]});")
+    elif op == "instance":
         fields = ", ".join(f"r{r}" for r in args[1:])
         value = f"instance({string(args[0])}, [{fields}])"
     elif op == "slot":
@@ -130,6 +135,7 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
     if web:
         import web_ops
         import web_runtime
+        import web_numeric
         if op in web_ops.LAZY_OPS + web_ops.LAZY_CALLBACKS + ("memo.new", "memo.call"):
             return pipeline_statement(op, dst, args, raw, funcs, typed)
         if op in web_ops.PARALLEL:
@@ -182,6 +188,14 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
             if method.result == "option":
                 return f"r{dst} = npmOption({call}, {string(shape[1])});"
             return f"r{dst} = checked({call}, {string(shape)});"
+        if op in web_numeric.OPS:
+            expr = web_numeric.emit(op, args, raw[dst])
+            return f"r{dst} = {expr};"
+        if op == "attempt":
+            params = "".join(f", r{r}" for r in args[1:])
+            prefix = "await " if args[0] in suspended else ""
+            return (f"try {{ r{dst} = ok({prefix}f{args[0]}(depth + 1{params})); }} "
+                    f"catch (e) {{ r{dst} = err(failure(e)); }}")
         if op in web_ops.CLASS_OPS:
             return class_statement(op, dst, args, suspended)
         if web_ops.handles(op) or op in COMPARE:
@@ -269,7 +283,7 @@ def emit(program, *, typed=True, npm=None, _worker=None):
 
     write = ann("(line: string) => void")
     lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
-             *([web_runtime.helpers(typed, bool(classes), public=_worker is None)] if web else []),
+             *([web_runtime.helpers(typed, bool(classes), public=_worker is None, precision=program.get("precision", 34))] if web else []),
              ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line)) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
     targets = {}
@@ -343,6 +357,9 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         ret = returns(public_types.get(result_type, names[result_type]))
         checks = [f"arguments.length !== {n}"]
         copies = []
+        natural = fn.get("naturals", [])
+        if not isinstance(natural, list) or any(type(j) is not int or not 0 <= j < n or types[j] != "bigint" for j in natural):
+            raise ValueError("invalid natural parameter")
         for j, typ in enumerate(types[:n]):
             if typ == "Instance":
                 kinds = string(dialect.kinds(fn["types"][j]))
@@ -352,6 +369,7 @@ def emit(program, *, typed=True, npm=None, _worker=None):
                 copies.append(f"      r{j} = checked(r{j}, {shape});")
             else:
                 checks.append(f'typeof r{j} !== "{typ}"')
+        checks.extend(f"r{j} < 0n" for j in natural)
         args = "".join(f", r{j}" for j in range(n))
         result = ("await " if prefix else "") + f"f{i}(0{args})"
         if typed and result_type in classes:

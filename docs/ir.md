@@ -209,9 +209,31 @@ console.log(program.remainder(-12n, -5n)); // 3n
 run(line => console.log(line));
 ```
 
-- インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
+- インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のない、オーバーロードしていないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
-- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py、npm_lodash.json、npm_validator.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、web_numeric.py、npm_bridge.py、npm_lodash.json、npm_validator.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+
+### Web の数値と関数呼び出し
+
+```sh
+python3 unifer.py --emit-js examples/web/scoreboard.uf > scoreboard.mjs
+```
+
+```js
+import {createProgram, formatValue, makeNumber} from "./scoreboard.mjs";
+
+const game = createProgram();
+console.log(game.report(36n, 24n));                    // Black wins by 12
+console.log(formatValue(game.blackShare(1n, 2n)));      // 1/3
+console.log(formatValue(game.percent(makeNumber("rat", 1n, 8n)))); // 12.5
+```
+
+- int は bigint です。rat、real、f32、f64 は型を保持した不変値です。JavaScript から渡す値は同じ生成モジュールの makeNumber に型名、分子、必要なら分母を指定して作ります。分母を省略すると 1 になります。通常の number やフィールドを模倣したオブジェクトは公開関数の引数検査で拒否されます。
+- 算術演算は分子と分母を多倍長整数で処理します。rat は約分し、real は指定された十進精度（既定 34 桁）、f32 と f64 は各形式の有効桁数で丸めます。等距離なら偶数側を採用します。数値同士の == は値、=== は型と値を比較します。pi は変換時の精度で埋め込み、sqrt と approxEqual は生成先で評価します。
+- Web の数値対応はスカラー中心です。実数や有理数の配列、任意の数値型と標準ライブラリの全組み合わせには対応していません。極端な指数、負のゼロ、指数表示の末尾のゼロについて、インタプリタと同じ表現は保証しません。大きなべき乗には実行環境のメモリと BigInt の上限が適用されます。
+- Unifer の呼び出しでは型検査で選ばれたオーバーロードを使い、明示された引数を記述順に一度ずつ評価します。省略された引数の既定値は宣言順に評価します。JavaScript の公開関数は全引数を位置順に取ります。オーバーロードや既定値を JavaScript から使う場合は、呼び出しを包む一意な名前の関数を定義してください。
+- 対応する型の範囲で、型を文脈で決める new、透過的な型エイリアス、スカラー定数、int を基底とする distinct type、固定長が分かる配列の引数展開を使えます。ローカル関数やブロック形式のラムダは捕捉した値を内部関数の引数に変換します。再帰するローカル関数、ジェネリックなローカル関数、ローカル関数の既定引数や契約には制限があります。
+- 独自 enum の値は各ケースのフィールド型を保持します。ガードのない match でフィールドを取り出せます。JavaScript からは生成モジュール内の関数が返した値を渡します。ケース名が同じ構造のオブジェクトを渡しても型検査は通りません。
 
 ### 遅延列と並列処理
 
@@ -268,13 +290,15 @@ u.last("猫🐾");                  // "🐾"
 - Range の JavaScript 表現は `{start, stop, step}` です。各値は bigint で、stop は範囲に含まず、step は 0 以外です。生成 HTML の入力欄では Unifer の範囲式に合わせ、終点を含む `[始点, 終点, 歩幅]` を指定します。
 - クラスの配列、入れ子のクラス配列、Option に入ったインスタンスは、モジュールが保持する型情報を使って検査します。たとえば `Array<Box<int>>` には同じモジュールが生成した該当型の値を渡してください。同じフィールドを持つ JavaScript のオブジェクトは拒否されます。
 - foreach は基本型の配列、Range、有限の Sequence で使えます。Web では本体に単純な束縛、式文、値の破棄を記述できます。
-- 固定長の配列引数、実数は Web 変換の対象外です。トップレベルの事前条件と事後条件は、変換可能な式ならクラス宣言がなくても検査します。
+- 公開関数の固定長配列引数は Web 変換の対象外です。トップレベルの事前条件と事後条件は、変換可能な式ならクラス宣言がなくても検査します。
 
 ### Web での JSON と Result
 
 [得点の例](../examples/web_scores.uf)で parseJson、toJson、Result の分岐を試せます。生成モジュールは JSON の整数を bigint として読み、整数と小数を区別します。重複キー、対応のないサロゲート、構文エラーは `Err(InvalidJson)` になります。Json は get、at、asArray、asString、asBool、asInt、isNull に対応します。小数部を持つ値を asInt で取得すると None を返します。asRat は対象外です。
 
-Result はエラー型が String で、成功型が int、bool、String、Json またはその一次元配列の場合に対応します。isOk、isErr、map、flatMap、String を返す mapError、orElse、ガードなしの Ok と Err による match が使えます。toJson はこれらの成功型、基本型の二次元配列、Web で扱える文字列キーの Map などを受け取ります。
+Result はエラー型が String または Failure の場合に対応します。成功型にはスカラー値、Json、基本型の配列、クラスやタプルなどを使えます。isOk、isErr、map、flatMap、String を返す mapError、orElse、ガードなしの Ok と Err による match に対応します。toJson は int、bool、String、Json、これらの一次元配列、基本型の二次元配列、Web で扱える文字列キーの Map が対象です。
+
+`try expr` は検査済みの式を内部関数に変換し、成功した値を Ok、ゼロ除算、範囲外アクセス、制約違反などの Unifer の失敗を Err として返します。捕捉対象外の JavaScript の例外は呼び出し元に伝わります。
 
 
 Web 向けの直接変換と `--emit-web-ir-json` は `unifer.web/1` を使用します。スカラー IR と命令の検証を共有し、Web 固有の型、メソッドの引数、コールバックの署名も検査します。functions の先頭 public 個が公開関数です。後続の関数にはラムダ本体を格納し、外側のスコープから参照する値を通常の引数に続けて渡します。C99 向けには従来どおり `--emit-ir-json` で `unifer.scalar/1` を生成してください。
@@ -368,8 +392,8 @@ u.finalScore([42n, 75n, 95n]);  // 95n
 
 - 変換時に型検査で確定した型引数を使います。`wrap(value)` のような推論と `wrap<String>(value)` のような明示指定に対応します。Web IR では `@Box<int>` と `@Box<String>` に別々のフィールド型と継承関係を記録します。継承の各段階で型変数を置き換え、到達可能な実装が揃ってから呼び出し先の網羅性を検査します。
 - ジェネリック関数は必要な組み合わせごとに内部関数を生成します。引数の渡し方やコールバックが同じなら生成した関数を再利用し、ラムダが捕捉した値は毎回渡します。[generics.uf](../examples/generics.uf) の apply、twice、last と位置引数の部分適用も試せます。
-- JavaScript や TypeScript に公開する入口は、型引数のないトップレベル関数です。たとえば `Box<int> intBox(int value) = wrap(value);` を定義すると、生成先から `intBox` を呼び出せます。生成後に任意の型で `wrap<T>` を呼び出すことはできません。
-- 型引数と演算は Web IR が扱える範囲に限ります。`Box<Array<int>>` は扱えますが、実数、任意の関数値を引数とする外部 API、部分適用したコンストラクタ、再帰的なコンストラクタ、例外処理は対象外です。
+- JavaScript や TypeScript に公開する入口は、型引数のない、オーバーロードしていないトップレベル関数です。たとえば `Box<int> intBox(int value) = wrap(value);` を定義すると、生成先から `intBox` を呼び出せます。生成後に任意の型で `wrap<T>` を呼び出すことはできません。
+- 型引数と演算は Web IR が扱える範囲に限ります。`Box<Array<int>>` は扱えますが、任意の関数値を引数とする外部 API、再帰的なコンストラクタは対象外です。非ジェネリックなコンストラクタには位置引数での部分適用も使えます。
 
 Web IR は検査済みのプログラムを移すための形式です。外部から入手した IR や生成コードは、実行前に内容を確認してください。
 

@@ -1,4 +1,6 @@
 """Lower the checked scalar and Web subsets to self-contained, numbered instructions."""
+from fractions import Fraction
+import numeric
 from ir_c import FORMAT, validate
 from objects import Unsupported
 from typecheck import Applied, Nominal, Product, Signature, typename
@@ -55,6 +57,8 @@ class Lower:
                     return "None"
                 if typ.name == "Option":
                     return f"Option<{self.normalize(typ.args[0])}>"
+                if typ.name == "Result":
+                    return "Result<" + ", ".join(str(self.normalize(t)) for t in typ.args) + ">"
                 return str(typ)
         return typ
 
@@ -65,9 +69,27 @@ class Lower:
         self.types.append(typ)
         return len(self.types) - 1
 
+    def number_literal(self, target, value):
+        ratio = Fraction(value)
+        self.code.append(["num", target, self.types[target], str(ratio.numerator), str(ratio.denominator)])
+
+    def constant(self, value):
+        if numeric.KINDS.get(type(value)) in web_ops.NUMBERS:
+            dest = self.reg(numeric.KINDS[type(value)])
+            self.number_literal(dest, value)
+            return dest
+        typ = {str: "String", bool: "bool", int: "int"}.get(type(value))
+        if typ is None:
+            self.reject("unsupported constant type")
+        dest = self.reg(typ)
+        self.code.append(["text", dest, value] if typ == "String" else ["const", dest, str(int(value))])
+        return dest
+
     def free_names(self, plan):
         names = {i.data for i in plan.code if i.op == "load"}
         for ins in plan.code:
+            if ins.op == "try" and id(ins.data) in self.vm.plans:
+                names.update(self.free_names(self.vm.plans[id(ins.data)]))
             if ins.op == "match":
                 for _, slots, _, body in ins.data:
                     if id(body) in self.vm.plans:
@@ -92,12 +114,16 @@ class Lower:
         if not isinstance(value, tuple) or value[0] != "closure":
             self.reject("expected a named function or expression lambda")
         params, body = value[1]
-        if body.kind != "expr" or id(body) not in self.vm.plans:
-            self.reject("lambda block")
-        plan = self.vm.plans[id(body)]
         child = self.lambda_scope()
         names = [name for name, _ in params]
-        free = self.free_names(plan) - set(names)
+        if body.kind == "block":
+            plan = None
+            free = set(self.locals) - set(names)
+        else:
+            plan = self.vm.plans.get(id(body))
+            if not plan:
+                self.reject("unchecked callback")
+            free = self.free_names(plan) - set(names)
         captures = [name for name in self.locals if name in free]
         if len(names) != len(expected):
             self.reject("callback arity")
@@ -107,10 +133,14 @@ class Lower:
         for name in captures:
             self.capture(child, name, closed)
         child.params = len(child.types)
-        reg = child.expression(plan)
-        if reg is None:
-            self.reject("void callback")
-        child.code.append(["return", reg])
+        if plan:
+            reg = child.expression(plan)
+            child.code.append(["return", reg])
+        else:
+            child.lower_block(self.vm.blocks[id(body)])
+            reg = child.code[-1][1]
+        if type(reg) is not int:
+            self.reject("expected a data result from callback")
         idx = len(self.ids) + len(self.extra)
         self.extra.append(dict(name=f"@lambda{idx}", params=child.params, returns=child.types[reg],
                                types=child.types, code=child.code))
@@ -162,7 +192,7 @@ class Lower:
                 if self.web and web_ops.is_result(typ) and callee != "toString":
                     op = "result." + callee
                     if op in web_ops.RESULT_CALLBACKS:
-                        item = "String" if callee == "mapError" else web_ops.primary(typ)
+                        item = web_ops.error_type(typ) if callee == "mapError" else web_ops.primary(typ)
                         idx, closed = self.callback(args[0], [item])
                         self.code.append([op, dest, idx, *receiver, *closed])
                     else:
@@ -230,6 +260,8 @@ class Lower:
             self.reject("function argument")
         elif self.web and callee == "Some" and callee not in self.ids:
             self.code.append(["some", dest, *args])
+        elif self.web and callee in web_ops.NUMBERS and callee not in self.ids:
+            self.code.append(["convertNumber", dest, callee, *args])
         elif self.web and callee in web_ops.STANDARD and callee not in self.ids:
             self.code.append(["display" if callee == "toString" else callee, dest, *args])
         elif callee == "println":
@@ -251,7 +283,7 @@ class Lower:
             tags = ("Ok", "Err")
             test = "result.isOk"
             fields = {"Ok": (web_ops.primary(typ), "result.okValue"),
-                      "Err": ("String", "result.errValue")}
+                      "Err": (web_ops.error_type(typ), "result.errValue")}
         else:
             self.reject("expected Option or Result")
         cases = {tag: (slots, body) for tag, slots, _, body in arms}
@@ -314,6 +346,10 @@ class Lower:
             if self.web and op == "call" and callees.get(ins.inputs[0]) == "memoize" and "memoize" not in self.ids:
                 callees[dst] = self.memo(plan.types[dst], [regs.get(r, callees.get(r)) for r in ins.inputs[1:]])
                 continue
+            if self.web and op == "load" and data == "pi" and data not in self.locals and data not in self.ids:
+                regs[dst] = self.reg("real")
+                self.number_literal(regs[dst], numeric.pi(self.vm.context.prec))
+                continue
             if op == "load" and data not in self.locals:
                 if (data not in self.ids and data != "println" and
                         not (self.web and data in ("generate", "unfold", "memoize", *web_ops.CALLBACKS, *web_ops.STANDARD, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
@@ -345,6 +381,12 @@ class Lower:
                 continue
             if op == "result":
                 bound = callees.get(ins.inputs[0])
+                if self.web and isinstance(bound, tuple) and bound[0] == "closure":
+                    params, _ = bound[1]
+                    if any(t is None for _, t in params):
+                        self.reject("untyped standalone lambda")
+                    idx, closed = self.callback(bound, [self.normalize(t) for _, t in params])
+                    bound = ("bound", idx, closed)
                 if self.web and isinstance(bound, tuple) and bound[0] == "bound":
                     result = bound
                     break
@@ -373,9 +415,13 @@ class Lower:
             target = regs[dst]
             inputs = ins.inputs
             if op == "call":
-                if inputs[0] not in callees or any(data[1]):
+                if (inputs[0] not in callees or any(data[1]) and not
+                        (self.web and callees[inputs[0]] == "approxEqual" and data[1] == (None, None, "tolerance"))):
                     self.reject("indirect call, named or spread argument")
                 self.invoke(callees[inputs[0]], [regs.get(r, callees.get(r)) for r in inputs[1:]], target)
+            elif self.web and op == "try":
+                idx, closed = self.callback(("closure", ((), data)), [])
+                self.code.append(["attempt", target, idx, *closed])
             elif self.web and op == "match":
                 self.case_match(regs[inputs[0]], data, target)
             elif self.web and op == "tuple":
@@ -389,6 +435,8 @@ class Lower:
             elif self.web and op == "array":
                 self.code.append(["array", target, self.types[target][6:-1],
                                   *[[flag, regs[r]] for flag, r in zip(data, inputs)]])
+            elif self.web and op == "coerce" and self.types[target] in web_ops.NUMBERS:
+                self.code.append(["convertNumber", target, self.types[target], regs[inputs[0]]])
             elif self.web and op in ("index", "join", "display", "spread", "coerce"):
                 opcode = {"join": "concat", "spread": "copy", "coerce": "copy"}.get(op, op)
                 if any(r not in regs for r in inputs):
@@ -402,7 +450,9 @@ class Lower:
                 value = self.vm.literal(data) if op == "literal" else data
                 if type(value) is int:
                     constants[dst] = value
-                if self.web and isinstance(value, str):
+                if self.web and self.types[target] in web_ops.NUMBERS:
+                    self.number_literal(target, value)
+                elif self.web and isinstance(value, str):
                     self.code.append(["text", target, value])
                 else:
                     self.code.append(["const", target, str(int(value))])
@@ -413,6 +463,13 @@ class Lower:
                           else data if op == "binary" else "copy")
                 if op == "unary" and inputs[0] in constants and data in ("+", "-"):
                     constants[dst] = constants[inputs[0]] * (-1 if data == "-" else 1)
+                if self.web and op == "binary" and (
+                        data in ("/", "**") or data != "in" and any(self.types[regs[r]] in web_ops.NUMBERS for r in inputs)):
+                    name = "numberTest" if self.types[target] == "bool" else "numberOp"
+                    self.code.append([name, target, data, *(regs[r] for r in inputs)])
+                    continue
+                if self.web and opcode == "neg" and self.types[target] in web_ops.NUMBERS:
+                    opcode = "numberNeg"
                 if self.web and opcode == "+" and typ == "String":
                     opcode = "concat"
                 self.code.append([opcode, target, *(regs[r] for r in inputs)])
@@ -439,6 +496,10 @@ class Lower:
                 self.capture(child, key, captures)
         params = len(child.types)
         for line in stmt.data[1].statements:
+            if line.op == "bind" and line.data.kind == "binding" and not (
+                    line.data.get("condition") or line.data.get("unpack")):
+                child.locals[line.name] = child.expression(self.vm.plans[id(line.data.get("expr"))])
+                continue
             if line.op not in ("let", "eval", "discard"):
                 self.reject(f"foreach body: {line.op}")
             result = child.expression(line.expr)
@@ -491,72 +552,89 @@ class Lower:
             reg = self.expression(self.vm.plans[id(expr)])
             self.code.append(["return", reg])
         else:
-            block = self.vm.blocks[id(fn.get("block"))]
-            for stmt in block.statements:
-                self.vm.offset = stmt.offset
-                if stmt.op == "loop":
-                    self.loop(stmt.data)
-                    continue
-                if self.web and stmt.op == "foreach":
-                    self.foreach(stmt)
-                    continue
-                if stmt.op == "bind":
-                    binding = stmt.data
-                    if (binding.kind != "binding" or (not self.web and binding.get("unpack"))
-                            or binding.get("condition")):
-                        self.reject("constrained or constant binding")
-                    plan = self.vm.plans[id(binding.get("expr"))]
-                elif stmt.op in ("let", "return", "eval", "discard"):
-                    plan = stmt.expr
-                else:
-                    self.reject(f"statement {stmt.op}")
-                reg = self.expression(plan) if plan else None
-                if stmt.op == "bind" and binding.get("unpack"):
-                    slots = binding.get("unpack").all("slot")
-                    if not web_ops.product(self.types[reg]):
-                        self.reject("tuple unpack")
-                    fields = web_ops.fields(self.types[reg])
-                    for i, slot in enumerate(slots):
-                        name = slot.parts[0]
-                        if name != "_":
-                            self.locals[name] = self.reg(fields[i])
-                            self.code.append(["field", self.locals[name], reg, i])
-                elif stmt.op in ("bind", "let"):
-                    self.locals[stmt.name] = reg
-                elif stmt.op == "return":
-                    self.code.append(["return", reg])
-                    break
-            if not self.code or self.code[-1][0] != "return":
-                self.code.append(["return", None])
+            self.lower_block(self.vm.blocks[id(fn.get("block"))])
         return dict(name=self.name, params=self.params, returns=self.returns,
                     types=self.types, code=self.code)
 
 
+    def lower_block(self, block):
+        for stmt in block.statements:
+            self.vm.offset = stmt.offset
+            if stmt.op == "loop":
+                self.loop(stmt.data)
+                continue
+            if self.web and stmt.op == "local":
+                fn = stmt.data
+                params = fn.get("parameters").all("parameter")
+                if fn.get("contracts").all("contract") or fn.get("typeParams") or any(p.get("expr") for p in params):
+                    self.reject("local function signature")
+                names = [(p.parts[1], typename(p.get("type"))) for p in params]
+                callback = ("closure", (names, fn.get("expr") or fn.get("block")))
+                idx, closed = self.callback(callback, [self.normalize(t) for _, t in names])
+                self.locals[stmt.name] = ("bound", idx, closed)
+                continue
+            if self.web and stmt.op == "foreach":
+                self.foreach(stmt)
+                continue
+            if stmt.op == "bind":
+                binding = stmt.data
+                if self.web and binding.kind == "constant":
+                    self.locals[stmt.name] = self.constant(self.vm.constants[id(binding)])
+                    continue
+                if binding.kind != "binding" or (not self.web and (binding.get("unpack") or binding.get("condition"))):
+                    self.reject("constrained or constant binding")
+                plan = self.vm.plans[id(binding.get("expr"))]
+            elif stmt.op in ("let", "return", "eval", "discard"):
+                plan = stmt.expr
+            else:
+                self.reject(f"statement {stmt.op}")
+            reg = self.expression(plan) if plan else None
+            if stmt.op == "bind" and binding.get("unpack"):
+                slots = binding.get("unpack").all("slot")
+                if not web_ops.product(self.types[reg]):
+                    self.reject("tuple unpack")
+                fields = web_ops.fields(self.types[reg])
+                for i, slot in enumerate(slots):
+                    name = slot.parts[0]
+                    if name != "_":
+                        self.locals[name] = self.reg(fields[i])
+                        self.code.append(["field", self.locals[name], reg, i])
+            elif stmt.op in ("bind", "let"):
+                self.locals[stmt.name] = reg
+            elif stmt.op == "return":
+                self.code.append(["return", reg])
+                break
+            if self.web and stmt.op == "bind":
+                for condition in binding.all("condition"):
+                    self.guard(condition.get("expr"), "ConstraintViolation")
+        if not self.code or self.code[-1][0] != "return":
+            self.code.append(["return", None])
+
+
 def export(vm, *, web=False):
-    if ("main" not in vm.functions or (not web and vm.objects.decls) or vm.aliases or vm.constants
-            or set(vm.functions).intersection({"println", "abs", "min", "max", "int", "String"})
-            or any(len(group) != 1 for group in vm.groups.values())):
+    if "main" not in vm.functions or set(vm.functions).intersection({"println", "abs", "min", "max", "int", "String"}):
+        raise Unsupported("IR requires main and non-conflicting function names")
+    if not web and (vm.objects.decls or vm.aliases or vm.constants or any(len(g) != 1 for g in vm.groups.values())):
         raise Unsupported("scalar IR requires main and simple top-level functions")
     ids = {name: i for i, name in enumerate(vm.functions)}
     extra = [] if web else None
-    if web and (vm.objects.decls or any(f.get("typeParams") or f.get("contracts").all("contract")
-                                        for f in vm.functions.values())):
-        ids = {name: i for i, name in enumerate(n for n, f in vm.functions.items() if not f.get("typeParams"))}
+    if web:
+        # Overload resolution is static. Compile each selected signature on
+        # demand, keeping the public JS namespace unambiguous.
+        ids = {name: i for i, name in enumerate(n for n, f in vm.functions.items()
+               if not f.get("typeParams") and len(vm.groups[n]) == 1 and not n.startswith("operator "))}
         if "main" not in ids:
             raise Unsupported("Web IR requires a concrete main")
         from class_ir import lower_classes
         functions, classes = lower_classes(vm, ids, extra)
-    else:
-        classes = None
-        functions = [Lower(vm, ids, fn, extra).lower(fn) for fn in vm.functions.values()]
-    if web:
         program = dict(format=web_ops.FORMAT, entry=ids["main"], public=len(ids),
-                       functions=functions + extra)
-        if classes is not None:
-            program["classes"] = classes
+                       functions=functions + extra, classes=classes)
+        if vm.context.prec != numeric.DEFAULT_PRECISION:
+            program["precision"] = vm.context.prec
         validate(program, extension=web_ops.dialect(program, npm_bridge.for_vm(vm)))
         web_ops.async_functions(program["functions"], npm_bridge.for_vm(vm))
         return program
+    functions = [Lower(vm, ids, fn).lower(fn) for fn in vm.functions.values()]
     program = dict(format=FORMAT, entry=ids["main"], functions=functions)
     validate(program)
     return program

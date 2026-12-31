@@ -1,0 +1,49 @@
+; A final position can contain empty squares.
+const int CAPACITY = 8 * 8;
+
+enum Outcome {
+    Draw,
+    Win(String side, int margin)
+}
+
+Outcome outcome(int black, int white)
+    where 0 <= black <= CAPACITY
+    where 0 <= white <= CAPACITY
+    where black + white <= CAPACITY
+    = black == white ? Draw :
+        (black > white ? Win("Black", black - white) : Win("White", white - black));
+
+String describe(Outcome result) = match (result) {
+    Draw => "Draw",
+    Win(side, margin) => $"{side} wins by {margin}"
+};
+
+String describe(int count) = $"{count} discs";
+
+rat share(int count, int total = CAPACITY) = count / total;
+
+String report(int black, int white) {
+    auto checked = try outcome(black, white);
+    return match (checked) {
+        Ok(result) => describe(result),
+        Err(_) => "Invalid board"
+    };
+}
+
+String occupied(int black, int white) {
+    auto total = black + white;
+    return $"{describe(total)} ({share(total) * 100}%)";
+}
+
+rat blackShare(int black, int white) =
+    (try share(total: black + white, count: black)).orElse(0r);
+
+real percent(rat fraction) = real(fraction) * 100;
+
+void main() {
+    println(report(36, 24));
+    println(occupied(36, 24));
+    println(blackShare(36, 24));
+    println(report(32, 32));
+    println(report(50, 30));
+}

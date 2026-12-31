@@ -78,6 +78,8 @@ function lazyFirst/*<T>*/(src/*: Lazy<T>*/)/*: Option<T>*/ {
 /*type Memo = (args: unknown[]) => unknown;*/
 function memoSame(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
   if (a === b) return true;
+  if ((isScalar(a) || isScalar(b)) && (isScalar(a) || typeof a === "bigint")
+      && (isScalar(b) || typeof b === "bigint")) return numberTest("===",a,b);
   if (a instanceof Map && b instanceof Map || a instanceof Set && b instanceof Set)
     return memoSame([...a], [...b]);
   if (Array.isArray(a) && Array.isArray(b))
@@ -125,6 +127,13 @@ function quoteText(s/*: string*/) {
   }
   return out + q;
 }
+/*type Failure = string;*/
+const faultNames = new Set(["PreconditionViolation", "PostconditionViolation", "InvariantViolation",
+    "ConstraintViolation", "DivisionByZero", "Overflow", "IndexOutOfBounds", "DomainError", "FormatError"]);
+function failure(e/*: unknown*/)/*: Failure*/ {
+  if (e instanceof Error && faultNames.has(e.message)) return e.message;
+  throw e;
+}
 /*type Result<T,E> = {readonly tag: "Ok", readonly value: T} | {readonly tag: "Err", readonly value: E};*/
 function ok/*<T>*/(value/*: T*/)/*: Result<T,never>*/ { return Object.freeze({tag:"Ok", value}); }
 function err/*<E>*/(value/*: E*/)/*: Result<never,E>*/ { return Object.freeze({tag:"Err", value}); }
@@ -142,7 +151,7 @@ function mapResult/*<T,U,E>*/(v/*: Result<T,E>*/, f/*: (x:T) => U*/)/*: Result<U
 function bindResult/*<T,U,E>*/(v/*: Result<T,E>*/, f/*: (x:T) => Result<U,E>*/)/*: Result<U,E>*/ {
   return v.tag === "Ok" ? f(v.value) : v;
 }
-function mapError/*<T,E>*/(v/*: Result<T,E>*/, f/*: (x:E) => E*/)/*: Result<T,E>*/ {
+function mapError/*<T,E,F>*/(v/*: Result<T,E>*/, f/*: (x:E) => F*/)/*: Result<T,F>*/ {
   return v.tag === "Err" ? err(f(v.value)) : v;
 }
 /*declare const jsonBrand: unique symbol;*/
@@ -406,6 +415,8 @@ function countItems/*<T, K>*/(xs/*: readonly T[]*/, key/*: (x: T) => K*/) {
 }
 function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
   if (a === b) return true;
+  if ((isScalar(a) || isScalar(b)) && (isScalar(a) || typeof a === "bigint")
+      && (isScalar(b) || typeof b === "bigint")) return numberTest("==",a,b);
   if (isRange(a) && isRange(b)) {
     const n = rangeLength(a);
     return n === rangeLength(b) && (!n || (a.start === b.start && (n === 1n || a.step === b.step)));
@@ -432,6 +443,8 @@ function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
 function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
   if (typeof shape === "string") {
     if (shape === "IntRange" && isRange(v)) return makeRange(v.start, v.stop, v.step);
+    if (isScalar(v) && v.kind === shape) return v;
+    if (shape === "Failure" && typeof v === "string" && faultNames.has(v)) return v;
     if (typeof v === shape) return v;
     if (shape === "Json" && v && typeof v === "object" && jsonParts.has(v)) return v;
     if (shape === "None" && v && typeof v === "object" && "tag" in v && v.tag === "None") return none();
@@ -468,6 +481,7 @@ function showItem(v/*: unknown*/)/*: string*/ {
 }
 export function formatValue(v/*: unknown*/)/*: string*/ {
   /*CLASS_DISPLAY*/
+  if (isScalar(v)) return numberText(v);
   if (v && typeof v === "object" && jsonParts.has(v)) return jsonText(v);
   if (v && typeof v === "object" && pipelines.has(v)) return "<lazy>";
   if (isRange(v)) return "range(" + v.start + ", " + v.stop + (v.step === 1n ? "" : ", " + v.step) + ")";
@@ -606,6 +620,11 @@ CLASS_EQUALITY = """
 CLASS_DISPLAY = """
   if (v && typeof v === "object") {
     const stored = instances.get(v);
+    if (stored && stored.kind.startsWith("@distinct::")) return formatValue(stored.slots[0]);
+    if (stored && stored.kind.includes("$")) {
+      const tag = stored.kind.split("$")[1];
+      return tag + (stored.slots.length ? "(" + stored.slots.map(formatValue).join(", ") + ")" : "");
+    }
     if (stored) return "<" + stored.kind.slice(1).split("<", 1)[0] + ">";
   }"""
 
@@ -638,8 +657,14 @@ function npmOption/*<T>*/(value/*: T | undefined*/, shape/*: Shape*/)/*: Option<
     return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
 
-def helpers(typed, classes=False, *, public=True):
-    source = (CLASS_HELPERS if classes else "") + HELPERS
+def helpers(typed, classes=False, *, public=True, precision=34):
+    import web_numeric
+    if type(precision) is not int or not 1 <= precision <= 10000:
+        raise ValueError("invalid numeric precision")
+    numbers = web_numeric.HELPERS.replace("NUMBER_PRECISION", f"{precision}n")
+    if not public:
+        numbers = numbers.replace("export function makeNumber", "function makeNumber")
+    source = (CLASS_HELPERS if classes else "") + numbers + HELPERS
     if not public:
         source = source.replace("export function formatValue", "function formatValue")
     source = source.replace("/*CLASS_INPUT*/", """

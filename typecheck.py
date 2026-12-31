@@ -1008,7 +1008,9 @@ class Checker:
         names[id(node)] = name
         self.pending_news.pop(id(node), None)
         explicit = expected.args if isinstance(expected, Nominal) else ()
-        return self.construct_args(node, name, args, explicit)
+        resolved = self.construct_args(node, name, args, explicit)
+        self.expr_types[id(node)] = resolved
+        return resolved
 
     def construct_args(self, node, name, args, explicit):
         self.accessible(node, name)

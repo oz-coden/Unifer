@@ -77,7 +77,7 @@ function show(item) {
   const listing = byId("listing");
   listing.replaceChildren();
   const lines = item[2].trimEnd().split("\n");
-  const keywords = /(;{2}.*|^\/\/ .*$|\b(?:function|void|int|bool|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|loop|while|tailrec|match|continue|throw|new)\b|\b\d+n?\b|[\w$]+(?=\())/g;
+  const keywords = /(;{2}.*|^\/\/ .*$|\b(?:function|void|int|bool|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|enum|loop|while|tailrec|match|continue|throw|new)\b|\b\d+n?\b|[\w$]+(?=\())/g;
   lines.forEach((line, n) => {
     const row = document.createElement("div");
     row.dataset.n = n + 1;
@@ -86,7 +86,7 @@ function show(item) {
       else {
         const span = document.createElement("span");
         span.className = /^;;|^\/\//.test(part) ? "comment" : /^\d/.test(part) ? "num" :
-          /^(int|bool|void|function|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|loop|while|tailrec|match|continue|throw|new)$/.test(part) ? "kw" : "fn";
+          /^(int|bool|void|function|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|enum|loop|while|tailrec|match|continue|throw|new)$/.test(part) ? "kw" : "fn";
         span.textContent = part;
         row.append(span);
       }
@@ -232,6 +232,7 @@ function renderArgs(index, args, prefix) {
     if (type === "bool") input.append(new Option("true"), new Option("false"));
     else {
       const examples = {
+        rat: "1/3", real: "1.25", f32: "0.5", f64: "0.1",
         Json: '{"score": 42}',
         String: ["readScore", "report"].includes(fn.name) ? '{"score": 42}' : name === "email" ? "hello@example.org" : name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
         "Array<int>": data.worker ? "[1, 2, 2, 3, 3]" : "[4, 3, -2, 6]",
@@ -240,7 +241,7 @@ function renderArgs(index, args, prefix) {
           data.worker ? (i ? '["Java", "Rust"]' : '["Unifer", "Java", "Unifer"]') : '["Hello", "Unifer", "猫"]'
       };
       const shape = data.shapes?.[type];
-      const defaultNumber = {hp:"100", amount:"12", armor:"4", score:"80", bonus:"15", index:"-1", count:"2", start:"1", end:"3"};
+      const defaultNumber = {black:"36", white:"24", hp:"100", amount:"12", armor:"4", score:"80", bonus:"15", index:"-1", count:"2", start:"1", end:"3"};
       input.value = (type === "int" && Object.prototype.hasOwnProperty.call(defaultNumber, name) ? defaultNumber[name] : examples[type]) ?? (wide ? JSON.stringify(example(shape)) : i ? "5" : "12");
       if (wide && !examples[type]) {
         const hint = document.createElement("small");
@@ -272,6 +273,7 @@ const harness = '\nself.onmessage = async ({data}) => {\n' +
   '    const output = []; let size = 0;\n' +
   '    const program = createProgram(s => { if ((size += s.length + 1) > 100000) throw new Error("OutputLimit"); output.push(s); });\n' +
   '    function decode(a) {\n' +
+  '      if (a?.numeric) return makeNumber(a.numeric, a.n, a.d);\n' +
   '      if (a?.factory) return program[a.factory](...a.args.map(decode));\n' +
   '      if (typeof a?.jsonText !== "string") return a;\n' +
   '      const doc = parseJson(a.jsonText);\n' +
@@ -288,6 +290,11 @@ function parseInput(type, raw) {
   if (type === "Json") return {jsonText:raw};
   if (type === "String") return raw;
   const v = raw.trim();
+  if (["rat", "real", "f32", "f64"].includes(type)) {
+    const m = /^([+-]?)([0-9]+)(?:\.([0-9]+)|\/([0-9]+))?$/.exec(v);
+    if (!m) throw new Error("整数、小数、分数のいずれかを入力してください。");
+    return {numeric:type, n:BigInt(m[1]+m[2]+(m[3] || "")), d:m[4] ? BigInt(m[4]) : 10n ** BigInt(m[3]?.length ?? 0)};
+  }
   if (type === "bool") return v === "true";
   if (type === "int") {
     if (!/^-?[0-9]+$/.test(v)) throw new Error("整数を入力してください。");

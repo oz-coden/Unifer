@@ -28,6 +28,29 @@ class Classes:
 
     def normalize(self, typ):
         name = base(typ)
+        if name == "nat":
+            return "int"
+        if name in self.vm.aliases:
+            raw = typename(self.vm.aliases[name].get("type"))
+            if raw != "int":
+                raise Unsupported("Web distinct types currently require int")
+            tag = "@distinct::" + name
+            self.layouts[tag] = dict(bases=[], slots=["int"], concrete=True)
+            return tag
+        if name in self.vm.enums and name not in ("Option", "Result"):
+            tag = "@" + str(typ)
+            if tag in self.layouts:
+                return tag
+            args = typ.args if isinstance(typ, Nominal) else ()
+            params = self.vm.enum_parameters[name]
+            if len(params) != len(args) or len(tag) > 1024 or tag.count("<") > 64:
+                raise Unsupported("Web enum requires concrete type arguments")
+            self.layouts[tag] = dict(bases=[], slots=[], concrete=False)
+            mapping = dict(zip(params, args))
+            for case in self.vm.enums[name]:
+                slots = [self.normalize(substitute(t, mapping)) for t in self.vm.case_types[case]]
+                self.layouts[tag + "$" + case] = dict(bases=[tag], slots=slots, concrete=True)
+            return tag
         if name not in self.objects.decls:
             return Lower.normalize(self, typ)
         tag = "@" + str(typ)
@@ -164,8 +187,6 @@ class ClassLower(Lower):
         params = inputs(fn)
         names = [p.parts[1] for p in params]
         if labels is None:
-            if any(p.get("expr") for p in params):
-                self.reject("default argument on an exported function")
             labels = (None,) * len(params)
         given = self.vm.bind_args(self.name, names, [(k, i) for i, k in enumerate(labels)])
         for name in given:
@@ -339,6 +360,85 @@ class ClassLower(Lower):
             return value[1], value[2]
         return super().callback(value, expected)
 
+    def enum_match(self, src, arms, dest):
+        typ = self.types[src]
+        remaining = {k for k in self.ctx.layouts if k.startswith(typ + "$")}
+        exits = []
+        for i, (case, names, guard, body) in enumerate(arms):
+            last = i == len(arms) - 1
+            if guard is not None or case == "_" and not last:
+                self.reject("expected unguarded enumeration arms")
+            saved = self.locals.copy()
+            if case != "_":
+                tag = typ + "$" + case
+                if tag not in remaining:
+                    self.reject("unknown or repeated variant")
+                remaining.remove(tag)
+                if not last:
+                    cond = self.reg("bool")
+                    self.code.append(["variantIs", cond, src, tag])
+                    skip = ["if_false", None, cond]
+                    self.code.append(skip)
+                elif remaining:
+                    self.reject("incomplete enumeration")
+                for j, key in enumerate(names):
+                    if key != "_":
+                        val = self.reg(self.ctx.layouts[tag]["slots"][j])
+                        self.code.append(["variantField", val, src, tag, j])
+                        self.locals[key] = val
+            reg = self.expr(body)
+            self.locals = saved
+            if dest is not None:
+                self.code.append(["copy", dest, reg])
+            if not last:
+                exits.append(["jump", None])
+                self.code.append(exits[-1])
+                skip[1] = len(self.code)
+        for exit_jump in exits:
+            exit_jump[1] = len(self.code)
+
+    def compose(self, left, right, sig):
+        types = [self.normalize(t) for t in sig.inputs]
+        first, a = self.callback(left, types)
+        intermediate = (self.extra[first - len(self.ids)]["returns"] if first >= len(self.ids)
+                        else self.normalize(typename(self.vm.functions[left].get("type"))))
+        second, b = self.callback(right, [intermediate])
+        out = self.normalize(sig.output)
+        n = len(types)
+        captures = a + b
+        types.extend(self.types[r] for r in captures)
+        k = len(types)
+        code = [["call", k, first, *range(n + len(a))],
+                ["call", k + 1, second, k, *range(n + len(a), k)], ["return", k + 1]]
+        idx = len(self.ids) + len(self.extra)
+        self.extra.append(dict(name=f"@compose{idx}", params=k, returns=out,
+                               types=types + [intermediate, out], code=code))
+        return ("bound", idx, captures)
+
+    def partial_constructor(self, name, ctor, values):
+        params = inputs(ctor or self.obj.decls[name])
+        if self.obj.decls[name].get("typeParams") or len(params) != len(values):
+            self.reject("partial constructor requires a complete, concrete signature")
+        child = ClassLower(self.ctx, name, self.ctx.normalize(name))
+        pairs = {}
+        closed = []
+        for hole in (True, False):
+            for param, value in zip(params, values):
+                if (value is None) == hole:
+                    pairs[param.parts[1]] = child.reg(typename(param.get("type")))
+                    if not hole:
+                        closed.append(value)
+        fields = {}
+        child.initialize(name, ctor, list(pairs.items()), fields)
+        dest = child.reg(name)
+        child.code.append(["instance", dest, child.kind, *(fields[k] for k in self.obj.layouts[name].fields)])
+        child.finish(dest)
+        child.code.append(["return", dest])
+        idx = len(self.ids) + len(self.extra)
+        self.extra.append(dict(name=f"@constructor{idx}", params=len(values), returns=child.kind,
+                               types=child.types, code=child.code))
+        return ("bound", idx, closed)
+
     def partial(self, name, values):
         # Adapt a positional partial to the same ABI as a lifted lambda.
         params = inputs(self.vm.functions[name])
@@ -358,6 +458,30 @@ class ClassLower(Lower):
                                types=types + [ret], code=code))
         return ("bound", index, [values[i] for i in bound])
 
+    def top_call(self, fn, target, overload, data, args, plan, regs, dest):
+        """Preserve evaluation order. The specialization maps labels to parameters."""
+        values = list(target[2]) if overload else []
+        labels = [None] * len(values)
+        for r, label in zip(args[1:], data[1]):
+            if r not in regs:
+                self.reject("expected data for argument")
+            if label != "...":
+                values.append(regs[r])
+                labels.append(label)
+                continue
+            seq = regs[r]
+            length = getattr(plan.types[r], "length", None)
+            if length is None or length > 128 or not web_ops.array(self.types[seq]):
+                self.reject("spread requires a fixed array")
+            for pos in range(length):
+                index = self.constant(pos)
+                value = self.reg(self.types[seq][6:-1])
+                self.code.append(["index", value, seq, index])
+                values.append(value)
+                labels.append(None)
+        idx = self.ctx.function(fn, self.arguments_at(data[0]), tuple(labels), {})
+        self.code.append(["call", dest, idx, *values])
+
     def class_step(self, ins, plan, regs, callees):
         op, dst, data, args = ins.op, ins.dest, ins.data, ins.inputs
         def register(typ=None):
@@ -366,7 +490,47 @@ class ClassLower(Lower):
                 regs[dst] = None if t == "void" else self.reg(t)
             return regs[dst]
 
-        if op == "hole":
+        if op == "load" and data not in self.locals and data in self.vm.aliases:
+            callees[dst] = ("distinct", data)
+        elif op == "load" and data not in self.locals and data == "int":
+            callees[dst] = ("extractInt",)
+        elif op == "match" and self.types[regs[args[0]]] in self.ctx.layouts:
+            self.enum_match(regs[args[0]], data, register())
+        elif op in ("load", "global") and data not in self.locals and self.vm.tags.get(data) not in (None, "Option", "Result"):
+            name = self.vm.tags[data]
+            if self.vm.enums[name][data]:
+                callees[dst] = ("variant", data)
+            else:
+                dest = register()
+                self.code.append(["instance", dest, self.types[dest] + "$" + data])
+        elif op == "binary" and data == ">>" and isinstance(plan.types[dst], Signature):
+            callees[dst] = self.compose(*(callees.get(r) for r in args), plan.types[dst])
+        elif op == "select":
+            if args[0] in regs:
+                regs[dst] = regs[args[0]]
+            else:
+                fn = self.vm.selected[id(data)]
+                index = self.ctx.function(fn, {}, (None,) * len(inputs(fn)), {})
+                callees[dst] = ("bound", index, [])
+        elif op == "operator":
+            fn = self.vm.operators[id(data[1])]
+            lhs, rhs = (regs[r] for r in args)
+            if isinstance(fn, str):
+                self.dispatch(lhs, register(), [rhs], fn, self.obj.selected_methods.get(id(data[1])),
+                              labels=(None,), site=data[1])
+            else:
+                index = self.ctx.function(fn, {}, (None, None), {})
+                self.code.append(["call", register(), index, lhs, rhs])
+        elif (op == "load" and data not in self.locals and data in self.vm.globals
+              and data not in self.vm.tags):
+            regs[dst] = self.constant(self.vm.globals[data])
+        elif op == "load" and data not in self.locals and len(self.vm.groups.get(data, ())) > 1:
+            callees[dst] = ("overload", data, [])
+        elif op == "member" and len(self.vm.groups.get(data[0], ())) > 1 and args[0] in regs and (
+                self.types[regs[args[0]]] not in self.ctx.raw or
+                data[0] not in self.obj.layouts[self.ctx.raw[self.types[regs[args[0]]]]].methods):
+            callees[dst] = ("overload", data[0], [regs[args[0]]])
+        elif op == "hole":
             callees[dst] = None
         elif op == "load" and isinstance(self.locals.get(data), tuple):
             callees[dst] = self.locals[data]
@@ -426,7 +590,7 @@ class ClassLower(Lower):
                     _, src, parent = ref
                 else:
                     src, parent = regs.get(args[0]), None
-            if src is None or self.types[src] not in self.ctx.layouts:
+            if src is None or self.types[src] not in self.ctx.raw:
                 return False
             layout = self.obj.layouts[parent or self.ctx.raw[self.types[src]]]
             if key in layout.fields:
@@ -440,6 +604,48 @@ class ClassLower(Lower):
                 return False
         elif op == "call":
             target = callees.get(args[0])
+            if isinstance(target, tuple) and target[0] in ("distinct", "extractInt"):
+                if len(args) != 2 or args[1] not in regs:
+                    self.reject("expected one value for conversion")
+                value = regs[args[1]]
+                if target[0] == "extractInt":
+                    if self.types[value].startswith("@distinct::"):
+                        self.code.append(["slot", register(), value, 0])
+                    elif self.types[value] == "int":
+                        self.code.append(["copy", register(), value])
+                    else:
+                        self.reject("unsupported conversion to int")
+                else:
+                    alias = self.vm.aliases[target[1]]
+                    saved = self.locals
+                    self.locals = {"value": value}
+                    for condition in alias.all("condition"):
+                        self.guard(condition.get("expr"), "ConstraintViolation")
+                    self.locals = saved
+                    self.code.append(["instance", register(), self.normalize(target[1]), value])
+                return True
+            if isinstance(target, tuple) and target[0] == "variant":
+                case = target[1]
+                names = self.vm.enums[self.vm.tags[case]][case]
+                if "..." in data[1] or any(r not in regs for r in args[1:]):
+                    self.reject("variant argument")
+                given = self.vm.bind_args(case, names, [(k, regs[r]) for k, r in zip(data[1], args[1:])])
+                out = register()
+                self.code.append(["instance", out, self.types[out] + "$" + case, *(given[n] for n in names)])
+                return True
+            if isinstance(target, tuple) and target[0] == "class":
+                if any(data[1]):
+                    self.reject("named partial constructor")
+                callees[dst] = self.partial_constructor(*target[1:], [regs.get(r, callees.get(r)) for r in args[1:]])
+                return True
+            overload = isinstance(target, tuple) and target[0] == "overload"
+            if overload or (isinstance(target, str) and target in self.ids and
+                            (any(data[1]) or len(args) - 1 != len(inputs(self.vm.functions[target])))):
+                fn = self.vm.selected.get(id(data[0])) if overload else self.vm.functions[target]
+                if fn is None:
+                    self.reject("unresolved overload")
+                self.top_call(fn, target, overload, data, args, plan, regs, register())
+                return True
             # A generic callback has its own inferred arguments, distinct from
             # those of the enclosing call, even when both use the name T.
             for pos, r in enumerate(args[1:]):
@@ -461,7 +667,8 @@ class ClassLower(Lower):
             if isinstance(target, tuple) and target[0] == "bound":
                 if any(data[1]) or any(r not in regs for r in args[1:]):
                     self.reject("callback arguments")
-                self.code.append(["call", register(), target[1], *(regs[r] for r in args[1:]), *target[2]])
+                ret = self.extra[target[1] - len(self.ids)]["returns"] if plan.types[dst] == "?" else None
+                self.code.append(["call", register(ret), target[1], *(regs[r] for r in args[1:]), *target[2]])
                 return True
             if isinstance(target, str) and target in self.ids and any(
                     r in callees and callees[r] is None for r in args[1:]):
@@ -497,6 +704,10 @@ def lower_classes(vm, ids, extra):
         fn = vm.functions[name]
         lower = ClassLower(context)
         lower.signature(fn)
-        functions.append(lower.lower(fn))
+        result = lower.lower(fn)
+        naturals = [i for i, p in enumerate(inputs(fn)) if typename(p.get("type")) == "nat"]
+        if naturals:
+            result["naturals"] = naturals
+        functions.append(result)
     context.resolve()
     return functions, context.layouts

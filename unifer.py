@@ -332,6 +332,8 @@ class Machine:
         prepare_constants(self, root, entry)
         if self.engine == "ir":
             self.type_arguments = checker.type_arguments
+            self.case_types = checker.cases
+            self.enum_parameters = {name: checker.variables[name] for name in self.enums}
             self.plans = ir.compile_program(checker, root, entry)
         return analysis
 
@@ -1260,7 +1262,8 @@ if __name__ == "__main__":
                 import ir_ts
                 if args.target == "html":
                     params = [[p.parts[1] for p in f.get("parameters").all("parameter")]
-                              for f in machine.functions.values() if not f.get("typeParams")]
+                              for item in program["functions"][:program["public"]]
+                              for f in [machine.functions[item["name"]]]]
                     output = ir_ts.html(program, machine.project.original[machine.project.entry], params,
                                         npm_root=npm_root, npm=npm)
                 elif args.target == "run-js":

@@ -6,6 +6,17 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## ブラウザで勝敗と得点を計算する
+
+[scoreboard.uf](examples/web/scoreboard.uf) は、リバーシの黒石と白石の数を受け取ります。勝敗を enum と match で表し、64 マスを超える入力を where で検出します。占有率と黒石の割合には rat を使います。
+
+```sh
+python3 unifer.py examples/web/scoreboard.uf
+python3 unifer.py --emit-html examples/web/scoreboard.uf > scoreboard.html
+```
+
+生成した HTML をブラウザで開き、report の引数に 36 と 24 を入れると `Black wins by 12` を返します。blackShare で 1 と 2 を入力すると、分数のまま `1/3` を返します。[Web の型と呼び出し規約](docs/ir.md#web-の数値と関数呼び出し)も参照してください。
+
 ## 反復と Web 変換を試す
 
 ```sh

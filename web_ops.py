@@ -1,6 +1,7 @@
 """Extra operations in unifer.web/1. Independent of the source compiler."""
 from ir_c import index, require
 import npm_bridge
+import web_numeric
 import re
 
 FORMAT = "unifer.web/1"
@@ -12,13 +13,32 @@ OPTIONS = tuple(f"Option<{t}>" for t in ITEMS + ARRAYS)
 GROUPS = tuple(f"Array<{t}>" for t in ARRAYS)
 
 
+def parts(text):
+    """Split a normalized list of types only at top-level commas."""
+    depth = start = 0
+    out = []
+    for i, ch in enumerate(text):
+        if ch in "<(":
+            depth += 1
+        elif ch in ">)":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(text[start:i])
+            start = i + 2
+    return out + [text[start:]]
+
+
 def fields(t):
-    return t[1:-1].split(", ")
+    return parts(t[1:-1])
 
 
 def product(t):
-    return (isinstance(t, str) and t.startswith("(") and t.endswith(")") and
-            len(fields(t)) >= 2 and all(x in ITEMS + ARRAYS for x in fields(t)))
+    if not isinstance(t, str) or not (t.startswith("(") and t.endswith(")")):
+        return False
+    slots = fields(t)
+    return len(slots) >= 2 and ", ".join(slots) == t[1:-1] and all(
+        x in ITEMS + ARRAYS + OPTIONS or class_item(x) or
+        x.startswith("Option<") and x.endswith(">") and class_item(x[7:-1]) for x in slots)
 
 
 def class_item(t):
@@ -28,29 +48,43 @@ def class_item(t):
 
 
 def class_container(t, classes):
-    if not isinstance(t, str) or not t.endswith(">"):
+    if not isinstance(t, str) or "@" not in t or not (product(t) or array(t) or option(t) or is_result(t)):
         return False
-    if t.startswith("Array<"):
-        item = t[6:-1]
-    elif t.startswith("Option<"):
-        item = t[7:-1]
-    else:
-        return False
-    if item.startswith("Array<") and item.endswith(">"):
-        item = item[6:-1]
-    return item in classes
+
+    def known(item):
+        if "@" not in item:
+            return True
+        if item.startswith("@"):
+            return item in classes
+        if item.startswith("("):
+            return all(map(known, fields(item)))
+        return all(map(known, parts(item[item.index("<") + 1:-1])))
+
+    return known(t)
 
 
 JSON_ITEMS = ("Json", "Array<Json>")
 RESULT_ITEMS = ITEMS + ARRAYS + JSON_ITEMS
 
 
+NUMBERS = web_numeric.KINDS
+
+
+def result_item(t):
+    return t in RESULT_ITEMS + NUMBERS or class_item(t) or product(t)
+
+
 def is_result(t):
-    return isinstance(t, str) and t.startswith("Result<") and t.endswith(", String>") and primary(t) in RESULT_ITEMS
+    return (isinstance(t, str) and t.startswith("Result<") and t.endswith((", String>", ", Failure>"))
+            and result_item(primary(t)))
 
 
 def primary(t):
-    return t[7:-len(", String>")]
+    return t[7:].rsplit(", ", 1)[0]
+
+
+def error_type(t):
+    return t[:-1].rsplit(", ", 1)[1]
 
 
 def array(t):
@@ -60,7 +94,7 @@ def array(t):
 
 def option(t):
     return t in OPTIONS + ("Option<Json>", "Option<Array<Json>>") or (isinstance(t, str) and t.startswith("Option<") and t.endswith(">")
-                            and (product(t[7:-1]) or class_item(t[7:-1])))
+                            and (t[7:-1] in NUMBERS or product(t[7:-1]) or class_item(t[7:-1])))
 
 
 def lazy(t):
@@ -73,7 +107,7 @@ def memo(t):
 
 
 def valid(t):
-    return isinstance(t, str) and "@" not in t and (is_result(t) or t in ("None", "Range", "Json") or t in ITEMS + SETS + MAPS or product(t) or array(t)
+    return isinstance(t, str) and "@" not in t and (is_result(t) or t in NUMBERS or t in ("None", "Range", "Json", "Failure") or t in ITEMS + SETS + MAPS or product(t) or array(t)
             or option(t) or lazy(t) or memo(t))
 
 
@@ -85,14 +119,14 @@ def schema(t, kinds=None):
         return "Memo"
     if t == "Range":
         return "IntRange"
-    if t in ("None", "Json"):
+    if t in ("None", "Json", "Failure") + NUMBERS:
         return t
     if t in ITEMS:
         return {"int": "bigint", "bool": "boolean", "String": "string"}[t]
     if product(t):
-        return ["Tuple", *map(schema, fields(t))]
+        return ["Tuple", *(schema(x, kinds) for x in fields(t))]
     kind, args = t[:-1].split("<", 1)
-    return [kind, *(schema(a, kinds) for a in (args.split(", ") if kind in ("Map", "Result") else [args]))]
+    return [kind, *(schema(a, kinds) for a in (parts(args) if kind in ("Map", "Result") else [args]))]
 
 
 def collection(op, types):
@@ -137,7 +171,7 @@ JSON_OPS = {
 }
 RESULT_CALLBACKS = ("result.map", "result.flatMap", "result.mapError")
 RESULT_OPS = ("result.okValue", "result.errValue", "result.orElse", "result.isOk", "result.isErr")
-STANDARD = ("abs", "parseJson", "toJson", "gcd", "lcm", "factorial", "floor", "ceil", "round", "toIntOrNone", "toString")
+STANDARD = (*NUMBERS, "sqrt", "approxEqual", "abs", "parseJson", "toJson", "gcd", "lcm", "factorial", "floor", "ceil", "round", "toIntOrNone", "toString")
 OPTION_CALLBACKS = ("option.map", "option.flatMap", "option.filter")
 LAZY_CALLBACKS = ("generate", "unfold", "lazy.map", "lazy.flatMap", "lazy.filter", "lazy.takeWhile", "lazy.each")
 LAZY_OPS = ("lazy", "lazy.take", "lazy.drop", "lazy.first", "lazy.toArray")
@@ -174,7 +208,7 @@ ARRAY_METHODS = {
 
 
 def handles(op):
-    if op in JSON_OPS or op in RESULT_OPS + LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
+    if op in web_numeric.OPS or op == "attempt" or op in JSON_OPS or op in RESULT_OPS + LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
         return True
     return op in ("array.zip", "array.unzip", "array.chunked", "array.windowed", "isNone") or op in STANDARD or op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
@@ -242,6 +276,14 @@ def check_memo(op, args, read, funcs):
 
 
 def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
+    if op in web_numeric.OPS:
+        return web_numeric.check(op, args, read)
+    if op == "attempt":
+        require(args and index(args[0], len(funcs)), "try expression")
+        fn = funcs[args[0]]
+        require(fn["types"][:fn["params"]] == list(map(read, args[1:])) and result_item(fn["returns"]),
+                "try signature")
+        return f'Result<{fn["returns"]}, Failure>'
     if op in JSON_OPS:
         inputs, output = JSON_OPS[op]
         require(list(map(read, args)) == inputs, "JSON arguments")
@@ -252,7 +294,7 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
     if op in RESULT_OPS:
         require(len(args) == (2 if op == "result.orElse" else 1) and is_result(read(args[0])), "Result receiver")
         if op in ("result.okValue", "result.errValue"):
-            return primary(read(args[0])) if op == "result.okValue" else "String"
+            return primary(read(args[0])) if op == "result.okValue" else error_type(read(args[0]))
         if op == "result.orElse":
             item = primary(read(args[0]))
             require(read(args[1]) == item, "Result fallback")
@@ -336,17 +378,17 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         fn, seq = funcs[args[0]], read(args[1])
         if op in RESULT_CALLBACKS:
             require(is_result(seq), "Result receiver")
-            item = "String" if op == "result.mapError" else primary(seq)
+            item = error_type(seq) if op == "result.mapError" else primary(seq)
             require(fn["types"][:fn["params"]] == [item, *map(read, args[2:])], "Result callback")
             out = fn["returns"]
             if op == "result.flatMap":
-                require(is_result(out), "Result flatMap")
+                require(is_result(out) and error_type(seq) == error_type(out), "Result flatMap")
                 return out
             if op == "result.mapError":
                 require(out == "String", "Result error type")
-                return seq
-            require(out in RESULT_ITEMS, "Result map")
-            return f"Result<{out}, String>"
+                return f"Result<{primary(seq)}, String>"
+            require(result_item(out), "Result map")
+            return f"Result<{out}, {error_type(seq)}>"
         if op in OPTION_CALLBACKS:
             require(option(seq), "option receiver")
             require(fn["types"][:fn["params"]] == [seq[7:-1], *map(read, args[2:])], "option callback")
@@ -461,16 +503,21 @@ def accepts(want, got):
     return got == "None" and option(want)
 
 
-CLASS_OPS = ("instance", "slot", "replaceFields", "dispatch", "guard", "minInt", "maxInt")
-FAULTS = ("PreconditionViolation", "PostconditionViolation", "InvariantViolation")
+CLASS_OPS = ("variantIs", "variantField", "instance", "slot", "replaceFields", "dispatch", "guard", "minInt", "maxInt")
+FAULTS = ("ConstraintViolation", "PreconditionViolation", "PostconditionViolation", "InvariantViolation")
 
 
 def class_tag(name):
     if not name.startswith("@") or len(name) > 1024:
         return False
-    head, sep, args = name[1:].partition("<")
-    if not head.isidentifier() or not sep:
-        return head.isidentifier()
+    full, marker, case = name[1:].partition("$")
+    if marker and not all(k.isidentifier() for k in case.split("::")):
+        return False
+    head, sep, args = full.partition("<")
+    if not all(k.isidentifier() for k in head.split("::")):
+        return False
+    if not sep:
+        return True
     depth = 1
     for i, c in enumerate(args):
         if c == "<":
@@ -524,6 +571,16 @@ class ClassDialect:
 
         if op not in CLASS_OPS:
             return check(op, args, read, funcs, self.npm)
+        if op in ("variantIs", "variantField"):
+            require(len(args) == (2 if op == "variantIs" else 3), "variant arity")
+            src, tag = read(args[0]), args[1]
+            require(isinstance(tag, str) and tag in self.classes and tag.startswith(src + "$")
+                    and self.classes[tag]["bases"] == [src], "variant type")
+            if op == "variantIs":
+                return "bool"
+            slots = self.classes[tag]["slots"]
+            require(index(args[2], len(slots)), "variant field")
+            return slots[args[2]]
         if op == "guard":
             require(len(args) == 2 and read(args[0]) == "bool" and args[1] in FAULTS, "condition")
             return "void"
@@ -576,7 +633,7 @@ def async_functions(funcs, npm):
     pending, synchronous = set(), set()
     for i, fn in enumerate(funcs):
         for op, _, *args in fn["code"]:
-            if op == "call":
+            if op in ("call", "attempt"):
                 callers[args[0]].add(i)
             elif op == "dispatch":
                 for target in args[2].values():

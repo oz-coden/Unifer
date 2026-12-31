@@ -393,7 +393,7 @@ class Builder:
             if name is None:
                 return self.bridge(node, typ)
             fn = self.emit("constructor", node, "callable", data=(name, self.vm.objects.selected_ctors.get(id(node))))
-            return self.call(fn, node.get("arguments"), typ, None, constructor=name in self.vm.objects.decls)
+            return self.call(fn, node.get("arguments"), typ or self.checker.expr_types.get(id(node)), None, constructor=name in self.vm.objects.decls)
         if k == "atom":
             if p[0] == "super":
                 return self.emit("super", node, typ)
