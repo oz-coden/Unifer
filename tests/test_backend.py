@@ -268,7 +268,7 @@ run();
             ir_ts.emit(data)
 
     def test_web_ir_limits(self):
-        for expr in ("[[1]]", "[1.2]", "1 / 3", "new Set<int>([1, 2])"):
+        for expr in ("[[1]]", "[1.2]", "1 / 3", "new Set<Array<int>>([[1, 2]])"):
             with self.subTest(expr=expr), self.assertRaises(Unsupported):
                 self.web("void main() {\nprintln(" + expr + ");\n}")
 
@@ -325,6 +325,75 @@ run();
             self.assertEqual(out, run(WEB_SAMPLE, "ast")[1])
 
 
+    def test_web_collection_ir_validation(self):
+        program = self.web(COLLECTION_SAMPLE)
+        with self.assertRaisesRegex(ValueError, "format"):
+            ir_c.emit(program)
+        for op, pos, value in (("field", 3, -1), ("newMap", 2, "Map<int, int>"),
+                               ("get", 3, -1), ("unwrap", 2, False), ("tuple", 2, 9999),
+                               ("partition", 2, 0)):
+            data = deepcopy(program)
+            ins = next(i for f in data["functions"] for i in f["code"] if i[0] == op)
+            ins[pos] = value
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                ir_ts.emit(data)
+        program["functions"][0]["types"][0] = "Map<int, nope>"
+        with self.assertRaisesRegex(ValueError, "types"):
+            ir_ts.emit(program)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_web_collections(self):
+        expected = run(COLLECTION_SAMPLE, "ast")[1]
+        for opt in (False, True):
+            js = ir_ts.emit(self.web(COLLECTION_SAMPLE, opt), typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram();
+const m = new Map([['__proto__', 9007199254740993n]]);
+const n = p.bump(m, '__proto__');
+assert.equal(n.get('__proto__'), 9007199254740994n);
+assert.equal(m.get('__proto__'), 9007199254740993n);
+const s = new Set(['a','b']);
+assert.deepEqual([...p.exclude(s,'a')], ['b']);
+assert.equal(s.size, 2);
+assert.throws(() => p.bump(new Map([['x', 1]]), 'x'), TypeError);
+assert.throws(() => p.exclude(new Set([2n]), 'x'), TypeError);
+assert.throws(() => p.pick({tag:'Some', value:false}), TypeError);
+assert.throws(() => p.pick(null), TypeError);
+assert.throws(() => p.label([1n]), TypeError);
+assert.throws(() => p.guarded({tag:'None'}), /DivisionByZero/);
+assert.equal(p.guarded({tag:'Some', value:0n}), 0n);
+assert.equal(p.label([9n, "foo"]), "foo=9");
+assert.deepEqual(p.choose(-1n), {tag:"None"});
+assert.deepEqual(p.choose(0n), {tag:"Some", value:0n});
+run();
+"""
+            out = subprocess.check_output(["node", "--input-type=module"], input=js,
+                                          encoding="utf-8", timeout=15)
+            self.assertEqual(out, expected)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_web_collection_types(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "collections.mts"
+            source.write_text(ir_ts.emit(self.web(COLLECTION_SAMPLE)) + """
+const p = createProgram();
+const m: ReadonlyMap<string, bigint> = p.bump(new Map(), "key");
+const s: ReadonlySet<string> = p.exclude(new Set(["a"]), "a");
+const t: readonly [bigint, string] = p.pair(5n, "red");
+const selected = p.choose(0n);
+if (selected.tag === "Some" && selected.value !== 0n) throw new Error("bad option");
+// @ts-expect-error tuple fields are positional
+if (false) p.label(["abc", 0n]);
+// @ts-expect-error Map values must be bigint
+if (false) p.bump(new Map([["a", 1]]), "a");
+run();
+""", encoding="utf-8")
+            subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                            source.name], cwd=temp, check=True, timeout=45)
+            actual = subprocess.check_output(["node", "collections.mjs"], cwd=temp, encoding="utf-8", timeout=15)
+            self.assertEqual(actual, run(COLLECTION_SAMPLE, "ast")[1])
+
+
 WEB_SAMPLE = r"""
 String last(String s) = s[-1];
 String part(String s, int a, int b) = s.substring(a, b);
@@ -373,5 +442,64 @@ void main() {
     println(xs.fold(0, diff));
     println(running(xs));
     println(flags([true, false]));
+}
+"""
+
+COLLECTION_SAMPLE = r"""
+Option<int> choose(int n) = n < 0 ? None : Some(n);
+int pick(Option<int> n) = match (n) {
+    Some(x) => x + 1,
+    None => -1
+};
+int guarded(Option<int> n) = match (n) {
+    None => 1 // 0,
+    Some(x) => x
+};
+Map<String, int> bump(Map<String, int> m, String k) =
+    m.put(k, m.get(k).orElse(0) + 1);
+Set<String> exclude(Set<String> s, String k) = s.remove(k);
+(int count, String name) pair(int n, String s) = (n, s);
+String label((int count, String name) p) = $"{p.name}={p.count}";
+void main() {
+    auto m = new Map([("x", 1), ("y", 2), ("x", 5)]);
+    auto n = bump(m, "x");
+    println(m);
+    println(n);
+    println(n.remove("x").put("x", 6).entries());
+    println(n.keys());
+    println(n.values());
+    println(n.contains("x") && "y" in n);
+    println(n.size());
+    println(n.isEmpty());
+    println(m == new Map([("y", 2), ("x", 5)]));
+    println(m !== n);
+    auto a = new Set(["b", "a", "b"]);
+    auto b = new Set(["c", "b"]);
+    println(a.union(b));
+    println(a.intersection(b));
+    println(a.difference(b));
+    println(a.remove("b").add("b").toArray());
+    println(a.contains("b") && "a" in a);
+    println(a.size());
+    println(a.isEmpty());
+    println(a == new Set(["a", "b"]));
+    println(m.get("q") == None);
+    println(m.get("x") == Some(5));
+    println(pick(None));
+    println(pick(choose(0)));
+    println(choose(-1).orElse(50));
+    println(guarded(Some(2)));
+    println([2, 3].find(x => x > 2));
+    println([2, 3].find(x => x < 0));
+    auto (yes, no) = [1, 2, -2].partition(x => x > 0);
+    println((yes, no));
+    auto p = pair(5, "red");
+    auto (_, name) = p;
+    println(name);
+    println(p[-1]);
+    println(label(p));
+    println((1, "x") == (1, "x"));
+    println(m.entries().map(kv => kv[1]));
+    println(["a", "b"].mapIndexed((i, x) => (i, x)));
 }
 """

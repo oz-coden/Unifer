@@ -10,6 +10,19 @@ TYPES = {"int": "bigint", "bool": "boolean", "String": "string", "void": "void"}
 TYPES.update({f"Array<{k}>": f"readonly {v}[]" for k, v in TYPES.items() if k != "void"})
 
 
+def ts_type(shape):
+    if isinstance(shape, str):
+        return '{readonly tag: "None"}' if shape == "None" else shape
+    kind, *args = shape
+    body = ", ".join(map(ts_type, args))
+    if kind == "Tuple":
+        return f"readonly [{body}]"
+    if kind == "Array" and isinstance(args[0], str):
+        return f"readonly {body}[]"
+    prefix = "" if kind == "Option" else "Readonly"
+    return f"{prefix}{kind}<{body}>"
+
+
 def string(value):
     # Names appear only as quoted property keys, never as source identifiers.
     return json.dumps(value, ensure_ascii=True).replace("<", r"\u003c")
@@ -72,7 +85,13 @@ def emit(program, *, typed=True):
         validate(program, extension=web_ops)
     else:
         validate(program)
+    names = TYPES.copy()
     funcs = program["functions"]
+    if web:
+        for fn in funcs:
+            for typ in (*fn["types"], fn["returns"]):
+                if typ not in names:
+                    names[typ] = ts_type(web_ops.schema(typ))
     public = program.get("public") if web else len(funcs)
     if type(public) is not int or not program["entry"] < public <= len(funcs):
         raise ValueError("invalid public function count")
@@ -98,15 +117,17 @@ def emit(program, *, typed=True):
                       "    return (a - remainder(a, b)) / b;", "  }"])
     exports = []
     for i, fn in enumerate(funcs):
-        types = [TYPES[t] for t in fn["types"]]
+        types = [names[t] for t in fn["types"]]
         n = fn["params"]
         params = "".join(f", r{j}{ann(t)}" for j, t in enumerate(types[:n]))
-        ret = ann(TYPES[fn["returns"]])
+        ret = ann(names[fn["returns"]])
         lines.extend(["", f"  function f{i}(depth{ann('number')}{params}){ret} {{",
                       '    if (depth > 512) throw new Error("CallDepthExceeded");'])
         for j, typ in enumerate(types[n:], n):
-            initial = {"boolean": "false", "bigint": "0n", "string": '""'}.get(typ, "[]")
-            lines.append(f"    let r{j}{ann(typ)} = {initial};")
+            # The verifier establishes initialization on every path, including
+            # across switch cases where TypeScript cannot follow the program counter.
+            declaration = f"!: {typ}" if typed else ""
+            lines.append(f"    let r{j}{declaration};")
         code = fn["code"]
         spans = blocks(code)
         indent = "    "
@@ -129,16 +150,14 @@ def emit(program, *, typed=True):
         checks = [f"arguments.length !== {n}"]
         copies = []
         for j, typ in enumerate(types[:n]):
-            if typ.startswith("readonly "):
-                item = typ[9:-2]
-                checks.append(f"!Array.isArray(r{j})")
-                copies.extend([f"      r{j} = Array.from(r{j});",
-                               f'      if (r{j}.some(x => typeof x !== "{item}")) throw new TypeError("InvalidArguments");'])
+            if web and typ not in ("string", "boolean", "bigint"):
+                shape = string(web_ops.schema(fn["types"][j]))
+                copies.append(f"      r{j} = checked(r{j}, {shape});")
             else:
                 checks.append(f'typeof r{j} !== "{typ}"')
         args = "".join(f", r{j}" for j in range(n))
         result = f"f{i}(0{args})"
-        if TYPES[fn["returns"]].startswith("readonly "):
+        if names[fn["returns"]].startswith(("readonly ", "ReadonlyArray")):
             result = f"Object.freeze({result})"
         exports.extend([f"    [{name}]: function({params[2:]}){ret} {{",
                         '      if (' + " || ".join(checks) + ') throw new TypeError("InvalidArguments");',
@@ -154,6 +173,10 @@ def emit(program, *, typed=True):
 def html(program, source=None, params=None):
     js = emit(program, typed=False)
     payload = dict(js=js, ts=emit(program), source=source, ir=program, params=params)
+    if program["format"] == "unifer.web/1":
+        import web_ops
+        payload["shapes"] = {t: web_ops.schema(t) for fn in program["functions"][:program["public"]]
+                             for t in fn["types"][:fn["params"]]}
     template = Path(__file__).with_name("web_demo.html").read_text(encoding="utf-8")
     return template.replace("/*PROGRAM_DATA*/", string(payload))
 

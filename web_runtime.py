@@ -21,9 +21,108 @@ function quoteText(s/*: string*/) {
   }
   return out + q;
 }
-export function formatValue(v/*: unknown*/) {
-  if (!Array.isArray(v)) return String(v);
-  return "[" + v.map(x => typeof x === "string" ? quoteText(x) : String(x)).join(", ") + "]";
+/*type Option<T> = {readonly tag: "None"} | {readonly tag: "Some", readonly value: T};*/
+/*type Shape = string | Shape[];*/
+function some/*<T>*/(value/*: T*/)/*: Option<T>*/ {
+  return Object.freeze({tag: "Some", value});
+}
+function none()/*: {readonly tag: "None"}*/ {
+  return Object.freeze({tag: "None"});
+}
+function unwrap/*<T>*/(x/*: Option<T>*/)/*: T*/ {
+  if (x.tag !== "Some") throw new Error("MissingValue");
+  return x.value;
+}
+function fallback/*<T>*/(x/*: Option<T>*/, other/*: T*/)/*: T*/ {
+  return x.tag === "Some" ? x.value : other;
+}
+function lookup/*<K, V>*/(m/*: ReadonlyMap<K, V>*/, key/*: K*/)/*: Option<V>*/ {
+  const value = m.get(key);
+  return value === undefined ? none() : some(value);
+}
+function withoutKey/*<K, V>*/(m/*: ReadonlyMap<K, V>*/, key/*: K*/) {
+  const result = new Map(m);
+  result.delete(key);
+  return result;
+}
+function withoutItem/*<T>*/(s/*: ReadonlySet<T>*/, item/*: T*/) {
+  const result = new Set(s);
+  result.delete(item);
+  return result;
+}
+const tuples = new WeakSet/*<object>*/();
+function tuple/*<T extends unknown[]>*/(...items/*: T*/) {
+  tuples.add(items);
+  return Object.freeze(items);
+}
+function partition/*<T>*/(xs/*: readonly T[]*/, predicate/*: (x: T) => boolean*/) {
+  const yes/*: T[]*/ = [], no/*: T[]*/ = [];
+  for (const x of xs) (predicate(x) ? yes : no).push(x);
+  return tuple(Object.freeze(yes), Object.freeze(no));
+}
+function findItem/*<T>*/(xs/*: readonly T[]*/, predicate/*: (x: T) => boolean*/)/*: Option<T>*/ {
+  for (const x of xs) if (predicate(x)) return some(x);
+  return none();
+}
+function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
+  if (a === b) return true;
+  if (a instanceof Map && b instanceof Map) {
+    if (a.size !== b.size) return false;
+    for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k))) return false;
+    return true;
+  }
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    for (const x of a) if (!b.has(x)) return false;
+    return true;
+  }
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((x, i) => same(x, b[i]));
+  if (a && b && typeof a === "object" && typeof b === "object" && "tag" in a && "tag" in b)
+    return a.tag === b.tag && (a.tag === "None" || ("value" in a && "value" in b && same(a.value, b.value)));
+  return false;
+}
+function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
+  if (typeof shape === "string") {
+    if (typeof v === shape) return v;
+    if (shape === "None" && v && typeof v === "object" && "tag" in v && v.tag === "None") return none();
+  } else {
+    const [kind, ...args] = shape;
+    if (kind === "Map" && v instanceof Map) {
+      const out = new Map();
+      for (const [k, x] of v) out.set(inputValue(k, args[0]), inputValue(x, args[1]));
+      return out;
+    }
+    if (kind === "Set" && v instanceof Set) return new Set(Array.from(v, x => inputValue(x, args[0])));
+    if (kind === "Option" && v && typeof v === "object" && "tag" in v) {
+      if (v.tag === "None") return none();
+      if (v.tag === "Some" && "value" in v) return some(inputValue(v.value, args[0]));
+    }
+    if (kind === "Array" && Array.isArray(v)) return Object.freeze(Array.from(v, x => inputValue(x, args[0])));
+    if (kind === "Tuple" && Array.isArray(v) && v.length === args.length)
+      return tuple(...args.map((arg, i) => inputValue(v[i], arg)));
+  }
+  throw new TypeError("InvalidArguments");
+}
+function checked/*<T>*/(v/*: T*/, shape/*: Shape*/)/*: T*/ {
+  return inputValue(v, shape)/* as T*/;
+}
+function showItem(v/*: unknown*/)/*: string*/ {
+  return typeof v === "string" ? quoteText(v) : formatValue(v);
+}
+export function formatValue(v/*: unknown*/)/*: string*/ {
+  if (v instanceof Map)
+    return "Map{" + Array.from(v, ([k, x]) => showItem(k) + ": " + showItem(x)).join(", ") + "}";
+  if (v instanceof Set) return "Set{" + Array.from(v, showItem).join(", ") + "}";
+  if (Array.isArray(v)) {
+    if (tuples.has(v)) return "(" + v.map(formatValue).join(", ") + ")";
+    return "[" + v.map(showItem).join(", ") + "]";
+  }
+  if (v && typeof v === "object" && "tag" in v) {
+    if (v.tag === "Some" && "value" in v) return "Some(" + formatValue(v.value) + ")";
+    if (v.tag === "None") return "None";
+  }
+  return String(v);
 }
 function formatText(s/*: string*/, ...args/*: unknown[]*/) {
   return s.replace(/\{\{|\}\}|\{([0-9]+)\}|[{}]/g, (m/*: string*/, i/*: string*/) => {
@@ -91,6 +190,9 @@ def callback(op, args):
     closed = "".join(f", r{r}" for r in rest)
     call = f"f{fn}(depth + 1, {inputs}{closed})"
     arrow = f"({params}) => {call}"
+    if op in ("find", "partition"):
+        helper = "findItem" if op == "find" else "partition"
+        return f"{helper}(r{seq}, {arrow})"
     if op == "fold":
         return f"r{seq}.reduce({arrow}, r{seed})"
     if op == "scan":
@@ -104,6 +206,14 @@ def callback(op, args):
 
 
 def expression(op, args, types):
+    if op == "none":
+        return "none()"
+    if op in ("newMap", "newSet"):
+        return f"new {op[3:]}(" + (f"r{args[1]}" if len(args) > 1 else "") + ")"
+    if op == "field":
+        return f"r{args[0]}[{args[1]}]"
+    if op == "tuple":
+        return "tuple(" + ", ".join(f"r{r}" for r in args) + ")"
     if op in CALLBACKS:
         return callback(op, args)
     if op == "array":
@@ -116,12 +226,44 @@ def expression(op, args, types):
     if op == "index":
         seq = f"[...{a}]" if typ == "string" else a
         return f"element({seq}, {rest[0]})"
+    if op in ("==", "!=", "===", "!==") and typ not in ("bigint", "string", "boolean"):
+        return ("!" if op.startswith("!") else "") + f"same({a}, {rest[0]})"
+    if op in ("some", "unwrap", "orElse"):
+        return ("fallback" if op == "orElse" else op) + "(" + ", ".join(regs) + ")"
+    if op == "isSome":
+        return f'{a}.tag === "Some"'
     if op == "in":
+        if types[args[1]].startswith(("ReadonlyMap", "ReadonlySet")):
+            return f"{rest[0]}.has({a})"
+        if typ.startswith("readonly ["):
+            return f"{rest[0]}.some(x => same(x, {a}))"
         return f"{rest[0]}.includes({a})"
-    if op in ("==", "!=", "===", "!==") and typ.startswith("readonly"):
-        b = rest[0]
-        neg = "!" if op.startswith("!") else ""
-        return f"{neg}({a}.length === {b}.length && {a}.every((x, i) => x === {b}[i]))"
+    if typ.startswith(("ReadonlyMap", "ReadonlySet")):
+        if op == "size":
+            return f"BigInt({a}.size)"
+        if op == "isEmpty":
+            return f"{a}.size === 0"
+        if op in ("keys", "values", "toArray"):
+            method = "keys" if op == "keys" else "values"
+            return f"Array.from({a}.{method}())"
+        if op == "entries":
+            return f"Array.from({a}, ([k, v]) => tuple(k, v))"
+        if op == "get":
+            return f"lookup({a}, {rest[0]})"
+        if op == "contains":
+            return f"{a}.has({rest[0]})"
+        if op == "put":
+            return f"new Map({a}).set({rest[0]}, {rest[1]})"
+        if op == "add":
+            return f"new Set({a}).add({rest[0]})"
+        if op == "remove":
+            fn = "withoutKey" if typ.startswith("ReadonlyMap") else "withoutItem"
+            return f"{fn}({a}, {rest[0]})"
+        if op == "union":
+            return f"new Set([...{a}, ...{rest[0]}])"
+        if op in ("intersection", "difference"):
+            negate = "!" if op == "difference" else ""
+            return f"new Set([...{a}].filter(x => {negate}{rest[0]}.has(x)))"
     if op in ("<", ">", "<=", ">=") and typ == "string":
         return f"compareText({a}, {rest[0]}) {op} 0"
     helper = {"format": "formatText", "display": "formatValue", "lines": "splitLines",

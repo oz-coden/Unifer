@@ -1,0 +1,44 @@
+Map<String, int> increment(Map<String, int> counts, String word) =
+    counts.put(word, counts.get(word).orElse(0) + 1);
+
+Array<String> words(String text) =
+    text.lower().lines()
+        .flatMap(line => line.replace("\t", " ").split(" "))
+        .filter(word => !word.isEmpty());
+
+Map<String, int> counts(String text) =
+    words(text).fold(new Map<String, int>(), increment);
+
+Set<String> unique(String text) =
+    new Set<String>(words(text));
+
+Option<int> lookup(String text, String word) =
+    counts(text).get(word.lower());
+
+(int total, int kinds) summary(String text) {
+    auto xs = words(text);
+    return (xs.count(x => true), new Set<String>(xs).size());
+}
+
+String report(String text) =
+    counts(text).entries()
+        .map(pair => $"{pair[0]}: {pair[1]}")
+        .join("\n");
+
+Set<String> merge(Set<String> a, Set<String> b) = a.union(b);
+
+String describe(Option<int> count) = match (count) {
+    Some(n) => $"Found: {n}",
+    None => "Not found"
+};
+
+String heading((int total, int kinds) info) =
+    $"{info.total} words / {info.kinds} unique";
+
+void main() {
+    auto text = "Red blue red\n猫 Blue 猫 猫";
+    auto (total, kinds) = summary(text);
+    println(heading((total, kinds)));
+    println(report(text));
+    println(describe(lookup(text, "green")));
+}

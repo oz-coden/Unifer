@@ -23,16 +23,16 @@ def index(i, size):
 def validate(program, *, extension=None):
     # The native emitter always selects the original scalar dialect.
     dialect = extension.FORMAT if extension else FORMAT
-    allowed = extension.TYPES if extension else ("int", "bool")
+    allowed = extension.valid if extension else lambda t: t in ("int", "bool")
     require(isinstance(program, dict) and program.get("format") == dialect, "format")
     funcs = program.get("functions")
     require(isinstance(funcs, list) and index(program.get("entry"), len(funcs)), "entry")
     for fn in funcs:
         require(isinstance(fn, dict) and isinstance(fn.get("name"), str), "function")
         types = fn.get("types")
-        require(isinstance(types, list) and all(t in allowed for t in types), "types")
+        require(isinstance(types, list) and all(allowed(t) for t in types), "types")
         require(index(fn.get("params"), min(len(types), 128) + 1)
-                and fn.get("returns") in (*allowed, "void"), "signature")
+                and (fn.get("returns") == "void" or allowed(fn.get("returns"))), "signature")
     main = funcs[program["entry"]]
     require(main["params"] == 0 and main["returns"] == "void", "main signature")
     for fn in funcs:
@@ -40,6 +40,9 @@ def validate(program, *, extension=None):
 
 
 def check_body(fn, funcs, extension):
+    def accepts(want, got):
+        return want == got or (extension is not None and got == "None" and want in extension.OPTIONS)
+
     code, types = fn.get("code"), fn["types"]
     require(isinstance(code, list) and code, "body")
     incoming = {0: (1 << fn["params"]) - 1}
@@ -56,7 +59,7 @@ def check_body(fn, funcs, extension):
         edges = [pc + 1]
         if op == "return":
             require(not args and pc == len(code)-1, "return position")
-            require(fn["returns"] == ("void" if dst is None else read(dst)), "return type")
+            require(accepts(fn["returns"], "void" if dst is None else read(dst)), "return type")
             continue
         if op in BRANCHES:
             require(index(dst, len(code)) and dst > pc, "branch target")
@@ -73,7 +76,8 @@ def check_body(fn, funcs, extension):
             if op == "call":
                 require(args and index(args[0], len(funcs)), "callee")
                 target = funcs[args[0]]
-                require([read(r) for r in args[1:]] == target["types"][:target["params"]], "arguments")
+                require(len(args) - 1 == target["params"] and
+                        all(accepts(t, read(r)) for t, r in zip(target["types"], args[1:])), "arguments")
                 typ = target["returns"]
             elif extension and extension.handles(op):
                 typ = extension.check(op, args, read, funcs)
@@ -87,7 +91,9 @@ def check_body(fn, funcs, extension):
                 typ = read(args[0])
                 require(op == "copy" or typ == ("bool" if op == "not" else "int"), "unary type")
             elif op in ARITH or op in COMPARE:
-                require(len(args) == 2 and read(args[0]) == read(args[1]), "binary")
+                require(len(args) == 2, "binary arity")
+                a, b = map(read, args)
+                require(accepts(a, b) or accepts(b, a), "binary")
                 require(read(args[0]) == "int" or (extension and read(args[0]) == "String" and op in COMPARE) or op in ("==", "!=", "===", "!=="), "binary type")
                 typ = "bool" if op in COMPARE else "int"
             else:
@@ -95,7 +101,7 @@ def check_body(fn, funcs, extension):
             if typ == "void":
                 require(dst is None, "void result")
             else:
-                require(index(dst, len(types)) and types[dst] == typ, "destination")
+                require(index(dst, len(types)) and accepts(types[dst], typ), "destination")
                 ready |= 1 << dst
         for edge in edges:
             require(edge < len(code), "missing return")

@@ -28,7 +28,7 @@ form{padding:24px}h2{margin:0;font-size:17px}.control{display:grid;gap:7px;margi
 textarea{resize:vertical;padding:9px 12px;line-height:1.5} .wide{grid-column:1/-1}
 select,input,textarea{width:100%;min-width:0;font-family:var(--mono);color:#173333;background:#fafbf9}
 #args{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:0 12px;max-height:265px;overflow:auto}
-#signature{font:13px/1.6 var(--mono);color:var(--green);overflow-wrap:anywhere;margin-top:14px}
+small{font-size:12px;color:#526966}#signature{font:13px/1.6 var(--mono);color:var(--green);overflow-wrap:anywhere;margin-top:14px}
 .run{display:flex;justify-content:center;align-items:center;gap:9px;margin-top:19px;width:100%;border:none;font-weight:650;color:white;background:var(--green);min-height:47px}.run:hover{background:#005143}
 .output{padding:22px 24px;border-top:1px solid var(--border)}
 #state{font-size:12px;color:var(--green);font-weight:600}#out{white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;overflow:auto;background:#edf4ef;border-radius:10px;margin-top:15px;font-size:16px;line-height:1.7;padding:16px;min-height:107px}
@@ -132,6 +132,35 @@ function result(text, state, failed = false) {
   byId("out").classList.toggle("error", failed);
   byId("state").textContent = state;
 }
+function example(shape) {
+  if (typeof shape === "string") return {string:"猫", bigint:2, boolean:true, None:null}[shape];
+  const [kind, ...args] = shape;
+  if (kind === "Tuple") return args.map(example);
+  if (kind === "Map") return [args.map(example)];
+  if (kind === "Option") return example(args[0]);
+  return [example(args[0])];
+}
+function readComposite(shape, v) {
+  if (shape === "bigint") {
+    if (Number.isSafeInteger(v) || (typeof v === "string" && /^-?\d+$/.test(v))) return BigInt(v);
+    throw new Error("大きな整数は引用符で囲んでください。");
+  }
+  if (shape === "None" && v === null) return {tag:"None"};
+  if (typeof shape === "string") {
+    if (typeof v === shape) return v;
+    throw new Error("要素の型を確認してください。");
+  }
+  const [kind, ...args] = shape;
+  if (kind === "Option") return v === null ? {tag:"None"} : {tag:"Some", value:readComposite(args[0], v)};
+  if (!Array.isArray(v)) throw new Error("JSON 配列を入力してください。");
+  if (kind === "Tuple") {
+    if (args.length !== v.length) throw new Error("タプルの要素数が違います。");
+    return args.map((t,i) => readComposite(t, v[i]));
+  }
+  if (kind === "Map") return new Map(v.map(pair => readComposite(["Tuple", ...args], pair)));
+  const items = v.map(x => readComposite(args[0], x));
+  return kind === "Set" ? new Set(items) : items;
+}
 function selectFunction() {
   stop();
   const fn = functions[pick.value];
@@ -145,25 +174,33 @@ function selectFunction() {
     const label = document.createElement("label");
     label.htmlFor = "arg" + i;
     label.textContent = (data.params?.[pick.value]?.[i] ?? "arg" + (i+1)) + " · " + type;
-    const wide = type === "String" || type.startsWith("Array<");
+    const wide = type !== "int" && type !== "bool";
     if (wide) box.classList.add("wide");
     const input = document.createElement(type === "bool" ? "select" : wide ? "textarea" : "input");
     input.id = label.htmlFor;
     if (type === "bool") input.append(new Option("true"), new Option("false"));
     else {
       const examples = {
-        String: i ? "#" : "Hello  Unifer\n猫 🐾",
+        String: i ? (data.params?.[pick.value]?.[i] === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
         "Array<int>": "[4, 3, -2, 6]",
         "Array<bool>": "[true, false, true]",
         "Array<String>": '["Hello", "Unifer", "猫"]'
       };
-      input.value = examples[type] ?? (i === 0 ? "12" : "5");
+      const shape = data.shapes?.[type];
+      input.value = examples[type] ?? (wide ? JSON.stringify(example(shape)) : i ? "5" : "12");
+      if (wide && !examples[type]) {
+        const hint = document.createElement("small");
+        hint.textContent = {Map:"[キー, 値] の配列", Set:"要素の配列", Tuple:"宣言順の配列",
+                            Option:"JSON 値で Some、null で None"}[shape[0]] ?? "JSON 配列";
+        box.append(hint);
+      }
       if (wide) input.rows = type === "String" && !i ? 2 : 1;
       input.maxLength = 4096;
       input.autocomplete = "off";
       input.spellcheck = false;
     }
-    box.append(label, input);
+    box.prepend(label);
+    box.append(input);
     args.append(box);
   });
   result("実行すると結果が表示されます。", "待機中");
@@ -191,6 +228,11 @@ function parseInput(type, raw) {
     if (!v.startsWith("[") || !v.endsWith("]")) throw new Error("整数の配列を [1, 2] の形式で入力してください。");
     const body = v.slice(1, -1).trim();
     return body ? body.split(",").map(x => parseInput("int", x)) : [];
+  }
+  if (!["Array<bool>", "Array<String>"].includes(type)) {
+    let value;
+    try { value = JSON.parse(v); } catch { throw new Error("JSON の書式を確認してください。"); }
+    return readComposite(data.shapes[type], value);
   }
   try {
     const xs = JSON.parse(v);

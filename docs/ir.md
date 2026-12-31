@@ -234,9 +234,45 @@ u.last("猫🐾");                  // "🐾"
 
 - 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
 - 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
-- 配列の入れ子、固定長の配列引数、タプル、Option、Map、Set、クラス、実数、契約付き関数は Web 変換の対象外です。
+- 配列を直接要素とする配列、固定長の配列引数、クラス、実数、契約付き関数は Web 変換の対象外です。
 
 Web 向けの直接変換と `--emit-web-ir-json` は `unifer.web/1` を使用します。スカラー IR と命令の検証を共有し、Web 固有の型、メソッドの引数、コールバックの署名も検査します。functions の先頭 public 個が公開関数です。後続の関数にはラムダ本体を格納し、外側のスコープから参照する値を通常の引数に続けて渡します。C99 向けには従来どおり `--emit-ir-json` で `unifer.scalar/1` を生成してください。
+
+### Map、Set、Option、タプル
+
+[単語集計の例](../examples/web_counts.uf)は、文字列の分割、Map への集計、初出順での表示を組み合わせています。半角空白、タブ、改行を区切りとし、英字を小文字に揃えます。日本語の形態素解析は行いません。
+
+```sh
+python3 unifer.py --emit-js examples/web_counts.uf > counts.mjs
+python3 unifer.py --emit-html examples/web_counts.uf > counts.html
+```
+
+```js
+import { createProgram } from "./counts.mjs";
+
+const u = createProgram();
+const text = "Red blue red";
+u.counts(text);          // Map { "red" => 2n, "blue" => 1n }
+u.unique(text);          // Set { "red", "blue" }
+u.lookup(text, "RED");   // { tag: "Some", value: 2n }
+u.lookup(text, "green"); // { tag: "None" }
+u.heading(u.summary(text)); // "3 words / 2 unique"
+```
+
+| Unifer | TypeScript での表現 | HTML の引数欄の例 |
+|---|---|---|
+| Map<String, int> | `ReadonlyMap<string, bigint>` | `[["red", 2], ["blue", 1]]` |
+| Set<String> | `ReadonlySet<string>` | `["red", "blue"]` |
+| Option<int> | `{tag: "Some", value: bigint}` または `{tag: "None"}` | `0` または `null` |
+| (int total, int kinds) | `readonly [bigint, bigint]` | `[3, 2]` |
+
+HTML の複合型の入力で JavaScript の安全な整数範囲を超える値は、`[["red", "9007199254740993"]]` のように整数を引用符で囲んでください。Option<String> の場合、JSON の `"null"` は文字列を格納した Some、`null` は None を表します。
+
+- Map のキーと値、Set と Option の要素は int、bool、String に対応します。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
+- 反復と表示は挿入順です。既存のキーを更新すると位置は変わらず、削除してから追加すると末尾に移ります。等価比較では挿入順を無視します。
+- 公開関数は受け取った Map と Set をコピーします。更新でも新しいコレクションを作るため、既存の値は変化しません。JavaScript 側で受け取った Map と Set は通常のオブジェクトで、読み取り専用の制約は TypeScript 上のものです。更新ごとにコピーするため、大量の異なるキーを順に追加する処理では総コピー量が二次的に増えます。
+- Option は Some、None、orElse と、ガードのない Some と None の2分岐の match に対応します。配列の find は Option を、partition は条件に合う配列と残りの配列のタプルを返します。
+- タプルのフィールドには int、bool、String とこれらの1次元配列を指定できます。タプルの配列も使用できます。フィールド名は Unifer 側で解決し、生成コードでは位置でアクセスします。負の添字と、不要な値を `_` で捨てる分解を利用できます。
 
 ### HTML の共有と実行
 
