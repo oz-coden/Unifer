@@ -42,3 +42,19 @@ auto value = match (first) {
 ```
 
 flatMap は各コールバックが返す配列を順に 1 段だけ連結します。find は最初の一致を Option に包みます。any、all、find は結果が決まった時点で探索を終えます。count は条件を満たす要素を最後まで数えます。これらの判定には bool が必要です。空配列では順に any は false、all は true、find は None、count は 0 です。コールバックが持つ効果は呼び出し側の解析にも使われます。
+
+## 分割と累積計算
+
+[配列操作の例](../examples/sequence.uf) では、増減量から合計の推移を計算します。
+
+```unifer
+auto changes = [4, 3, -2, 6];
+auto (gains, losses) = changes.partition(x => x > 0);
+auto history = changes.scan(0, (total, x) => total + x);
+```
+
+partition は各要素を順に一度ずつ判定し、`([4, 3, 6], [-2])` を返します。scan は初期値も含めて `[0, 4, 7, 5, 11]` を返します。空配列の scan は初期値だけを含みます。
+
+`history.takeWhile(x => x < 6)` は `[0, 4]`、`history.dropWhile(x => x < 6)` は `[7, 5, 11]` です。両方とも 7 で判定を打ち切るので、後続の 5 は後半に残ります。
+
+`history.mapIndexed((i, x) => (i, x))` は各要素に 0 始まりの整数添字を付けます。いずれも配列を第 1 引数にした関数記法で呼べます。

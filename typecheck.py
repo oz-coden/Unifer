@@ -9,7 +9,8 @@ from grammar.parser import Node
 from objects import Unsupported
 
 NUMERIC = {"nat", "int", "rat"}
-ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap")
+ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap",
+             "partition", "takeWhile", "dropWhile", "mapIndexed", "scan")
 
 
 class StaticError(Unsupported):
@@ -921,14 +922,17 @@ class Checker:
         return Signature(stages[0][1].inputs, stages[-1][1].output, node)
 
     def array_call(self, node, key, args, env):
-        arity = 3 if key == "fold" else 2
+        seeded = key in ("fold", "scan")
+        arity = 3 if seeded else 2
         if len(args) != arity or any(k or not expr for k, (expr, _) in args):
             self.fail(node, f"{key} requires {arity} positional arguments")
         seq = args[0][1][1]
         if not isinstance(seq, Applied) or seq.name != "array":
             self.fail(node, f"{key} requires an array")
         expr, sig = args[-1][1]
-        inputs = (args[1][1][1], seq.item) if key == "fold" else (seq.item,)
+        inputs = (args[1][1][1], seq.item) if seeded else (seq.item,)
+        if key == "mapIndexed":
+            inputs = ("int", seq.item)
         sig = self.callback(expr, sig, inputs, env)
         self.callbacks[id(node)] = [(expr, sig)]
         if sig.output == "void":
@@ -937,15 +941,21 @@ class Checker:
             if not isinstance(sig.output, Applied) or sig.output.name != "array":
                 self.fail(expr, "flatMap callback must return an array")
             return Applied("array", sig.output.item)
-        if key in ("filter", "any", "all", "count", "find"):
+        if key in ("filter", "any", "all", "count", "find", "partition", "takeWhile", "dropWhile"):
             self.require(expr, "bool", sig.output)
             if key == "find":
                 return Nominal("Option", (seq.item,))
-            if key == "filter":
+            if key == "partition":
+                group = Applied("array", seq.item)
+                return Product((group, group))
+            if key in ("filter", "takeWhile", "dropWhile"):
                 return Applied("array", seq.item)
             return "int" if key == "count" else "bool"
-        if key == "fold":
+        if seeded:
             self.require(expr, inputs[0], sig.output)
+            if key == "scan":
+                length = None if seq.length is None else seq.length + 1
+                return Applied("array", inputs[0], length)
             return inputs[0]
         return Applied("array", sig.output, seq.length)
 

@@ -350,14 +350,33 @@ class Machine:
         return given
 
     def array_call(self, name, values):
-        if len(values) != (3 if name == "fold" else 2) or not isinstance(values[0], list):
+        seeded = name in ("fold", "scan")
+        if len(values) != (3 if seeded else 2) or not isinstance(values[0], list):
             raise Unsupported(f"invalid arguments to {name}")
         items, callback = values[0], values[-1]
-        if name == "fold":
+        if seeded:
             acc = values[1]
+            history = [acc] if name == "scan" else None
             for item in items:
                 acc = self.call(callback, [(None, acc), (None, item)])
-            return acc
+                if history is not None:
+                    history.append(acc)
+            return history if history is not None else acc
+        if name == "mapIndexed":
+            return [self.call(callback, [(None, i), (None, x)]) for i, x in enumerate(items)]
+        if name in ("takeWhile", "dropWhile"):
+            end = 0
+            for item in items:
+                if not boolean(self.call(callback, [(None, item)])):
+                    break
+                end += 1
+            return items[:end] if name == "takeWhile" else items[end:]
+        if name == "partition":
+            yes, no = [], []
+            for item in items:
+                matches = boolean(self.call(callback, [(None, item)]))
+                (yes if matches else no).append(item)
+            return TupleValue((yes, no))
         result = []
         count = 0
         for item in items:

@@ -153,6 +153,11 @@ void main() {
 | `xs.count(p)` | `count(xs, p)` | 条件を満たす要素数 |
 | `xs.find(p)` | `find(xs, p)` | 最初の一致を表す Some または None |
 | `xs.flatMap(f)` | `flatMap(xs, f)` | f が返す配列を順に連結した配列 |
+| `xs.partition(p)` | `partition(xs, p)` | 条件を満たす配列と満たさない配列の組。どちらも元の順序を保つ |
+| `xs.takeWhile(p)` | `takeWhile(xs, p)` | 先頭から条件を満たし続ける間の要素 |
+| `xs.dropWhile(p)` | `dropWhile(xs, p)` | 最初に条件を満たさない要素から末尾まで |
+| `xs.mapIndexed(f)` | `mapIndexed(xs, f)` | 0 始まりの int 添字と要素を順に f に渡した結果の配列 |
+| `xs.scan(seed, f)` | `scan(xs, seed, f)` | 初期値と各ステップの累積値を並べた、元より 1 要素長い配列 |
 | `xs.fold(seed, f)` | `fold(xs, seed, f)` | 左から f に累積値と要素を渡した最終値。空なら seed |
 
 `f >> g` は単項関数を左から合成します。合成した関数を呼び出した時点で f、g の順に本体を実行します。各段の効果は呼び出し側に伝播します。整数同士の `>>` と `<<` はシフトで、負のシフト量は DomainError です。
@@ -338,6 +343,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 | [construction.uf](examples/construction.uf) | コンストラクタの委譲・型を省略した new |
 | [overloads.uf](examples/overloads.uf) | コンストラクタの選択・継承とオーバーロード・super |
 | [vectors.uf](examples/vectors.uf) | ベクトルの加算・左右のスカラー倍・同名関数の選択 |
+| [sequence.uf](examples/sequence.uf) | 配列の分割、累積値、先頭部分の抽出、添字付き変換 |
 | [arrays.uf](examples/arrays.uf) | map・filter・fold、関数合成、配列と引数の展開 |
 | [containers.uf](examples/containers.uf) | ジェネリッククラス・Option・Result・match |
 | [numbers.uf](examples/numbers.uf) | 正確な有理数とユークリッド除法 |

@@ -1,0 +1,14 @@
+int add(int a, int b) = a + b;
+
+void main() {
+    auto changes = [4, 3, -2, 6];
+    auto (gains, losses) = changes.partition(x => x > 0);
+    println(gains);
+    println(losses);
+
+    auto history = changes.scan(0, add);
+    println(history);
+    println(history.takeWhile(x => x < 6));
+    println(history.dropWhile(x => x < 6));
+    println(history.mapIndexed((i, x) => (i, x)));
+}
