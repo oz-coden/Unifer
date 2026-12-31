@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 
 from grammar.parser import Node, location
 from ir_opt import optimize
-from ownership import Summary, Transfer, summarize, transfers
+from ownership import Summary, Transfer, collection_edits, result_site, summarize, transfers
 from typecheck import base, typename, unwrap
 from objects import Fault, Unsupported
 from valueops import Case, TupleValue
@@ -28,6 +28,8 @@ class Plan:
     offset: int
     types: tuple
     code: tuple
+    edits: frozenset = frozenset()
+    receiver: str | None = None
 
     def verify(self):
         """Forward edges allow a single pass for definite assignment."""
@@ -79,13 +81,19 @@ class Plan:
 
     def execute(self, vm, env, transfer=None):
         regs = [None] * len(self.types)
+        final = result_site(self) if transfer else -1
+        pipeline = transfer or (Transfer() if len(self.edits) > 1 else None)
         pc = 0
         while True:
             ins = self.code[pc]
             op, args, data = ins.op, ins.inputs, ins.data
             pc += 1
             # The transfer belongs only to the operation producing this plan's result.
-            move = transfer if transfer and pc == len(self.code) - 1 else None
+            move = transfer if pc - 1 == final else None
+            if pipeline and pc - 1 in self.edits:
+                move = pipeline
+                if move.outgoing:
+                    move.incoming, move.outgoing = move.outgoing, None
             # Calls and joins retain the location of the last evaluated operand.
             if (op in ("const", "literal", "load", "global", "binary", "operator", "super",
                        "closure", "constructor", "ast") or (op == "array" and not args)):
@@ -131,7 +139,11 @@ class Plan:
                 if self.types[ins.dest] == "bool":
                     value = vm.boolean(value)
             elif op == "coerce":
-                value = vm.coerce(regs[args[0]], self.types[ins.dest])
+                old = regs[args[0]]
+                value = vm.coerce(old, self.types[ins.dest])
+                if (transfer and transfer.outgoing and transfer.outgoing[0] is old and
+                        isinstance(value, list) and value is not old):
+                    transfer.publish(value, None)
             elif op == "text":
                 value = vm.unescape(data)
             elif op == "display":
@@ -143,12 +155,16 @@ class Plan:
             elif op == "spread":
                 value = vm.spread(regs[args[0]])
             elif op == "array":
-                value = []
-                for expand, r in zip(data, args, strict=True):
+                reuse = move and args and data[0] and move.owns(regs[args[0]])
+                value = regs[args[0]] if reuse else []
+                start = 1 if reuse else 0
+                for expand, r in zip(data[start:], args[start:], strict=True):
                     if expand:
                         value.extend(regs[r])
                     else:
                         value.append(regs[r])
+                if move:
+                    move.publish(value, None)
             elif op == "tuple":
                 value = TupleValue(tuple(regs[r] for r in args))
             elif op == "index":
@@ -223,6 +239,8 @@ class Plan:
                 operands.append(str(ins.data).lower())
             elif ins.data is not None:
                 operands.insert(0, str(ins.data))
+            if pc in self.edits and len(self.edits) > 1:
+                operands.append("[edit]")
             yield f"  {pc:03}  {prefix}{op} {' '.join(operands)}"
 
 
@@ -535,7 +553,8 @@ def lower_block(node, scope, plans, vm, delegations, summaries):
         elif binding := stmt.get("binding") or stmt.get("constant"):
             declared = binding.get("type")
             simple_class = (vm.optimize and declared and unwrap(declared).kind == "namedType"
-                            and unwrap(declared).parts[0] in vm.objects.layouts)
+                            and (unwrap(declared).parts[0] in vm.objects.layouts or
+                                 unwrap(declared).parts[0] in ("Map", "Set", "Array")))
             if (binding.kind == "constant" or binding.get("unpack") or binding.get("condition")
                     or (declared and not simple_class)):
                 name = "(...)" if binding.get("unpack") else binding.parts[binding.parts.index("=")-1]
@@ -579,7 +598,9 @@ def compile_program(checker, root, entry=None):
             builder.jump(node, "result", result)
             plan = Plan(scope or "<global>", node.offset, tuple(builder.types), tuple(builder.code))
             plan.verify()
-            plans[id(node)] = optimize(plan, checker.vm) if checker.vm.optimize else plan
+            if checker.vm.optimize:
+                plan = collection_edits(optimize(plan, checker.vm), checker.vm)
+            plans[id(node)] = plan
             for bridge in builder.bridges:
                 children(bridge, scope)
         else:

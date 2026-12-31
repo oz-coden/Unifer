@@ -1,0 +1,13 @@
+;; Exact arithmetic, direct calls, forward branches and short-circuit conditions.
+int factorial(int n) = n <= 1 ? 1 : n * factorial(n - 1);
+bool valid(int n) = 0 <= n <= 50;
+int quotient(int a, int b) = a // b;
+
+void main() {
+    int n = 50;
+    println(valid(n) && factorial(0) == 1);
+    println(factorial(n));
+    println(quotient(-12, -5));
+    println(-12 % -5);
+    println(false && quotient(1, 0) > 0);
+}

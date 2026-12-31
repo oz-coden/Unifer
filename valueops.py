@@ -4,7 +4,6 @@ from pathlib import Path
 import os
 import stat
 import sys
-from typing import NamedTuple
 
 from objects import Fault, Instance, Unsupported
 
@@ -89,15 +88,19 @@ class Case:
 # One persistent radix tree maps hashes to collision buckets. A second maps
 # monotonically increasing slots to pairs, so walking it gives insertion order.
 # A branch skips all nibbles shared by its children. A leaf holds one full code.
-class _Leaf(NamedTuple):
+@dataclass(slots=True, eq=False)
+class _Leaf:
     code: int
     value: object
+    owner: object = None
 
 
-class _Branch(NamedTuple):
+@dataclass(slots=True, eq=False)
+class _Branch:
     code: int  # representative key, only its prefix above shift is significant
     shift: int
-    children: tuple
+    children: list
+    owner: object = None
 
 
 _EMPTY = (None,) * 16
@@ -110,25 +113,31 @@ def _get(tree, code):
     return tree.value if tree is not None and tree.code == code else ()
 
 
-def _write(tree, code, value):
-    """Copy just the changed path. A None value deletes an existing leaf."""
+def _write(tree, code, value, owner=None):
+    """Copy shared paths. A private edit token permits changing matching nodes."""
     if tree is None:
-        return _Leaf(code, value)
+        return _Leaf(code, value, owner)
+    private = owner is not None and tree.owner is owner
     difference = tree.code ^ code
     if isinstance(tree, _Leaf) and not difference:
-        return None if value is None else _Leaf(code, value)
+        if value is None:
+            return None
+        if private:
+            tree.value = value
+            return tree
+        return _Leaf(code, value, owner)
     if isinstance(tree, _Leaf) or difference >> (tree.shift + 4):
         shift = (difference.bit_length() - 1) & ~3
         children = list(_EMPTY)
         children[(tree.code >> shift) & 15] = tree
-        children[(code >> shift) & 15] = _Leaf(code, value)
-        return _Branch(code, shift, tuple(children))
+        children[(code >> shift) & 15] = _Leaf(code, value, owner)
+        return _Branch(code, shift, children, owner)
     i = (code >> tree.shift) & 15
-    children = list(tree.children)
-    children[i] = _write(children[i], code, value)
+    children = tree.children if private else tree.children.copy()
+    children[i] = _write(children[i], code, value, owner)
     if children[i] is None and children.count(None) == 15:
         return next(child for child in children if child is not None)
-    return _Branch(tree.code, tree.shift, tuple(children))
+    return tree if private else _Branch(tree.code, tree.shift, children, owner)
 
 
 def _ordered(tree):
@@ -194,28 +203,28 @@ class Collection:
     def contains(self, key, equal):
         return self._find(key, equal)[2] is not None
 
-    def put(self, key, value, equal):
+    def put(self, key, value, equal, *, owner=None):
         code, bucket, slot = self._find(key, equal)
         if slot is None:
             slot = self._next
-            buckets = _write(self._buckets, code, bucket + ((slot, key),))
-            order = _write(self._order, slot, (key, value))
+            buckets = _write(self._buckets, code, bucket + ((slot, key),), owner)
+            order = _write(self._order, slot, (key, value), owner)
             return Collection(self.kind, buckets, order, self._size + 1, slot + 1)
         if self.kind == "Set":
             return self
         original = _get(self._order, slot)[0]
-        order = _write(self._order, slot, (original, value))
+        order = _write(self._order, slot, (original, value), owner)
         return Collection(self.kind, self._buckets, order, self._size, self._next)
 
-    def remove(self, key, equal):
+    def remove(self, key, equal, *, owner=None):
         code, bucket, slot = self._find(key, equal)
         if slot is None:
             return self
         if self._size == 1:
             return Collection(self.kind)
         rest = tuple(pair for pair in bucket if pair[0] != slot)
-        buckets = _write(self._buckets, code, rest or None)
-        order = _write(self._order, slot, None)
+        buckets = _write(self._buckets, code, rest or None, owner)
+        order = _write(self._order, slot, None, owner)
         return Collection(self.kind, buckets, order, self._size - 1, self._next)
 
     def same(self, other, equal, strict):
@@ -227,7 +236,7 @@ class Collection:
                 return False
         return True
 
-    def invoke(self, op, args, equal, case, product):
+    def invoke(self, op, args, equal, case, product, *, owner=None):
         if op == "size":
             return len(self)
         if op == "isEmpty":
@@ -243,18 +252,18 @@ class Collection:
             result = self
             if op == "union":
                 for key in other:
-                    result = result.put(key, None, equal)
+                    result = result.put(key, None, equal, owner=owner)
             else:
-                for key in self:
+                for key in (tuple(self) if owner is not None else self):
                     if other.contains(key, equal) != (op == "intersection"):
-                        result = result.remove(key, equal)
+                        result = result.remove(key, equal, owner=owner)
             return result
         if op in ("put", "add"):
-            return self.put(args[0], args[1] if op == "put" else None, equal)
+            return self.put(args[0], args[1] if op == "put" else None, equal, owner=owner)
         if op == "contains":
             return self.contains(args[0], equal)
         if op == "remove":
-            return self.remove(args[0], equal)
+            return self.remove(args[0], equal, owner=owner)
         if op == "get":
             slot = self._find(args[0], equal)[2]
             if slot is None:

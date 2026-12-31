@@ -412,11 +412,30 @@ class Machine:
             given[key] = value
         return given
 
-    def array_call(self, name, values):
+    def array_call(self, name, values, transfer=None):
         seeded = name in ("fold", "scan")
         if len(values) != (3 if seeded else 2) or not isinstance(values[0], list):
             raise Unsupported(f"invalid arguments to {name}")
         items, callback = values[0], values[-1]
+        if transfer and name in ("map", "filter"):
+            # Compact towards the front. Never overwrite an unread item.
+            reuse = transfer.owns(items)
+            result = items if reuse else []
+            size = 0
+            for item in items:
+                value = self.call(callback, [(None, item)])
+                if name == "filter":
+                    if not boolean(value):
+                        continue
+                    value = item
+                if reuse:
+                    result[size] = value
+                else:
+                    result.append(value)
+                size += 1
+            if reuse:
+                del result[size:]
+            return transfer.publish(result, None)
         if seeded:
             acc = values[1]
             history = [acc] if name == "scan" else None
@@ -471,7 +490,7 @@ class Machine:
             key = fn.member.parts[0]
             receiver = fn.receiver
             if fn.kind == "extension":
-                return self.call(Function(key), [(None, receiver)] + args, site)
+                return self.call(Function(key), [(None, receiver)] + args, site, transfer=transfer)
             if fn.kind == "orElse":
                 if len(args) != 1:
                     raise Unsupported("orElse requires one argument")
@@ -479,6 +498,10 @@ class Machine:
             self.offset = fn.member.offset
             values = [v for _, v in args]
             if isinstance(receiver, Collection):
+                if transfer:
+                    owner = transfer.incoming[1] if transfer.owns(receiver) else object()
+                    result = receiver.invoke(key, values, equal, Case, TupleValue, owner=owner)
+                    return transfer.publish(result, owner)
                 return receiver.invoke(key, values, equal, Case, TupleValue)
             return text_call(receiver, key, values)
         if isinstance(fn, Function) and id(site) in self.selected:
@@ -525,12 +548,13 @@ class Machine:
         name = fn.name
         if name in ("new Map", "new Set"):
             result = Collection(name[4:])
+            owner = object() if transfer else None
             for item in args[0][1] if args else []:
                 if result.kind == "Set":
-                    result = result.put(item, None, equal)
+                    result = result.put(item, None, equal, owner=owner)
                 else:
-                    result = result.put(item.items[0], item.items[1], equal)
-            return result
+                    result = result.put(item.items[0], item.items[1], equal, owner=owner)
+            return transfer.publish(result, owner) if transfer else result
         if name.startswith("new "):
             return self.objects.construct(name[4:], args, fn.target)
         if fn.target is not None:
@@ -601,7 +625,7 @@ class Machine:
         if name in ARRAY_OPS and name not in self.functions:
             if values and isinstance(values[0], Instance):
                 return self.call(self.objects.member(values[0], name, None), args[1:], site)
-            return self.array_call(name, values)
+            return self.array_call(name, values, transfer)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)
         return self.invoke(self.functions[name], args, self.globals.copy(), transfer=transfer)
@@ -792,6 +816,12 @@ class Machine:
         plan = self.plans.get(id(node))
         if plan is not None:
             return plan.execute(self, env)
+        # Grammar precedence levels with no operation need no Python stack frame.
+        # Stop at any conversion, overload selection or separately compiled child.
+        while (node.kind != "nameUse" and len(node.parts) == 1 and isinstance(node.parts[0], Node)
+               and id(node) not in self.coercions and id(node) not in self.selected
+               and id(node.parts[0]) not in self.plans):
+            node = node.parts[0]
         value = self.eval_node(node, env)
         typ = self.coercions.get(id(node))
         return self.coerce(value, typ) if typ is not None else value
@@ -956,6 +986,7 @@ if __name__ == "__main__":
     cli.add_argument("--engine", choices=("ir", "ast"), default="ir",
                      help="execute checked expression IR (default) or use the tree walker")
     cli.add_argument("--no-opt", action="store_true", help="disable expression IR optimizations")
+    cli.add_argument("--emit-ir-json", action="store_true", help="export standalone int/bool IR as JSON")
     cli.add_argument("--emit-ir", action="store_true", help="list checked expression IR without running main")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
@@ -970,6 +1001,8 @@ if __name__ == "__main__":
         cli.error("--precision must be between 1 and 10000")
     if args.repl and args.file:
         cli.error("--repl does not take a file")
+    if args.emit_ir_json and (args.emit_ir or args.effects or args.engine != "ir" or not args.file):
+        cli.error("--emit-ir-json requires a file, the ir engine and no other listing")
     if args.emit_ir and (not args.file or args.engine != "ir"):
         cli.error("--emit-ir requires a file and the ir engine")
     if not args.file and (args.check or args.effects):
@@ -997,7 +1030,11 @@ if __name__ == "__main__":
             machine.text_files = TextFiles(args.allow_read, args.allow_write)
         except ValueError as exc:
             cli.error(str(exc))
-        machine.run(args.check or args.effects or args.emit_ir)
+        machine.run(args.check or args.effects or args.emit_ir or args.emit_ir_json)
+        if args.emit_ir_json:
+            import json
+            import scalar_ir
+            print(json.dumps(scalar_ir.export(machine), indent=2))
         if args.emit_ir:
             for line in machine.ir_listing():
                 print(line)

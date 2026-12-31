@@ -1,0 +1,197 @@
+"""Collection storage isolation and standalone scalar code generation."""
+from contextlib import redirect_stdout
+from copy import deepcopy
+from io import StringIO
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / "extension/runtime" if (ROOT / "extension").exists() else ROOT
+sys.path.insert(0, str(RUNTIME))
+import ir_c
+import scalar_ir
+from objects import Unsupported
+from ownership import Transfer
+from unifer import Machine, equal
+from valueops import Collection
+
+
+def run(source, engine="ir", optimize=True):
+    vm = Machine(source, engine=engine, optimize=optimize)
+    with redirect_stdout(StringIO()) as output:
+        vm.run()
+    return vm, output.getvalue()
+
+
+class CollectionMoves(unittest.TestCase):
+    def compare(self, source):
+        reference, text = run(source, "ast")
+        for opt in (False, True):
+            vm, actual = run(source, optimize=opt)
+            self.assertEqual((actual, vm.effects), (text, reference.effects))
+        return "\n".join(vm.ir_listing())
+
+    def test_array_in_place_and_single_evaluation(self):
+        source = """int twice(int x) {
+            println(x);
+            return x * 2;
+        }
+        bool keep(int x) = x > 4;
+        void main() {
+            Array<int> a = [1, 2, 3];
+            auto b = [...a, 4];
+            auto c = b.map(twice);
+            auto d = c.filter(keep);
+            println(d);
+        }"""
+        values = []
+        original = Transfer.publish
+        def record(move, value, owner):
+            values.append(value)
+            return original(move, value, owner)
+        with patch.object(Transfer, "publish", record):
+            listing = self.compare(source)
+        self.assertIn("reuse c", listing)
+        self.assertEqual(len(values), 4)
+        self.assertTrue(all(x is values[0] for x in values))
+        self.assertEqual(values[0], [6, 8])
+
+    def test_keep_shared_and_captured_arrays(self):
+        listing = self.compare("""int inc(int n) = n + 1;
+        void main() {
+            auto a = [1, 2];
+            auto copy = a;
+            auto b = [...a, ...a];
+            auto f = () => b[0];
+            auto c = b.map(inc);
+            println(copy);
+            println(f());
+            println(c);
+        }""")
+        self.assertNotIn(" reuse ", listing)
+
+    def test_shared_paths_and_collisions(self):
+        p = sys.hash_info.modulus
+        for kind in ("Map", "Set"):
+            old = Collection(kind)
+            for k in (0, p, 2*p, 17, 18, 19):
+                old = old.put(k, None, equal)
+            before = list(old.pairs)
+            token = object()
+            branch = old.remove(p, equal, owner=token)
+            root = branch._order
+            updated = branch.put(p, None, equal, owner=token)
+            self.assertIs(root, updated._order)
+            self.assertEqual(list(old.pairs), before)
+            self.assertEqual(list(updated), [0, 2*p, 17, 18, 19, p])
+            other = updated.remove(17, equal, owner=object())
+            self.assertIn(17, list(updated))
+            self.assertNotIn(17, list(other))
+
+    def test_set_algebra_and_map_call(self):
+        listing = self.compare("""Map<String,int> add(Map<String,int> m, int n) = m.put("x", n);
+        void main() {
+            auto m = new Map<String,int>();
+            auto n = m.put("a", 1).put("b", 2);
+            auto o = add(n, 4);
+            auto p = o.remove("a").put("b", 8);
+            println(o);
+            println(p);
+            auto a = new Set([1, 2, 3, 4]);
+            auto b = a.add(5).remove(2);
+            auto c = b.union(new Set([6, 7])).intersection(new Set([3, 4, 5, 7]));
+            auto d = c.difference(new Set([4, 7]));
+            println(d.toArray());
+        }""")
+        self.assertIn("reuse n via add", listing)
+        self.assertNotIn("reuse o", listing)
+        self.assertIn("reuse c", listing)
+        self.assertIn("[edit]", listing)
+
+    def test_noop_does_not_grant_shared_nodes(self):
+        self.compare("""void main() {
+            auto a = new Set([1, 2, 3, 4]);
+            auto b = a.add(2);
+            auto c = b.remove(3).add(9);
+            println(a.toArray());
+            println(c.toArray());
+        }""")
+
+
+SAMPLE = """int fact(int n) = n <= 1 ? 1 : n * fact(n - 1);
+int div(int x, int y) = x // y;
+bool fits(int x) = -5 <= x <= 5;
+void main() {
+    int n = 50;
+    println(fact(n));
+    println(fits(3) && !fits(9));
+    println(false && div(1, 0) == 2);
+    println(div(-12, -5));
+    println(-12 % -5);
+    println(div(-12, 5));
+    println(12 % -5);
+}"""
+
+
+class ScalarBackend(unittest.TestCase):
+    def export(self, source, optimize=True):
+        vm = Machine(source, optimize=optimize)
+        vm.run(check_only=True)
+        return json.loads(json.dumps(scalar_ir.export(vm)))
+
+    def test_standalone(self):
+        with TemporaryDirectory() as temp:
+            script = Path(temp) / "ir_c.py"
+            shutil.copy(RUNTIME / "ir_c.py", script)
+            source = Path(temp) / "sample.uf"
+            source.write_text(SAMPLE, encoding="utf-8")
+            output = subprocess.check_output([sys.executable, "-B", str(RUNTIME / "unifer.py"),
+                                              "--emit-ir-json", str(source)], cwd=temp)
+            source.unlink()
+            data = Path(temp) / "demo.json"
+            data.write_bytes(output)
+            c = subprocess.check_output([sys.executable, "-ISB", str(script), str(data)], cwd=temp)
+            self.assertIn(b"mpz_mul", c)
+            self.assertNotIn(b"fact(", c)
+
+    def test_unsupported_features_fail_closed(self):
+        for source in ("println(1 / 2);", 'println("abc");', "println([3][0]);",
+                       "int n = 1 where n > 0;"):
+            with self.subTest(source=source), self.assertRaises(Unsupported):
+                self.export("void main() {\n" + source + "\n}")
+
+    def test_invalid_ir_rejected(self):
+        base = self.export("void main() {\nprintln(3);\n}")
+        for bad in [["jump", 0], ["call", None, 9], ["const", 0, '0");'],
+                    ["print", 0], ["neg", True, 0], ["copy", 0, -1]]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                data = deepcopy(base)
+                data["functions"][0]["code"][0] = bad
+                ir_c.emit(data)
+
+    @unittest.skipUnless(shutil.which("cc"), "requires a C99 compiler")
+    def test_compile_and_run(self):
+        with TemporaryDirectory() as temp:
+            exe = str(Path(temp) / "demo")
+            def compile_c(text):
+                return subprocess.run(["cc", "-std=c99", "-Wall", "-Wextra", "-Werror",
+                                       "-x", "c", "-", "-lgmp", "-o", exe],
+                                      input=text, text=True, capture_output=True, timeout=30)
+            if compile_c("#include <gmp.h>\nint main(void) { return 0; }").returncode:
+                self.skipTest("requires GMP development files")
+            for opt in (True, False):
+                cc = compile_c(ir_c.emit(self.export(SAMPLE, opt)))
+                self.assertEqual(cc.returncode, 0, cc.stderr)
+                output = subprocess.check_output([exe], text=True, timeout=10)
+                self.assertEqual(output, run(SAMPLE, "ast")[1])
+            cc = compile_c(ir_c.emit(self.export("void main() {\nprintln(3 // 0);\n}")))
+            self.assertEqual(cc.returncode, 0, cc.stderr)
+            result = subprocess.run([exe], text=True, capture_output=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("DivisionByZero", result.stderr)
