@@ -176,16 +176,19 @@ function readComposite(shape, v) {
   const items = v.map(x => readComposite(args[0], x));
   return kind === "Set" ? new Set(items) : items;
 }
+function needsFactory(type) {
+  return type.startsWith("@") || type.startsWith("Sequence<") || type.startsWith("Stream<");
+}
 function factoryControl(box, label, type) {
   const select = document.createElement("select");
   const sub = document.createElement("div");
   select.id = label.htmlFor;
   sub.className = "factory";
   functions.forEach((fn, n) => {
-    const actual = data.ir.classes[fn.returns];
-    if (actual && (fn.returns === type || actual.bases.includes(type))
-        && !fn.types.slice(0,fn.params).some(t => t.startsWith("@"))) {
-      select.add(new Option(fn.returns.slice(1) + " · " + fn.name + "(…)", String(n)));
+    const actual = data.ir.classes?.[fn.returns];
+    if ((fn.returns === type || actual?.bases.includes(type))
+        && !fn.types.slice(0,fn.params).some(needsFactory)) {
+      select.add(new Option(fn.returns.replace(/^@/, "") + " · " + fn.name + "(…)", String(n)));
     }
   });
   box.classList.add("wide");
@@ -217,7 +220,7 @@ function renderArgs(index, args, prefix) {
     label.htmlFor = prefix + i;
     const name = data.params?.[index]?.[i] ?? "arg" + (i+1);
     label.textContent = name + " · " + type.replace(/^@/, "");
-    if (type.startsWith("@")) {
+    if (needsFactory(type)) {
       factoryControl(box, label, type);
       args.append(box);
       return;
@@ -256,18 +259,18 @@ function renderArgs(index, args, prefix) {
 }
 function readArgs(fn, form) {
   return Array.from(form.children, (box,i) => {
-    if (!fn.types[i].startsWith("@")) return parseInput(fn.types[i], box.lastElementChild.value);
+    if (!needsFactory(fn.types[i])) return parseInput(fn.types[i], box.lastElementChild.value);
     const choice = box.querySelector("select").value;
-    if (!choice) throw new Error("引数に渡せるインスタンスを返す関数が必要です。");
+    if (!choice) throw new Error("引数の型に合う値を返す関数が必要です。");
     const factory = functions[choice];
     return {factory:factory.name, args:readArgs(factory, box.lastElementChild)};
   });
 }
-const harness = '\nself.onmessage = ({data}) => {\n' +
+const harness = '\nself.onmessage = async ({data}) => {\n' +
   '  try {\n' +
   '    const output = []; let size = 0;\n' +
   '    const program = createProgram(s => { if ((size += s.length + 1) > 100000) throw new Error("OutputLimit"); output.push(s); });\n' +
-  '    const args = data.args.map(a => a?.factory ? program[a.factory](...a.args) : a);\n    const v = program[data.name](...args);\n' +
+  '    const args = await Promise.all(data.args.map(a => a?.factory ? program[a.factory](...a.args) : a));\n    const v = await program[data.name](...args);\n' +
   '    if (v !== undefined) output.push(v === "" ? \'""\' : typeof formatValue === "function" ? formatValue(v) : String(v));\n' +
   '    const text = output.join("\\n"); if (text.length > 100000) throw new Error("OutputLimit");\n' +
   '    self.postMessage({text});\n' +
@@ -305,7 +308,7 @@ function execute() {
   try {
     const args = readArgs(fn, byId("args"));
     // Classic workers also work in browsers that restrict module workers on file: URLs.
-    const script = (data.worker ?? data.js).replace(/^export function /gm, "function ");
+    const script = (data.worker ?? data.js).replace(/^export (?=(?:async )?function )/gm, "");
     workerURL = URL.createObjectURL(new Blob(['"use strict";\n', script, harness], {type:"text/javascript"}));
     worker = new Worker(workerURL);
     const active = worker;

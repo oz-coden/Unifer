@@ -64,14 +64,15 @@ class Pipeline:
     kind: str = "lazy"
     step: object = None
     stages: tuple = ()
+    item: object = None
 
     def __str__(self):
         return "<lazy>"
 
-    def append(self, op, arg):
+    def append(self, op, arg, item):
         if op in ("take", "drop") and arg < 0:
             raise Fault("DomainError")
-        return Pipeline(self.source, self.kind, self.step, self.stages + ((op, arg),))
+        return Pipeline(self.source, self.kind, self.step, self.stages + ((op, arg),), item)
 
     def iterate(self, vm):
         if vm.constant:
@@ -81,14 +82,14 @@ class Pipeline:
             it = _stage(vm, it, op, arg)
         return it
 
-    def invoke(self, vm, op, args):
+    def invoke(self, vm, op, args, item):
         if op == "toArray":
             return list(self.iterate(vm))
         if op == "first":
             for value in self.iterate(vm):
                 return Case("Option", "Some", (value,))
             return Case("Option", "None", ())
-        return self.append(op, args[0])
+        return self.append(op, args[0], item)
 
 
 class _Identity:

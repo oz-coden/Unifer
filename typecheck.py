@@ -1395,7 +1395,9 @@ class Checker:
                 self.fail(expr, "memoize requires a concrete function with known inputs and result")
             if len(args) == 2:
                 self.require(args[1][1][0], "int", args[1][1][1])
-                self.domain_checks.add(id(node))
+                raw = "".join(args[1][1][0].words())
+                if not raw.isdigit() or not raw.strip("0"):
+                    self.domain_checks.add(id(node))
             result = sig
         else:
             if len(args) != (2 if receiver is None else 1):
@@ -1539,7 +1541,8 @@ class Checker:
                 return self.deferred_call(node, key, args, env, receiver)
             if receiver.name == "Stream" and key == "toArray":
                 self.fail(node, "use take(n) before collecting an unbounded Stream")
-            if key in ("take", "drop"):
+            if key in ("take", "drop") and not (len(args) == 1 and args[0][1][0]
+                    and "".join(args[0][1][0].words()).isdigit()):
                 self.domain_checks.add(id(node))
             if key in ("first", "toArray"):
                 self.lazy_forces.add(id(node))

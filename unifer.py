@@ -249,6 +249,7 @@ class Machine:
         self.blocks = {}
         self.context = numeric.context(precision)
         self.coercions = {}
+        self.lazy_items = {}
         self.native = {}
         self.aggregate_types = {}
         self.text_files = TextFiles()
@@ -316,6 +317,8 @@ class Machine:
 
     def analyze(self, root, checker, entry=None):
         checker.finish_arguments()
+        self.lazy_items.update({site: typ.item for site, typ in checker.suffix_types.items()
+                                if isinstance(typ, Applied) and typ.name in ("Stream", "Sequence")})
         analysis = Effects(checker)
         self.effects = analysis.run()
         prepare_constants(self, root, entry)
@@ -562,9 +565,9 @@ class Machine:
             if key == "toString":
                 return display(receiver)
             if key == "lazy" and isinstance(receiver, (list, range)):
-                return lazy_ops.Pipeline(receiver)
+                return lazy_ops.Pipeline(receiver, item=self.lazy_items.get(id(site)))
             if isinstance(receiver, lazy_ops.Pipeline):
-                return receiver.invoke(self, key, values)
+                return receiver.invoke(self, key, values, self.lazy_items.get(id(site)))
             if isinstance(receiver, Case):
                 return lib.case_call(self, receiver, key, values)
             if isinstance(receiver, std.VALUES):
@@ -680,7 +683,7 @@ class Machine:
             return Distinct(name, value)
         if name in lib.FUNCTIONS and name not in self.functions:
             if name in ("generate", "unfold"):
-                return lazy_ops.Pipeline(values[0], name, values[1])
+                return lazy_ops.Pipeline(values[0], name, values[1], item=self.lazy_items.get(id(site)))
             if name == "memoize":
                 return lazy_ops.Memo(*values)
             if name == "utcNow":
@@ -759,7 +762,7 @@ class Machine:
 
     def coerce(self, value, typ):
         if isinstance(value, lazy_ops.Pipeline) and isinstance(typ, Applied):
-            return value.append("coerce", typ.item)
+            return value if typ.item == value.item else value.append("coerce", typ.item, typ.item)
         if type(value) in numeric.KINDS and typ in numeric.CONVERSIONS:
             return numeric.convert(value, typ, self.context)
         if isinstance(value, TupleValue) and isinstance(typ, Product):

@@ -1,6 +1,7 @@
 """Extra operations in unifer.web/1. Independent of the source compiler."""
 from ir_c import index, require
 import npm_bridge
+import re
 
 FORMAT = "unifer.web/1"
 ITEMS = ("int", "bool", "String")
@@ -25,12 +26,29 @@ def array(t):
                            and product(t[6:-1]))
 
 
+def option(t):
+    return t in OPTIONS or (isinstance(t, str) and t.startswith("Option<") and t.endswith(">")
+                            and product(t[7:-1]))
+
+
+def lazy(t):
+    return (isinstance(t, str) and t.startswith(("Stream<", "Sequence<")) and t.endswith(">")
+            and array("Array<" + t.split("<", 1)[1]))
+
+
+def memo(t):
+    return isinstance(t, str) and re.fullmatch(r"Memo#[0-9]+[.][0-9]+", t) is not None
+
+
 def valid(t):
-    return t in ("None", "Range") or t in ITEMS + SETS + MAPS + OPTIONS or product(t) or array(t)
+    return (t in ("None", "Range") or t in ITEMS + SETS + MAPS or product(t) or array(t)
+            or option(t) or lazy(t) or memo(t))
 
 
 def schema(t):
     """A small structural descriptor for validating JS and browser arguments."""
+    if memo(t):
+        return "Memo"
     if t == "Range":
         return "IntRange"
     if t == "None":
@@ -77,7 +95,10 @@ TEXT = {
 }
 STANDARD = ("gcd", "lcm", "factorial", "floor", "ceil", "round", "toIntOrNone", "toString")
 OPTION_CALLBACKS = ("option.map", "option.flatMap", "option.filter")
-CALLBACKS = (*OPTION_CALLBACKS, "find", "partition", "map", "mapIndexed", "flatMap", "filter", "fold", "scan", "any", "all",
+LAZY_CALLBACKS = ("generate", "unfold", "lazy.map", "lazy.flatMap", "lazy.filter", "lazy.takeWhile", "lazy.each")
+LAZY_OPS = ("lazy", "lazy.take", "lazy.drop", "lazy.first", "lazy.toArray")
+PARALLEL = ("parallelMap", "parallelFilter")
+CALLBACKS = (*PARALLEL, *OPTION_CALLBACKS, "find", "partition", "map", "mapIndexed", "flatMap", "filter", "fold", "scan", "any", "all",
              "count", "takeWhile", "dropWhile", "sortedBy", "sortedByDescending", "uniqueBy",
              "groupBy", "countBy", "sumOf")
 
@@ -109,12 +130,80 @@ ARRAY_METHODS = {
 
 
 def handles(op):
+    if op in LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
+        return True
     return op in ("array.zip", "array.unzip", "array.chunked", "array.windowed", "isNone") or op in STANDARD or op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
         "text", "format", "join", "concat", "display", "array", "index", "in")
 
 
+def check_lazy(op, args, read, funcs):
+    if op in LAZY_OPS:
+        counted = op in ("lazy.take", "lazy.drop")
+        require(len(args) == (2 if counted else 1), "sequence arity")
+        seq = read(args[0])
+        if op == "lazy":
+            require(array(seq) or seq == "Range", "lazy source")
+            return "Sequence<int>" if seq == "Range" else "Sequence" + seq[5:]
+        require(lazy(seq), "sequence receiver")
+        suffix = seq[seq.index("<"):]
+        if counted:
+            require(read(args[1]) == "int", "sequence count")
+            return "Sequence" + suffix if op == "lazy.take" else seq
+        if op == "lazy.first":
+            return "Option" + suffix
+        require(seq.startswith("Sequence<"), "unbounded collection")
+        return "Array" + suffix
+    require(len(args) >= 2 and index(args[0], len(funcs)), "sequence callback")
+    fn, seq = funcs[args[0]], read(args[1])
+    out = fn["returns"]
+    if op in ("generate", "unfold"):
+        item = seq
+    else:
+        require(lazy(seq), "sequence receiver")
+        item = seq.split("<", 1)[1][:-1]
+    require(fn["types"][:fn["params"]] == [item, *map(read, args[2:])], "sequence callback signature")
+    if op == "generate":
+        require(item == out, "generator state")
+        return f"Stream<{item}>"
+    if op == "unfold":
+        require(option(out) and product(out[7:-1]), "unfold result")
+        pair = fields(out[7:-1])
+        require(len(pair) == 2 and pair[1] == item, "unfold state")
+        return f"Stream<{pair[0]}>"
+    if op == "lazy.each":
+        require(seq.startswith("Sequence<") and out == "void", "foreach body")
+        return "void"
+    if op in ("lazy.filter", "lazy.takeWhile"):
+        require(out == "bool", "sequence predicate")
+        return seq
+    if op == "lazy.flatMap":
+        require(array(out), "flatMap array")
+        out = out[6:-1]
+    return seq.split("<", 1)[0] + "<" + out + ">"
+
+
+def check_memo(op, args, read, funcs):
+    require(len(args) >= 3 and index(args[0], len(funcs)), "memo callback")
+    idx, n, reg, *rest = args
+    fn = funcs[idx]
+    require(index(n, fn["params"] + 1) and fn["returns"] != "void", "memo signature")
+    tag = f"Memo#{idx}.{n}"
+    if op == "memo.new":
+        require(reg is None or read(reg) == "int", "memo capacity")
+        require(list(map(read, rest)) == fn["types"][n:fn["params"]], "memo captures")
+        return tag
+    require(read(reg) == tag and list(map(read, rest)) == fn["types"][:n], "memo arguments")
+    return fn["returns"]
+
+
 def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
+    if op in LAZY_OPS + LAZY_CALLBACKS:
+        return check_lazy(op, args, read, funcs)
+    if op in ("memo.new", "memo.call"):
+        return check_memo(op, args, read, funcs)
+    if op in PARALLEL:
+        op = "map" if op == "parallelMap" else "filter"
     if op == "npm":
         method = npm.resolve(args[0]) if args else None
         require(method is not None, "npm operation")
@@ -159,16 +248,16 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         require(product(result), "tuple fields")
         return result
     if op == "some":
-        require(len(args) == 1 and read(args[0]) in ITEMS + ARRAYS, "option value")
+        require(len(args) == 1 and (read(args[0]) in ITEMS + ARRAYS or product(read(args[0]))), "option value")
         return f"Option<{read(args[0])}>"
     if op == "orElse" and len(args) == 2 and read(args[0]) == "None":
-        require(read(args[1]) in ITEMS + ARRAYS, "fallback type")
+        require(read(args[1]) in ITEMS + ARRAYS or product(read(args[1])), "fallback type")
         return read(args[1])
     if op in ("isSome", "isNone"):
-        require(len(args) == 1 and read(args[0]) in (*OPTIONS, "None"), "option tag")
+        require(len(args) == 1 and (option(read(args[0])) or read(args[0]) == "None"), "option tag")
         return "bool"
     if op in ("unwrap", "orElse"):
-        require(len(args) == (2 if op == "orElse" else 1) and read(args[0]) in OPTIONS, "option")
+        require(len(args) == (2 if op == "orElse" else 1) and option(read(args[0])), "option")
         item = read(args[0])[7:-1]
         require(op != "orElse" or read(args[1]) == item, "fallback type")
         return item
@@ -186,16 +275,16 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         require(len(args) >= 2 and index(args[0], len(funcs)), "callback")
         fn, seq = funcs[args[0]], read(args[1])
         if op in OPTION_CALLBACKS:
-            require(seq in OPTIONS, "option receiver")
+            require(option(seq), "option receiver")
             require(fn["types"][:fn["params"]] == [seq[7:-1], *map(read, args[2:])], "option callback")
             out = fn["returns"]
             if op == "option.filter":
                 require(out == "bool", "option predicate")
                 return seq
             if op == "option.flatMap":
-                require(out in OPTIONS, "option flatMap")
+                require(option(out), "option flatMap")
                 return out
-            require(out in ITEMS + ARRAYS, "option map")
+            require(out in ITEMS + ARRAYS or product(out), "option map")
             return f"Option<{out}>"
         require(array(seq), "callback receiver")
         rest = [read(r) for r in args[2:]]
@@ -296,7 +385,7 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
 
 
 def accepts(want, got):
-    return got == "None" and want in OPTIONS
+    return got == "None" and option(want)
 
 
 CLASS_OPS = ("instance", "slot", "replaceFields", "dispatch", "guard", "minInt", "maxInt")
@@ -426,8 +515,10 @@ def async_functions(funcs, npm):
                 for kind, arg in zip(method.params, args[1:]):
                     if isinstance(kind, npm_bridge.Callback):
                         synchronous.add(arg[0])
-            elif op in CALLBACKS:
+            elif op in CALLBACKS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
                 synchronous.add(args[0])
+                if op in PARALLEL:
+                    pending.add(i)
     result = set()
     while pending:
         index = pending.pop()

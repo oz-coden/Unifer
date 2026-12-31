@@ -1,7 +1,7 @@
 """Lower the checked scalar and Web subsets to self-contained, numbered instructions."""
 from ir_c import FORMAT, validate
 from objects import Unsupported
-from typecheck import Applied, Nominal, Product, typename
+from typecheck import Applied, Nominal, Product, Signature, typename
 import web_ops
 import npm_bridge
 
@@ -42,6 +42,8 @@ class Lower:
 
     def normalize(self, typ):
         if self.web:
+            if isinstance(typ, Applied) and typ.name in ("Stream", "Sequence"):
+                return f"{typ.name}<{self.normalize(typ.item)}>"
             if isinstance(typ, Applied) and typ.name == "range":
                 return "Range"
             if isinstance(typ, Applied) and typ.name == "array":
@@ -81,6 +83,8 @@ class Lower:
     def callback(self, value, expected):
         # Lift expression lambdas into private functions. Captured values follow
         # the ordinary parameters, in declaration order.
+        if isinstance(value, tuple) and value[0] == "bound":
+            return value[1], value[2]
         if isinstance(value, str) and value in self.ids:
             return self.ids[value], []
         if not isinstance(value, tuple) or value[0] != "closure":
@@ -97,10 +101,9 @@ class Lower:
             self.reject("callback arity")
         for name, typ in zip(names, expected):
             child.locals[name] = child.reg(typ)
+        closed = []
         for name in captures:
-            if type(self.locals[name]) is not int:
-                self.reject("captured function value")
-            child.locals[name] = child.reg(self.types[self.locals[name]])
+            self.capture(child, name, closed)
         child.params = len(child.types)
         reg = child.expression(plan)
         if reg is None:
@@ -109,7 +112,36 @@ class Lower:
         idx = len(self.ids) + len(self.extra)
         self.extra.append(dict(name=f"@lambda{idx}", params=child.params, returns=child.types[reg],
                                types=child.types, code=child.code))
-        return idx, [self.locals[name] for name in captures]
+        return idx, closed
+
+    def capture(self, child, name, closed):
+        value = self.locals[name]
+        if isinstance(value, tuple) and value[0] == "bound":
+            closed.extend(value[2])
+            child.locals[name] = ("bound", value[1], [child.reg(self.types[r]) for r in value[2]])
+        elif type(value) is int:
+            closed.append(value)
+            child.locals[name] = child.reg(self.types[value])
+        else:
+            self.reject("captured function value")
+
+    def memo(self, sig, args):
+        if not isinstance(sig, Signature) or len(args) not in (1, 2):
+            self.reject("memoize signature")
+        inputs = [self.normalize(t) for t in sig.inputs]
+        target, closed = self.callback(args[0], inputs)
+        n = len(inputs)
+        tag = f"Memo#{target}.{n}"
+        cache = self.reg(tag)
+        self.code.append(["memo.new", cache, target, n, args[1] if len(args) == 2 else None, *closed])
+        # A lifted wrapper receives the cache after the ordinary arguments, just
+        # like an expression lambda receives its captured local variables.
+        index = len(self.ids) + len(self.extra)
+        out = self.normalize(sig.output)
+        self.extra.append(dict(name=f"@memo{index}", params=n + 1, returns=out,
+                               types=[*inputs, tag, out],
+                               code=[["memo.call", n + 1, target, n, n, *range(n)], ["return", n + 1]]))
+        return ("bound", index, [cache])
 
     def invoke(self, callee, args, dest):
         receiver = []
@@ -122,7 +154,18 @@ class Lower:
             _, callee, receiver, native = callee
             if native:
                 typ = self.types[receiver[0]] if receiver else None
-                if self.web and typ in web_ops.OPTIONS and "option." + callee in web_ops.OPTION_CALLBACKS:
+                if self.web and callee == "lazy":
+                    self.code.append(["lazy", dest, *receiver])
+                    return
+                if self.web and web_ops.lazy(typ) and callee != "toString":
+                    op = "lazy." + callee
+                    if op in web_ops.LAZY_CALLBACKS:
+                        idx, closed = self.callback(args[0], [typ.split("<", 1)[1][:-1]])
+                        self.code.append([op, dest, idx, *receiver, *closed])
+                    else:
+                        self.code.append([op, dest, *receiver, *args])
+                    return
+                if self.web and web_ops.option(typ) and "option." + callee in web_ops.OPTION_CALLBACKS:
                     idx, closed = self.callback(args[0], [typ[7:-1]])
                     self.code.append(["option." + callee, dest, idx, *receiver, *closed])
                     return
@@ -137,10 +180,16 @@ class Lower:
                     callee = "range." + callee
                 self.code.append([callee, dest, *receiver, *args])
                 return
+        if self.web and isinstance(callee, tuple) and callee[0] == "bound":
+            self.code.append(["call", dest, callee[1], *args, *callee[2]])
+            return
         if not isinstance(callee, str):
             self.reject("indirect call")
         args = receiver + args
-        if self.web and callee in web_ops.CALLBACKS and callee not in self.ids:
+        if self.web and callee in ("generate", "unfold") and callee not in self.ids:
+            idx, closed = self.callback(args[1], [self.types[args[0]]])
+            self.code.append([callee, dest, idx, args[0], *closed])
+        elif self.web and callee in web_ops.CALLBACKS and callee not in self.ids:
             if len(args) != (3 if callee in ("fold", "scan") else 2) or any(type(a) is not int for a in args[:-1]):
                 self.reject("callback arguments")
             callback = args.pop()
@@ -179,7 +228,7 @@ class Lower:
     def option_match(self, src, arms, dest):
         # Each arm has its own plan. Branch before evaluating its body so that
         # faults and effects in the unselected arm stay unobserved.
-        if self.types[src] not in web_ops.OPTIONS or len(arms) != 2 or any(a[2] for a in arms):
+        if not web_ops.option(self.types[src]) or len(arms) != 2 or any(a[2] for a in arms):
             self.reject("expected unguarded Some and None arms")
         cases = {tag: (slots, body) for tag, slots, _, body in arms}
         if set(cases) != {"Some", "None"}:
@@ -232,9 +281,15 @@ class Lower:
                 regs[dst] = self.reg("None")
                 self.code.append(["none", regs[dst]])
                 continue
+            if self.web and op == "load" and isinstance(self.locals.get(data), tuple):
+                callees[dst] = self.locals[data]
+                continue
+            if self.web and op == "call" and callees.get(ins.inputs[0]) == "memoize" and "memoize" not in self.ids:
+                callees[dst] = self.memo(plan.types[dst], [regs.get(r, callees.get(r)) for r in ins.inputs[1:]])
+                continue
             if op == "load" and data not in self.locals:
                 if (data not in self.ids and data != "println" and
-                        not (self.web and data in (*web_ops.CALLBACKS, *web_ops.STANDARD, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
+                        not (self.web and data in ("generate", "unfold", "memoize", *web_ops.CALLBACKS, *web_ops.STANDARD, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
                     self.reject(f"global {data}")
                 callees[dst] = data
                 continue
@@ -244,7 +299,7 @@ class Lower:
                 if isinstance(plan.types[r], Product) and key in plan.types[r].labels:
                     regs[dst] = self.reg(plan.types[dst])
                     self.code.append(["field", regs[dst], regs[r], plan.types[r].labels.index(key)])
-                elif key == "orElse" and r in regs and self.types[regs[r]] in (*web_ops.OPTIONS, "None"):
+                elif key == "orElse" and r in regs and (web_ops.option(self.types[regs[r]]) or self.types[regs[r]] == "None"):
                     callees[dst] = ("member", key, [regs[r]], True)
                 elif callees.get(r) == "String" and key == "format":
                     callees[dst] = ("member", "format", [], True)
@@ -261,6 +316,10 @@ class Lower:
                 self.code.append([op, None, *(regs[r] for r in ins.inputs)])
                 continue
             if op == "result":
+                bound = callees.get(ins.inputs[0])
+                if self.web and isinstance(bound, tuple) and bound[0] == "bound":
+                    result = bound
+                    break
                 if ins.inputs[0] not in regs:
                     self.reject("function value")
                 result = regs[ins.inputs[0]]
@@ -335,6 +394,29 @@ class Lower:
             self.code[index][1] = offsets[old]
         return result
 
+    def foreach(self, stmt):
+        seq = self.expression(stmt.expr)
+        typ = self.types[seq]
+        if not typ.startswith("Sequence<"):
+            self.reject("foreach currently expects a bounded Sequence")
+        child = self.lambda_scope()
+        child.locals[stmt.name] = child.reg(typ[9:-1])
+        captures = []
+        for key, reg in self.locals.items():
+            if key != stmt.name and (type(reg) is int or isinstance(reg, tuple) and reg[0] == "bound"):
+                self.capture(child, key, captures)
+        params = len(child.types)
+        for line in stmt.data[1].statements:
+            if line.op not in ("let", "eval", "discard"):
+                self.reject(f"foreach body: {line.op}")
+            result = child.expression(line.expr)
+            if line.op == "let":
+                child.locals[line.name] = result
+        index = len(self.ids) + len(self.extra)
+        self.extra.append(dict(name=f"@each{index}", params=params, returns="void",
+                               types=child.types, code=child.code + [["return", None]]))
+        self.code.append(["lazy.each", None, index, seq, *captures])
+
     def lower(self, fn):
         if expr := fn.get("expr"):
             reg = self.expression(self.vm.plans[id(expr)])
@@ -343,6 +425,9 @@ class Lower:
             block = self.vm.blocks[id(fn.get("block"))]
             for stmt in block.statements:
                 self.vm.offset = stmt.offset
+                if self.web and stmt.op == "foreach":
+                    self.foreach(stmt)
+                    continue
                 if stmt.op == "bind":
                     binding = stmt.data
                     if (binding.kind != "binding" or (not self.web and binding.get("unpack"))

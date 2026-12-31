@@ -12,9 +12,12 @@ Python 3.10 以上を使用します。通常の実行と型検査には外部�
 python3 unifer.py examples/lazy.uf
 python3 unifer.py examples/parallel.uf
 python3 unifer.py --parallel-processes examples/parallel.uf
+python3 unifer.py --emit-html examples/web_pipeline.uf > pipeline.html
 ```
 
 [遅延列の例](examples/lazy.uf)では無限列から偶数を選び、最初の 5 個の平方を求めます。[並列処理の例](examples/parallel.uf)では関数のメモ化と順序を保つ並列変換を試せます。[遅延列、メモ化、並列処理](docs/lazy.md)に、終了条件と実行方式の選び方をまとめています。
+
+[Web 向けの例](examples/web_pipeline.uf)を変換して pipeline.html をブラウザで開くと、フィボナッチ数列、メモ化、並列処理をオフラインで試せます。関数一覧から oddSquares を選んで整数の配列を入力すると、奇数だけを取り出して元の順に平方を返します。生成したモジュールを組み込む方法は [Web 向けの変換](docs/ir.md#遅延列と並列処理) を参照してください。
 
 ## データ構造と数値計算を試す
 

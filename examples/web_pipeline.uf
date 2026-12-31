@@ -1,0 +1,22 @@
+Array<int> fibonacci(int count) =
+    generate((0, 1), pair => (pair[1], pair[0] + pair[1]))
+        .take(count)
+        .map(pair => pair[0])
+        .toArray();
+
+int square(int x) = x * x;
+
+Array<int> cachedSquares(Array<int> xs) {
+    auto cached = memoize(square, 16);
+    return xs.map(x => cached(x));
+}
+
+Array<int> oddSquares(Array<int> xs) =
+    xs.parallelFilter(n => n % 2 != 0)
+        .parallelMap(square);
+
+void main() {
+    println(fibonacci(12));
+    println(cachedSquares([3, 5, 3, 5, 7]));
+    println(oddSquares([7, 2, 3, -5, 8, 1]));
+}

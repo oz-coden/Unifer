@@ -206,6 +206,26 @@ run(line => console.log(line));
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
 - JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py、npm_lodash.json、npm_validator.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
 
+### 遅延列と並列処理
+
+```sh
+python3 unifer.py --emit-js examples/web_pipeline.uf > pipeline.mjs
+python3 unifer.py --emit-html examples/web_pipeline.uf > pipeline.html
+```
+
+```js
+import { createProgram } from "./pipeline.mjs";
+
+const u = createProgram();
+u.fibonacci(6n);                         // [0n, 1n, 1n, 2n, 3n, 5n]
+u.cachedSquares([3n, 5n, 3n]);           // [9n, 25n, 9n]
+await u.oddSquares([7n, 2n, 3n, -5n]);   // [49n, 9n, 25n]
+```
+
+- generate と unfold は Stream を生成します。lazy と take の結果は有限の Sequence です。列は不透明な値として同じモジュールの関数に渡せます。HTML では引数の型に合う生成関数を選べます。形だけを合わせたオブジェクトは拒否します。
+- memo.new は引数の個数と対象関数を記録した内部キャッシュを作ります。memo.call では呼び出し先と引数の型を検査します。キャッシュは生成したモジュールの内部でだけ使用できます。
+- parallelMap と parallelFilter を含む関数とその呼び出し元は非同期になります。main が非同期の場合は run の完了も await で待ちます。[対応する型と Worker の使用条件](lazy.md#web-での実行)を参照してください。
+
 ### 文字列と配列
 
 ```sh
@@ -230,7 +250,7 @@ u.last("猫🐾");                  // "🐾"
 | Array<bool> | readonly boolean[] | 真偽値だけを受け取る |
 | Array<String> | readonly string[] | 文字列だけを受け取る |
 
-公開関数は配列引数をコピーし、各要素の型を検査します。戻り値の配列は Object.freeze で変更を禁止します。負の添字は末尾から数え、範囲外の添字や不正な substring の区間は IndexOutOfBounds になります。配列の等価比較は要素ごとに行います。
+公開関数は配列引数をコピーし、各要素の型を検査します。戻り値の配列は内側の配列まで Object.freeze で変更を禁止します。戻り値の Map と Set はコピーなので、JavaScript で変更してもクラス内部には影響しません。負の添字は末尾から数え、範囲外の添字や不正な substring の区間は IndexOutOfBounds になります。配列の等価比較は要素ごとに行います。
 
 - 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、replaceFirst、replaceRange、padStart、padEnd、repeat、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
 - [入力と配列の例](../examples/web_inputs.uf)では Option の map、flatMap、filter、isSome、isNone、orElse と toIntOrNone を使えます。Web IR では型が確定した Option のコールバックを検査し、Some のときだけ実行します。
@@ -273,7 +293,7 @@ u.heading(u.summary(text)); // "3 words / 2 unique"
 
 HTML の複合型の入力で JavaScript の安全な整数範囲を超える値は、`[["red", "9007199254740993"]]` のように整数を引用符で囲んでください。Option<String> の場合、JSON の `"null"` は文字列を格納した Some、`null` は None を表します。
 
-- Map のキーと Set の要素は int、bool、String に対応します。Map の値と Option の要素はこれらの型とその配列を扱えます。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
+- Map のキーと Set の要素は int、bool、String に対応します。Map の値と Option の要素はこれらの型とその配列を扱えます。Option はこれらを組み合わせた平坦なタプルも扱えます。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
 - 反復と表示は挿入順です。既存のキーを更新すると位置は変わらず、削除してから追加すると末尾に移ります。等価比較では挿入順を無視します。
 - 公開関数は受け取った Map と Set をコピーします。更新でも新しいコレクションを作るため、既存の値は変化しません。JavaScript 側で受け取った Map と Set は通常のオブジェクトで、読み取り専用の制約は TypeScript 上のものです。更新ごとにコピーするため、大量の異なるキーを順に追加する処理では総コピー量が二次的に増えます。
 - Option は Some、None、orElse と、ガードのない Some と None の2分岐の match に対応します。配列の find は Option を、partition は条件に合う配列と残りの配列のタプルを返します。

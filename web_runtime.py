@@ -39,6 +39,74 @@ function dispatch/*<T>*/(value/*: Instance*/, methods/*: Record<string, () => T>
 
 # Only the delimited type fragments differ between the two module targets.
 HELPERS = r'''
+/*declare const iterableBrand: unique symbol;*/
+/*type Stream<T> = {readonly [iterableBrand]: ["Stream", T]};*/
+/*type Sequence<T> = {readonly [iterableBrand]: ["Sequence", T]};*/
+/*type Lazy<T> = Stream<T> | Sequence<T>;*/
+const pipelines = new WeakMap/*<object, {key: string, open: () => Iterable<unknown>}>*/();
+function pipeline/*<T extends object>*/(shape/*: Shape*/, open/*: () => Iterable<unknown>*/)/*: T*/ {
+  const value = Object.freeze(Object.create(null));
+  pipelines.set(value, {key: JSON.stringify(shape), open});
+  return value;
+}
+function iterate/*<T>*/(value/*: Lazy<T>*/)/*: Iterable<T>*/ {
+  const stored = pipelines.get(value);
+  if (!stored) throw new TypeError("InvalidArguments");
+  return stored.open()/* as Iterable<T>*/;
+}
+function* rangeValues(r/*: IntRange*/) {
+  for (let i = r.start; r.step > 0n ? i < r.stop : i > r.stop; i += r.step) yield i;
+}
+function limitValues/*<T, R extends object>*/(shape/*: Shape*/, src/*: Lazy<T>*/, n/*: bigint*/, take/*: boolean*/)/*: R*/ {
+  if (n < 0n) throw new Error("DomainError");
+  return pipeline(shape, function* () {
+    if (take && n === 0n) return;
+    let left = n;
+    for (const x of iterate(src)) {
+      if (take) {
+        yield x;
+        if (--left === 0n) return;
+      } else if (left > 0n) left--;
+      else yield x;
+    }
+  });
+}
+function lazyFirst/*<T>*/(src/*: Lazy<T>*/)/*: Option<T>*/ {
+  for (const x of iterate(src)) return some(x);
+  return none();
+}
+/*type Memo = (args: unknown[]) => unknown;*/
+function memoSame(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
+  if (a === b) return true;
+  if (a instanceof Map && b instanceof Map || a instanceof Set && b instanceof Set)
+    return memoSame([...a], [...b]);
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length && a.every((x, i) => memoSame(x, b[i]));
+  /*MEMO_INSTANCES*/
+  if (a && b && typeof a === "object" && typeof b === "object" && "tag" in a && "tag" in b)
+    return a.tag === b.tag && (a.tag === "None" || ("value" in a && "value" in b && memoSame(a.value, b.value)));
+  if (isRange(a) && isRange(b)) return a.start === b.start && a.stop === b.stop && a.step === b.step;
+  return false;
+}
+function memoizeValue/*<A extends unknown[]>*/(f/*: (...a: A) => unknown*/, capacity/*: bigint*/)/*: Memo*/ {
+  if (capacity <= 0n) throw new Error("DomainError");
+  const cache/*: {args: unknown[], result: unknown}[]*/ = [];
+  return (args/*: unknown[]*/) => {
+    const index = cache.findIndex(e => memoSame(e.args, args));
+    if (index >= 0) {
+      const entry = cache.splice(index, 1)[0];
+      cache.push(entry);
+      return entry.result;
+    }
+    const result = f(...(args/* as A*/));
+    cache.push({args, result});
+    if (BigInt(cache.length) > capacity) cache.shift();
+    return result;
+  };
+}
+function memoCall/*<T>*/(f/*: Memo*/, args/*: unknown[]*/)/*: T*/ {
+  return f(args)/* as T*/;
+}
 function quoteText(s/*: string*/) {
   const q = s.includes("'") && !s.includes('"') ? '"' : "'";
   let out = q;
@@ -203,6 +271,8 @@ function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
     if (shape === "None" && v && typeof v === "object" && "tag" in v && v.tag === "None") return none();
   } else {
     const [kind, ...args] = shape;
+    if ((kind === "Sequence" || kind === "Stream") && v && typeof v === "object"
+        && pipelines.get(v)?.key === JSON.stringify(shape)) return v;
     if (kind === "Map" && v instanceof Map) {
       const out = new Map();
       for (const [k, x] of v) out.set(inputValue(k, args[0]), inputValue(x, args[1]));
@@ -227,6 +297,7 @@ function showItem(v/*: unknown*/)/*: string*/ {
 }
 export function formatValue(v/*: unknown*/)/*: string*/ {
   /*CLASS_DISPLAY*/
+  if (v && typeof v === "object" && pipelines.has(v)) return "<lazy>";
   if (isRange(v)) return "range(" + v.start + ", " + v.stop + (v.step === 1n ? "" : ", " + v.step) + ")";
   if (v instanceof Map)
     return "Map{" + Array.from(v, ([k, x]) => showItem(k) + ": " + showItem(x)).join(", ") + "}";
@@ -395,9 +466,12 @@ function npmOption/*<T>*/(value/*: T | undefined*/, shape/*: Shape*/)/*: Option<
     return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
 
-def helpers(typed, classes=False):
+def helpers(typed, classes=False, *, public=True):
     source = (CLASS_HELPERS if classes else "") + HELPERS
+    if not public:
+        source = source.replace("export function formatValue", "function formatValue")
     source = source.replace("/*CLASS_EQUALITY*/", CLASS_EQUALITY.strip() if classes else "")
+    source = source.replace("/*MEMO_INSTANCES*/", CLASS_EQUALITY.strip().replace("same(", "memoSame(") if classes else "")
     source = source.replace("/*CLASS_DISPLAY*/", CLASS_DISPLAY.strip() if classes else "")
     return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
@@ -593,3 +667,43 @@ def expression(op, args, types):
         method = {"lower": "toLowerCase", "upper": "toUpperCase", "contains": "includes"}.get(op, op)
         return f"{a}.{method}({', '.join(rest)})"
     return None
+
+
+def worker_helpers(typed, quoted_source):
+    source = r"""
+async function parallelValues/*<T, U>*/(xs/*: readonly T[]*/, id/*: number*/, depth/*: number*/,
+    closed/*: unknown[]*/, filter/*: boolean*/, fallback/*: () => readonly U[]*/)/*: Promise<readonly U[]>*/ {
+  if (xs.length < 2 || typeof Worker === "undefined") return fallback();
+  const workers/*: Worker[]*/ = [];
+  let url = "";
+  const count = Math.min(4, xs.length);
+  /*type Part = {out: U[], error?: string};*/
+  let parts/*: Part[]*/;
+  try {
+    url = URL.createObjectURL(new Blob([workerSource], {type: "text/javascript"}));
+    parts = await Promise.all(Array.from({length: count}, (_, i) => new Promise/*<Part>*/((resolve, reject) => {
+      const w = new Worker(url);
+      workers.push(w);
+      w.onmessage = event => resolve(event.data);
+      w.onerror = event => { event.preventDefault(); reject(); };
+      w.onmessageerror = () => reject();
+      const start = Math.floor(i * xs.length / count);
+      const end = Math.floor((i + 1) * xs.length / count);
+      w.postMessage({id, depth, xs: xs.slice(start, end), closed});
+    })));
+  } catch {
+    // Worker startup or structured clone was denied by the host.
+    return fallback();
+  } finally {
+    for (const w of workers) w.terminate();
+    if (url) URL.revokeObjectURL(url);
+  }
+  // Promise.all preserves chunk order. Surface the first program fault in input order.
+  const results = parts.flatMap(part => {
+    if (part.error !== undefined) throw new Error(part.error);
+    return part.out;
+  });
+  return filter ? xs.filter((_, i) => Boolean(results[i]))/* as unknown as U[]*/ : results;
+}
+"""
+    return "const workerSource = " + quoted_source + ";\n" + re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)

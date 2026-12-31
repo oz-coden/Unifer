@@ -19,7 +19,7 @@ def ts_type(shape):
         return f"readonly [{body}]"
     if kind == "Array" and isinstance(args[0], str):
         return f"readonly {body}[]"
-    prefix = "" if kind == "Option" else "Readonly"
+    prefix = "" if kind in ("Option", "Stream", "Sequence") else "Readonly"
     return f"{prefix}{kind}<{body}>"
 
 
@@ -65,7 +65,53 @@ def class_statement(op, dst, args, suspended):
     return (f"r{dst} = " if dst is not None else "") + value + ";"
 
 
-def statement(ins, pc, types, web, npm=None, suspended=(), typed=False):
+def pipeline_statement(op, dst, args, raw, funcs, typed):
+    import web_ops
+    shape = string(web_ops.schema(raw[dst])) if dst is not None else None
+    dest = f"r{dst} = "
+    if op == "memo.new":
+        fn, n, cap, *closed = args
+        parameters = []
+        for i, t in enumerate(funcs[fn]["types"][:n]):
+            typ = "Instance" if t.startswith("@") else ts_type(web_ops.schema(t))
+            parameters.append(f"x{i}" + (": " + typ if typed else ""))
+        tail = "".join(f", x{i}" for i in range(n)) + "".join(f", r{r}" for r in closed)
+        capacity = "256n" if cap is None else f"r{cap}"
+        return dest + f"memoizeValue(({', '.join(parameters)}) => f{fn}(depth + 1{tail}), {capacity});"
+    if op == "memo.call":
+        _, _, cache, *regs = args
+        return dest + f"memoCall(r{cache}, [{', '.join(f'r{r}' for r in regs)}]);"
+    if op == "lazy":
+        value = f"r{args[0]}"
+        if raw[args[0]] == "Range":
+            value = f"rangeValues({value})"
+        return dest + f"pipeline({shape}, () => {value});"
+    if op in ("lazy.take", "lazy.drop"):
+        return dest + f"limitValues({shape}, r{args[0]}, r{args[1]}, {str(op == 'lazy.take').lower()});"
+    if op == "lazy.first":
+        return dest + f"lazyFirst(r{args[0]});"
+    if op == "lazy.toArray":
+        return dest + f"Array.from(iterate(r{args[0]}));"
+    fn, src, *closed = args
+    tail = "".join(f", r{r}" for r in closed)
+    call = f"f{fn}(depth + 1, x{tail})"
+    if op == "generate":
+        body = f"let x = r{src}; for (;;) {{ yield x; x = {call}; }}"
+    elif op == "unfold":
+        body = (f"let x = r{src}; for (;;) {{ const pair = {call}; if (pair.tag === 'None') return; "
+                "yield pair.value[0]; x = pair.value[1]; }")
+    else:
+        loop = f"for (const x of iterate(r{src}))"
+        if op == "lazy.each":
+            return f"{loop} {{ {call}; }}"
+        action = {"lazy.map": f"yield {call};", "lazy.flatMap": f"yield* {call};",
+                  "lazy.filter": f"if ({call}) yield x;",
+                  "lazy.takeWhile": f"if (!{call}) return; yield x;"}[op]
+        body = f"{loop} {{ {action} }}"
+    return dest + f"pipeline({shape}, function* () {{ {body} }});"
+
+
+def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), funcs=(), targets=()):
     op, dst, *args = ins
     if op == "return":
         return "return;" if dst is None else f"return r{dst};"
@@ -82,6 +128,18 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False):
     if web:
         import web_ops
         import web_runtime
+        if op in web_ops.LAZY_OPS + web_ops.LAZY_CALLBACKS + ("memo.new", "memo.call"):
+            return pipeline_statement(op, dst, args, raw, funcs, typed)
+        if op in web_ops.PARALLEL:
+            method = "map" if op == "parallelMap" else "filter"
+            local = web_runtime.callback(method, args)
+            fn, seq, *closed = args
+            if fn not in targets:
+                return f"r{dst} = {local};"
+            packed = ", ".join(f"layout(r{r})" if types[r] == "Instance" else f"r{r}" for r in closed)
+            flag = "true" if method == "filter" else "false"
+            return (f"r{dst} = await parallelValues(r{seq}, {fn}, depth + 1, [{packed}], "
+                    f"{flag}, () => {local});")
         if op == "npm":
             # The verifier restricts names, arity and element types. Copy even
             # for non-mutating methods so host code never receives our arrays.
@@ -146,7 +204,28 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False):
     return (f"r{dst} = " if dst is not None else "") + value + ";"
 
 
-def emit(program, *, typed=True, npm=None):
+def worker_targets(funcs, dialect):
+    """Copy only plain data and flat instances whose layouts survive structured clone."""
+    import web_ops
+    plain = web_ops.ITEMS + web_ops.ARRAYS
+    def portable(t):
+        return t in plain or (t in dialect.classes and all(
+            slot in plain for k in dialect.kinds(t) for slot in dialect.classes[k]["slots"]))
+    targets = {}
+    for fn in funcs:
+        for op, _, *args in fn["code"]:
+            if op not in web_ops.PARALLEL:
+                continue
+            i = args[0]
+            target = funcs[i]
+            params = target["types"][:target["params"]]
+            if (params[0] in web_ops.ITEMS and target["returns"] in web_ops.ITEMS
+                    and all(map(portable, params[1:]))):
+                targets[i] = [j for j, t in enumerate(params[1:]) if t in dialect.classes]
+    return targets
+
+
+def emit(program, *, typed=True, npm=None, _worker=None):
     web = isinstance(program, dict) and program.get("format") == "unifer.web/1"
     if web:
         import web_ops
@@ -167,6 +246,9 @@ def emit(program, *, typed=True, npm=None):
     funcs = program["functions"]
     suspended = web_ops.async_functions(funcs, npm) if web else set()
     if web:
+        for fn in funcs[:program.get("public", len(funcs))]:
+            if any(web_ops.memo(t) for t in (*fn["types"][:fn["params"]], fn["returns"])):
+                raise ValueError("memo handles are private")
         for fn in funcs:
             for typ in (*fn["types"], fn["returns"]):
                 if typ not in names:
@@ -182,9 +264,15 @@ def emit(program, *, typed=True, npm=None):
 
     write = ann("(line: string) => void")
     lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
-             *([web_runtime.helpers(typed, bool(classes))] if web else []),
-             f"export function createProgram(write{write} = line => console.log(line)) {{"]
+             *([web_runtime.helpers(typed, bool(classes), public=_worker is None)] if web else []),
+             ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line)) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
+    targets = {}
+    if web and _worker is None and "npm" not in ops and ops.intersection(web_ops.PARALLEL):
+        targets = worker_targets(funcs, dialect)
+        if targets:
+            source = emit(program, typed=False, npm=npm, _worker=targets)
+            lines.insert(0, web_runtime.worker_helpers(typed, string(source)))
     if "npm" in ops:
         lines.insert(0, npm.imports(npm.dependencies(funcs)))
         lines.insert(1, web_runtime.npm_helpers(typed))
@@ -223,7 +311,7 @@ def emit(program, *, typed=True, npm=None):
             if len(spans) > 1:
                 lines.append(f"        case {start}:")
             for pc in range(start, stop):
-                lines.append(indent + statement(code[pc], pc, types, web, npm, suspended, typed))
+                lines.append(indent + statement(code[pc], pc, types, web, npm, suspended, typed, fn["types"], funcs, targets))
             if code[stop-1][0] not in (*BRANCHES, "return"):
                 lines.append(indent + f"pc = {stop}; continue;")
         if len(spans) > 1:
@@ -251,11 +339,26 @@ def emit(program, *, typed=True, npm=None):
         result = ("await " if prefix else "") + f"f{i}(0{args})"
         if typed and result_type in classes:
             result += " as " + public_types[result_type]
-        if names[fn["returns"]].startswith(("readonly ", "ReadonlyArray")):
-            result = f"Object.freeze({result})"
+        # Export detached collection snapshots, including arrays inside tuples,
+        # options and maps. Freezing the outer array alone leaves class fields mutable.
+        if web and result_type not in classes and result_type not in (*web_ops.ITEMS, "void"):
+            result = f"checked({result}, {string(web_ops.schema(result_type))})"
         exports.extend([f"    [{name}]: {prefix}function({params}){ret} {{",
                         '      if (' + " || ".join(checks) + ') throw new TypeError("InvalidArguments");',
                         *copies, f"      return {result};", "    },"])
+    if _worker is not None:
+        lines.append("  const targets = {")
+        for i, instances in _worker.items():
+            args = [f"instance(c[{j}].kind, c[{j}].slots)" if j in instances else f"c[{j}]"
+                    for j in range(funcs[i]["params"] - 1)]
+            inputs = ", ".join(["depth", "x", *args])
+            lines.append(f"    {i}: (depth, x, c) => f{i}({inputs}),")
+        lines.extend(["  };", "  self.onmessage = ({data}) => {",
+                      "    const {id, depth, xs, closed} = data;",
+                      "    try { self.postMessage({out: xs.map(x => targets[id](depth, x, closed))}); }",
+                      "    catch (e) { self.postMessage({error: e.message}); }",
+                      "  };", "}", "createProgram();"])
+        return "\n".join(lines)
     entry = string(funcs[program["entry"]]["name"])
     optional = "?: (line: string) => void" if typed else ""
     async_entry = program["entry"] in suspended
