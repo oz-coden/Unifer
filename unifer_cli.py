@@ -37,6 +37,8 @@ def main(Machine, display):
                      help="use worker processes for eligible scalar parallel calls in a single file")
     cli.add_argument("--no-opt", action="store_true", help="disable expression IR optimizations")
     exports = cli.add_mutually_exclusive_group()
+    exports.add_argument("--build-lib", type=Path, metavar="DIR",
+                         help="build an npm library from unifer.json (with --check: validate without writing)")
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
     exports.add_argument("--emit-c", dest="target", action="store_const", const="c",
@@ -63,6 +65,10 @@ def main(Machine, display):
     hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
+    if args.build_lib is not None:
+        args.target = "library"
+        if args.responses or args.allow_url or args.allow_list or args.allow_read or args.allow_write:
+            cli.error("--build-lib does not take host grants")
     suite = args.test or args.bench is not None
     if suite and (not args.file or args.target or args.emit_ir or args.check or args.effects):
         cli.error("test and benchmark modes require a file and no other action")
@@ -129,6 +135,15 @@ def main(Machine, display):
         if suite:
             machine.run(check_only=True, suite=True)
             sys.exit(0 if machine.run_suite(args.bench) else 1)
+        if args.build_lib is not None or (machine.project.library and args.target in ("ts", "js")):
+            import npm_library
+            machine.prepare()
+            if args.build_lib is not None:
+                npm_library.build(machine, args.build_lib, check_only=args.check)
+            else:
+                _, source = npm_library.prepare(machine, typed=args.target == "ts")
+                sys.stdout.buffer.write((source + "\n").encode("utf-8"))
+            return
         machine.run(args.check or args.effects or args.emit_ir or args.target is not None)
         if args.target:
             import json

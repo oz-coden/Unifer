@@ -1,0 +1,19 @@
+import "npm:change-case" as words;
+
+String availableId(String base, Set<String> used) where {} {
+    loop (String candidate = base, int n = 2) while (used.contains(candidate)) {
+        continue($"{base}-{n}", n + 1);
+    }
+    return candidate;
+}
+
+class Index(public Set<String> used, public Array<String> ids) {}
+
+Index insert(Index state, String heading) where {Npm} {
+    auto slug = words.kebabCase(heading.trim());
+    auto chosen = availableId(slug.isEmpty() ? "section" : slug, state.used);
+    return new Index(state.used.add(chosen), state.ids.append(chosen));
+}
+
+Array<String> headingIds(Array<String> headings) where {Npm} =
+    headings.fold(new Index(new Set<String>(), []), insert).ids;

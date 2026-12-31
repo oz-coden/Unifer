@@ -21,6 +21,7 @@ class Lower:
         self.allowed = ir_types.valid if self.typed else SCALARS.__contains__
         self.vm = vm
         self.ids = ids
+        self.available = ids
         self.name = fn.parts[1] if fn else "lambda"
         self.code = []
         self.types = []
@@ -39,6 +40,9 @@ class Lower:
                 self.reject("fixed length parameter")
             self.locals[p.parts[1]] = self.reg(typ)
         self.params = len(self.types)
+
+    def function_id(self, name):
+        return self.ids[name]
 
     def reject(self, what):
         dialect = "typed" if self.typed else "scalar"
@@ -113,8 +117,8 @@ class Lower:
         # the ordinary parameters, in declaration order.
         if isinstance(value, tuple) and value[0] == "bound":
             return adapt_callback(self, value[1], value[2], expected)
-        if isinstance(value, str) and value in self.ids:
-            return adapt_callback(self, self.ids[value], [], expected)
+        if isinstance(value, str) and value in self.available:
+            return adapt_callback(self, self.function_id(value), [], expected)
         if not isinstance(value, tuple) or value[0] != "closure":
             self.reject("expected a named function or expression lambda")
         params, body = value[1]
@@ -237,10 +241,10 @@ class Lower:
         if not isinstance(callee, str):
             self.reject("indirect call")
         args = receiver + args
-        if self.typed and callee in ("generate", "unfold") and callee not in self.ids:
+        if self.typed and callee in ("generate", "unfold") and callee not in self.available:
             idx, closed = self.callback(args[1], [self.types[args[0]]])
             self.code.append([callee, dest, idx, args[0], *closed])
-        elif self.typed and callee in typed_ops.CALLBACKS and callee not in self.ids:
+        elif self.typed and callee in typed_ops.CALLBACKS and callee not in self.available:
             if len(args) != (3 if callee in ("fold", "scan") else 2) or any(type(a) is not int for a in args[:-1]):
                 self.reject("callback arguments")
             callback = args.pop()
@@ -265,18 +269,18 @@ class Lower:
             self.code.append(["npm", dest, callee, *registers])
         elif any(type(a) is not int for a in args):
             self.reject("function argument")
-        elif self.typed and callee == "Some" and callee not in self.ids:
+        elif self.typed and callee == "Some" and callee not in self.available:
             self.code.append(["some", dest, *args])
-        elif self.typed and callee in ir_types.NUMBERS and callee not in self.ids:
+        elif self.typed and callee in ir_types.NUMBERS and callee not in self.available:
             self.code.append(["convertNumber", dest, callee, *args])
-        elif self.typed and callee in ir_library.OPS and callee not in self.ids:
+        elif self.typed and callee in ir_library.OPS and callee not in self.available:
             self.code.append([callee, dest, *args])
-        elif self.typed and callee in typed_ops.STANDARD and callee not in self.ids:
+        elif self.typed and callee in typed_ops.STANDARD and callee not in self.available:
             self.code.append(["display" if callee == "toString" else callee, dest, *args])
         elif callee == "println":
             self.code.append(["print", *args])
-        elif callee in self.ids:
-            self.code.append(["call", dest, self.ids[callee], *args])
+        elif callee in self.available:
+            self.code.append(["call", dest, self.function_id(callee), *args])
         else:
             self.reject(f"callee {callee}")
 
@@ -355,15 +359,15 @@ class Lower:
             if self.typed and op == "load" and isinstance(self.locals.get(data), tuple):
                 callees[dst] = self.locals[data]
                 continue
-            if self.typed and op == "call" and callees.get(ins.inputs[0]) == "memoize" and "memoize" not in self.ids:
+            if self.typed and op == "call" and callees.get(ins.inputs[0]) == "memoize" and "memoize" not in self.available:
                 callees[dst] = self.memo(plan.types[dst], [regs.get(r, callees.get(r)) for r in ins.inputs[1:]])
                 continue
-            if self.typed and op == "load" and data == "pi" and data not in self.locals and data not in self.ids:
+            if self.typed and op == "load" and data == "pi" and data not in self.locals and data not in self.available:
                 regs[dst] = self.reg("real")
                 self.number_literal(regs[dst], numeric.pi(self.vm.context.prec))
                 continue
             if op == "load" and data not in self.locals:
-                if (data not in self.ids and data != "println" and
+                if (data not in self.available and data != "println" and
                         not (self.typed and data in ("generate", "unfold", "memoize", *typed_ops.CALLBACKS, *typed_ops.STANDARD, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
                     self.reject(f"global {data}")
                 callees[dst] = data

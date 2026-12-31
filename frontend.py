@@ -141,6 +141,8 @@ def resolve(vm, root, entry=None, *, interactive=False):
     vm.objects.check_permits(interactive)
     checker = getattr(vm, "checker_class", Checker)(vm)
     checker.run(root)
+    if vm.project and vm.project.library:
+        vm.project.library_names = vm.project.library_functions(vm)
     return checker
 
 

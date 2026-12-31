@@ -9,8 +9,9 @@ import ir_types
 
 
 class Classes:
-    def __init__(self, vm, ids, extra):
+    def __init__(self, vm, ids, extra, available=None):
         self.vm, self.ids, self.extra = vm, ids, extra
+        self.available = ids if available is None else available
         self.methods = {}
         self.objects = vm.objects
         self.pending = []
@@ -18,9 +19,10 @@ class Classes:
         self.bindings = {}
         self.layouts = {}
         self.instances = {}
-        for name, decl in self.objects.decls.items():
-            if not decl.get("typeParams"):
-                self.normalize(name)
+        if available is None:
+            for name, decl in self.objects.decls.items():
+                if not decl.get("typeParams"):
+                    self.normalize(name)
 
     typed = True
 
@@ -165,10 +167,19 @@ class ClassLower(Lower):
     def __init__(self, context, owner=None, kind=None):
         super().__init__(context.vm, context.ids, None, context.extra)
         self.ctx, self.owner, self.kind = context, owner, kind
+        self.available = context.available
         self.allowed = context.valid
         self.generic = {}
         self.obj = context.objects
         self.initializing = set()
+
+    def function_id(self, name):
+        # The exported roots have stable IDs. Reserve each reachable private
+        # body via the same specialization cache used by generic functions.
+        if name in self.ids:
+            return self.ids[name]
+        fn = self.vm.functions[name]
+        return self.ctx.function(fn, {}, (None,) * len(inputs(fn)), {})
 
     def concrete(self, typ):
         scope = self.ctx.bindings[self.kind][self.owner] if self.kind else {}
@@ -456,7 +467,7 @@ class ClassLower(Lower):
         if ret == "void":
             self.reject("void partial")
         dest = len(types)
-        code = [["call", dest, self.ids[name], *(order.index(i) for i in range(dest))], ["return", dest]]
+        code = [["call", dest, self.function_id(name), *(order.index(i) for i in range(dest))], ["return", dest]]
         index = len(self.ids) + len(self.extra)
         self.extra.append(dict(name=f"@partial{index}", params=dest, returns=ret,
                                types=types + [ret], code=code))
@@ -581,7 +592,7 @@ class ClassLower(Lower):
                 if data in self.locals:
                     return False
                 if "this" not in self.locals:
-                    if (data not in self.ids and data not in ("println", "Some", "None", "String")
+                    if (data not in self.available and data not in ("println", "Some", "None", "String")
                             and any(data in layout.methods for layout in self.obj.layouts.values())):
                         callees[dst] = ("free", data)
                         return True
@@ -649,7 +660,7 @@ class ClassLower(Lower):
             callees[dst] = self.partial_constructor(*target[1:], [regs.get(r, callees.get(r)) for r in args[1:]])
             return True
         overload = isinstance(target, tuple) and target[0] == "overload"
-        if overload or (isinstance(target, str) and target in self.ids and
+        if overload or (isinstance(target, str) and target in self.available and
                         (any(data[1]) or len(args) - 1 != len(inputs(self.vm.functions[target])))):
             fn = self.vm.checked.selected.get(id(data[0])) if overload else self.vm.functions[target]
             if fn is None:
@@ -680,7 +691,7 @@ class ClassLower(Lower):
             ret = self.extra[target[1] - len(self.ids)]["returns"] if plan.types[dst] == "?" else None
             self.code.append(["call", register(ret), target[1], *(regs[r] for r in args[1:]), *target[2]])
             return True
-        if isinstance(target, str) and target in self.ids and any(
+        if isinstance(target, str) and target in self.available and any(
                 r in callees and callees[r] is None for r in args[1:]):
             if any(data[1]):
                 self.reject("named partial")
@@ -712,11 +723,13 @@ class ClassLower(Lower):
         return True
 
 
-def lower_classes(vm, ids, extra):
-    context = Classes(vm, ids, extra)
+def lower_classes(vm, ids, extra, available=None):
+    context = Classes(vm, ids, extra, available)
     functions = []
     for name in ids:
         fn = vm.functions[name]
+        if available is not None:
+            vm.offset = fn.offset
         lower = ClassLower(context)
         lower.signature(fn)
         result = lower.lower(fn)

@@ -496,6 +496,7 @@ function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
   if (typeof shape === "string") {
     if (shape === "IntRange" && isRange(v)) return makeRange(v.start, v.stop, v.step);
     if (isScalar(v) && v.kind === shape) return v;
+    /*LIBRARY_NUMBER*/
     if (isStd(v) && "U"+v.tag === shape) return v;
     if (v && typeof v === "object" && tasks.has(v) &&
         (shape === "UTask" || (shape === "URunning" && tasks.get(v)))) return v;
@@ -725,7 +726,7 @@ function npmOption/*<T>*/(value/*: T | undefined*/, shape/*: Shape*/)/*: Option<
     return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
 
-def helpers(typed, classes=False, *, public=True, precision=34, ops=()):
+def helpers(typed, classes=False, *, public=True, library=False, precision=34, ops=()):
     import web_numeric
     if type(precision) is not int or not 1 <= precision <= 10000:
         raise ValueError("invalid numeric precision")
@@ -738,6 +739,13 @@ def helpers(typed, classes=False, *, public=True, precision=34, ops=()):
     source = (CLASS_HELPERS if classes else "") + numbers + HELPERS + web_std.HELPERS
     if not public:
         source = source.replace("export function formatValue", "function formatValue")
+    # A standalone library exposes no makeNumber factory. Reconstruct a number
+    # from the public structural TS type, including elements nested in arrays.
+    source = source.replace("/*LIBRARY_NUMBER*/", """
+    if ((shape === "rat" || shape === "real" || shape === "f32" || shape === "f64")
+        && v && typeof v === "object" && "kind" in v && v.kind === shape
+        && "n" in v && typeof v.n === "bigint" && "d" in v && typeof v.d === "bigint")
+      return makeNumber(shape, v.n, v.d);""".strip() if library else "")
     source = source.replace("/*CLASS_INPUT*/", """
     if (kind === "Instance" && v && typeof v === "object") {
       const entry = instances.get(v);

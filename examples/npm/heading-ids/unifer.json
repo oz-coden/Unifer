@@ -1,0 +1,32 @@
+{
+  "dependencies": {},
+  "entry": "lib.uf",
+  "library": {
+    "exports": [
+      "headingIds"
+    ],
+    "name": "@example/heading-ids"
+  },
+  "name": "HeadingIds",
+  "npm": {
+    "change-case": {
+      "bindings": {
+        "compiler": "5.9.3",
+        "declarations": "index.d.ts",
+        "format": "unifer.npm/1",
+        "methods": {
+          "kebabCase": {
+            "params": [
+              "String"
+            ],
+            "result": "String"
+          }
+        },
+        "package": "change-case",
+        "style": "namespace"
+      },
+      "version": "5.4.4"
+    }
+  },
+  "version": "0.1.0"
+}

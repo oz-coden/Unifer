@@ -1,0 +1,59 @@
+{
+  "format": 1,
+  "npm": {
+    "lockfileVersion": 3,
+    "name": "unifer-managed",
+    "packages": {
+      "": {
+        "dependencies": {
+          "change-case": "5.4.4"
+        },
+        "name": "unifer-managed"
+      },
+      "node_modules/change-case": {
+        "integrity": "sha512-HRQyTk2/YPEkt9TnUPbOpr64Uw3KOicFWPVBb+xiHvd6eBx/qPr9xqfBFDT8P2vWsvvz4jbEkfDe71W3VyNu2w==",
+        "license": "MIT",
+        "resolved": "https://registry.npmjs.org/change-case/-/change-case-5.4.4.tgz",
+        "version": "5.4.4"
+      }
+    },
+    "requires": true
+  },
+  "packages": {
+    ".": {
+      "dependencies": {},
+      "entry": "lib.uf",
+      "library": {
+        "exports": [
+          "headingIds"
+        ],
+        "name": "@example/heading-ids"
+      },
+      "name": "HeadingIds",
+      "npm": {
+        "change-case": {
+          "bindings": {
+            "compiler": "5.9.3",
+            "declarations": "index.d.ts",
+            "format": "unifer.npm/1",
+            "methods": {
+              "kebabCase": {
+                "params": [
+                  "String"
+                ],
+                "result": "String"
+              }
+            },
+            "package": "change-case",
+            "style": "namespace"
+          },
+          "version": "5.4.4"
+        }
+      },
+      "version": "0.1.0"
+    }
+  },
+  "sha256": {
+    "std:core": "26b57628536d19e02e7961d14a5cee8798b255ec7555cc2d59c4427371ad94b5"
+  }
+}

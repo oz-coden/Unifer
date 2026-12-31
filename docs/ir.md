@@ -219,6 +219,8 @@ loop は条件判定、終了先への前方分岐、本体、状態の同時更
 
 ## Web 向けの変換
 
+以下は main のあるプログラムの変換手順です。unifer.json で library を指定した入口の --emit-ts と --emit-js は、選択した関数を直接エクスポートします。この場合は [npm ライブラリの作成](packages.md#npm-ライブラリの作成)を参照してください。
+
 [ir_ts.py](../ir_ts.py) はスカラー IR と Web IR の両方を読み込み、ES2020 向けの TypeScript または JavaScript のモジュールを生成します。変換には Python 標準ライブラリだけを使用し、main は実行しません。
 
 ```sh

@@ -10,7 +10,7 @@ class Packages:
     def __init__(self, root, override=None):
         self.root = root.resolve()
         self.manifests, self.entries, self.edges, self.names = {}, {}, {}, {}
-        self.npm = self.registry = None
+        self.library = self.npm = self.registry = None
         self.visit(self.root, [], override)
 
     def visit(self, path, stack, override=None):
@@ -22,10 +22,31 @@ class Packages:
         if len(stack) >= 32 or len(self.manifests) >= 128:
             raise PackageError("package graph too large")
         m = read_json(path / MANIFEST) if override is None else override
-        if (not isinstance(m, dict) or set(m) - {"npm"} != {"name", "version", "entry", "dependencies"}
+        if (not isinstance(m, dict) or set(m) - {"npm", "library"} != {"name", "version", "entry", "dependencies"}
                 or not valid_name(m["name"]) or not valid_version(m["version"])
                 or not isinstance(m["dependencies"], dict)):
             raise PackageError(f"invalid {path / MANIFEST}")
+        if "library" in m:
+            import npm_bridge
+            spec = m["library"]
+            if (not isinstance(spec, dict) or set(spec) != {"name", "exports"}
+                    or not isinstance(spec["name"], str) or len(spec["name"]) > 214
+                    or not npm_bridge.PACKAGE.fullmatch(spec["name"])
+                    or spec["name"] in ("node_modules", "favicon.ico")):
+                raise PackageError(f"{path / MANIFEST}: invalid npm library name or fields")
+            names = spec["exports"]
+            if not isinstance(names, list) or not names:
+                raise PackageError(f"{path / MANIFEST}: library.exports must be a nonempty array")
+            seen = set()
+            for symbol in names:
+                if (not isinstance(symbol, str) or not symbol.isascii() or not symbol.isidentifier()
+                        or symbol in ("main", "then", "default")):
+                    raise PackageError(f"{path / MANIFEST}: invalid library export {symbol!r}")
+                if symbol in seen:
+                    raise PackageError(f"{path / MANIFEST}: duplicate library export {symbol}")
+                seen.add(symbol)
+            if path == self.root:
+                self.library = spec
         if "npm" in m:
             if path != self.root and m["npm"]:
                 raise PackageError("managed npm dependencies must be declared at the project root")
@@ -115,13 +136,16 @@ def command(argv, machine):
         entry = root / ("lib.uf" if args.lib else "main.uf")
         if path.exists() or path.is_symlink() or entry.is_symlink():
             raise PackageError("existing manifest or symlink")
-        if not entry.exists():
+        created = not entry.exists()
+        if created:
             with entry.open("x", encoding="utf-8") as out:
                 if args.lib:
                     out.write(f"namespace {args.name};\n\npublic int identity(int value) = value;\n")
                 else:
                     out.write('void main() {\n    println("Hello, Unifer!");\n}\n')
         m = dict(name=args.name, version="0.1.0", entry=entry.name, dependencies={})
+        if args.lib and created:
+            m["library"] = {"name": args.name.lower(), "exports": ["identity"]}
         Packages(root, m)
         save(path, m)
         print(path)

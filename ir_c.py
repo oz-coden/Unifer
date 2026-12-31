@@ -21,20 +21,26 @@ def index(i, size):
     return type(i) is int and 0 <= i < size
 
 
-def validate(program, *, extension=None):
+def validate(program, *, extension=None, library=False):
     dialect = extension.FORMAT if extension else FORMAT
     allowed = extension.valid if extension else lambda t: t in ("int", "bool")
     require(isinstance(program, dict) and program.get("format") == dialect, "format")
     funcs = program.get("functions")
-    require(isinstance(funcs, list) and index(program.get("entry"), len(funcs)), "entry")
+    require(isinstance(funcs, list), "functions")
+    if library:
+        require(extension is not None and "entry" not in program and
+                type(program.get("public")) is int and 0 < program["public"] <= len(funcs), "library roots")
+    else:
+        require(index(program.get("entry"), len(funcs)), "entry")
     for fn in funcs:
         require(isinstance(fn, dict) and isinstance(fn.get("name"), str), "function")
         types = fn.get("types")
         require(isinstance(types, list) and all(allowed(t) for t in types), "types")
         require(index(fn.get("params"), min(len(types), 128) + 1)
                 and (fn.get("returns") == "void" or allowed(fn.get("returns"))), "signature")
-    main = funcs[program["entry"]]
-    require(main["params"] == 0 and main["returns"] == "void", "main signature")
+    if not library:
+        main = funcs[program["entry"]]
+        require(main["params"] == 0 and main["returns"] == "void", "main signature")
     for fn in funcs:
         check_body(fn, funcs, extension)
 

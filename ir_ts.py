@@ -255,7 +255,25 @@ def worker_targets(funcs, dialect):
     return targets
 
 
-def emit(program, *, typed=True, npm=None, _worker=None):
+def library_binding(index, name, parameters, signature, result, async_, typed):
+    """A module alias never shadows a runtime helper. TS keeps the source parameter names."""
+    if (len(parameters) != len(signature) or name in ("default", "then") or
+            any(not p.isascii() or not p.isidentifier() for p in (name, *parameters))):
+        raise ValueError("invalid library binding")
+    annotation = ""
+    if typed:
+        reserved = set(("arguments eval this await yield break case catch class const continue debugger "
+                        "default delete do else enum export extends false finally for function if import in "
+                        "instanceof new null return super switch throw true try typeof var void while with "
+                        "implements interface let package private protected public static").split())
+        args = ", ".join(("$" if p in reserved else "") + p + ": " + t for p, t in zip(parameters, signature))
+        annotation = f": ({args}) => " + (f"Promise<{result}>" if async_ else result)
+    return (f"const $fn{index}{annotation} = $api[{string(name)}];\n"
+            f"export {{ $fn{index} as {name} }};")
+
+
+def emit(program, *, typed=True, npm=None, library=None, _worker=None):
+    is_library = library is not None
     web = isinstance(program, dict) and program.get("format") == "unifer.web/1"
     if web:
         import typed_ops
@@ -263,7 +281,9 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         import npm_bridge
         npm = npm or npm_bridge.DEFAULT
         dialect = typed_ops.dialect(program, npm)
-        validate(program, extension=dialect)
+        validate(program, extension=dialect, library=is_library)
+    elif is_library:
+        raise ValueError("library output requires typed IR")
     else:
         validate(program)
     classes = program.get("classes", {}) if web else {}
@@ -286,7 +306,10 @@ def emit(program, *, typed=True, npm=None, _worker=None):
                     if "@" in typ:
                         public_types[typ] = ts_type(typed_ops.schema(typ, dialect.kinds))
     public = program.get("public") if web else len(funcs)
-    if type(public) is not int or not program["entry"] < public <= len(funcs):
+    if is_library:
+        if len(library) != public or len({name for name, _ in library}) != public:
+            raise ValueError("inconsistent library exports")
+    elif type(public) is not int or not program["entry"] < public <= len(funcs):
         raise ValueError("invalid public function count")
     if len({fn["name"] for fn in funcs}) != len(funcs):
         raise ValueError("duplicate exported name")
@@ -298,14 +321,18 @@ def emit(program, *, typed=True, npm=None, _worker=None):
     host = f", host{ann('WebHost')} = {{}}" if web else ""
     host_arg = ", host" if web else ""
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
-    lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
-             *([web_runtime.helpers(typed, bool(classes), public=_worker is None, precision=program.get("precision", 34), ops=ops)] if web else []),
-             ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line){host}) {{"]
+    runtime_api = _worker is None and not is_library
+    lines = [f"// Generated from {program['format']}. Importing this module does not run main."]
+    if web:
+        lines.append(web_runtime.helpers(typed, bool(classes), public=runtime_api, library=is_library,
+                                         precision=program.get("precision", 34), ops=ops))
+    prefix = "export " if runtime_api else ""
+    lines.append(f"{prefix}function createProgram(write{write} = line => console.log(line){host}) {{")
     targets = {}
     if web and _worker is None and "npm" not in ops and ops.intersection(typed_ops.PARALLEL):
         targets = worker_targets(funcs, dialect)
         if targets:
-            source = emit(program, typed=False, npm=npm, _worker=targets)
+            source = emit(program, typed=False, npm=npm, library=library, _worker=targets)
             lines.insert(0, web_runtime.worker_helpers(typed, string(source)))
     if "npm" in ops:
         lines.insert(0, npm.imports(npm.dependencies(funcs)))
@@ -319,7 +346,7 @@ def emit(program, *, typed=True, npm=None, _worker=None):
     if "//" in ops:
         lines.extend([f"  function quotient(a{big}, b{big}){big} {{",
                       "    return (a - remainder(a, b)) / b;", "  }"])
-    exports = []
+    exports, bindings = [], []
     for i, fn in enumerate(funcs):
         types = [names[t] for t in fn["types"]]
         n = fn["params"]
@@ -365,11 +392,14 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         lines.append("  }")
         if i >= public:
             continue
-        name = string(fn["name"])
+        name = string(library[i][0] if is_library else fn["name"])
         signature = [public_types.get(t, names[t]) for t in fn["types"][:n]]
         params = ", ".join(f"r{j}{ann(t)}" for j, t in enumerate(signature))
         result_type = fn["returns"]
-        ret = returns(public_types.get(result_type, names[result_type]))
+        external_result = public_types.get(result_type, names[result_type])
+        ret = returns(external_result)
+        if is_library:
+            bindings.append(library_binding(i, *library[i], signature, external_result, bool(prefix), typed))
         checks = [f"arguments.length !== {n}"]
         copies = []
         natural = fn.get("naturals", [])
@@ -412,14 +442,16 @@ def emit(program, *, typed=True, npm=None, _worker=None):
                       "    catch (e) { self.postMessage({error: e.message}); }",
                       "  };", "}", "createProgram();"])
         return "\n".join(lines)
+    lines.extend(["", "  return Object.freeze({", *exports, "  });", "}", ""])
+    if is_library:
+        return "\n".join([*lines, "const $api = createProgram();", *bindings])
     entry = string(funcs[program["entry"]]["name"])
     optional = "?: (line: string) => void" if typed else ""
     async_entry = program["entry"] in suspended
     run_type = ann("Promise<void>" if async_entry else "void")
     wait = "await " if async_entry else ""
     run = "async function" if async_entry else "function"
-    lines.extend(["", "  return Object.freeze({", *exports, "  });", "}", "",
-                  f"export {run} run(write{optional}{host}){run_type} {{",
+    lines.extend([f"export {run} run(write{optional}{host}){run_type} {{",
                   f"  {wait}createProgram(write{host_arg})[{entry}]();", "}"])
     return "\n".join(lines)
 

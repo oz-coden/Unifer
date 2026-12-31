@@ -6,6 +6,30 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 0.51.0 の変更点
+
+**Unifer の関数を既存の TypeScript プロジェクトから使えます。** [ライブラリの作成と利用](docs/packages.md#npm-ライブラリの作成)に、公開範囲と型の制約、別のプロジェクトから検査する手順をまとめています。
+
+[見出し ID の生成](examples/npm/heading-ids/lib.uf)は、npm の change-case を利用して表記を統一し、Unifer で ID の重複を解決します。ライブラリには main も TypeScript の補助コードも不要です。最初の検査は Python だけで実行できます。パッケージの復元とビルドには Node.js、npm と PATH 上の tsc を用意してください。
+
+```sh
+python3 unifer.py --check --build-lib dist/ids examples/npm/heading-ids
+python3 unifer.py pkg --project examples/npm/heading-ids install
+python3 unifer.py --locked --build-lib dist/ids examples/npm/heading-ids
+npm pack ./dist/ids
+```
+
+作成したアーカイブを別のプロジェクトで `npm install ./example-heading-ids-0.1.0.tgz` としてインストールすると、次のように使えます。
+
+```ts
+import { headingIds } from "@example/heading-ids";
+
+console.log(headingIds(["Intro", "Intro 2", "Intro", "設定", "設定"]));
+// ["intro", "intro-2", "intro-3", "設定", "設定-2"]
+```
+
+次の開発方針と到達条件は[ロードマップ](docs/roadmap.md)にまとめています。
+
 ## 0.50.0 の変更点
 
 [処理系の構成](docs/architecture.md) に、型検査、共通中間表現、Web・C99 出力の役割と検証手順をまとめています。名前付きタプルの比較、関数に渡す値の変換、分岐の結果、数千桁の整数の入出力を複数の実行方式で検証できます。Web と C99 の両方で `Set<rat>` を扱えるようになりました。たとえば 1/2 と 2/4 は同じ要素として数えます。ネイティブ実行では停止要求をコンパイラと実行プログラムに伝えます。

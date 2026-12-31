@@ -123,11 +123,15 @@ class Machine:
         print(f"{len(cases) - failures} passed, {failures} failed")
         return failures == 0
 
-    def run(self, check_only=False, *, suite=False):
+    def prepare(self):
+        """Check the complete source before choosing an execution or export root."""
         if self._started:
             self._reset_program()
         root = check(self.source, tree=True)
         self.analyze(root, self.resolve(root))
+
+    def run(self, check_only=False, *, suite=False):
+        self.prepare()
         if not suite and "main" in self.functions:
             self.require_host(self.effects["main"], self.functions["main"].offset)
         if check_only:

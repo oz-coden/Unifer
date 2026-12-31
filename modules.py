@@ -5,9 +5,10 @@ import re
 
 from grammar.parser import LITERALS, check, location
 from packages import STD, MODULES, Packages, find_root
+from package_manifest import MANIFEST, PackageError
 from namespaces import bind, slot
 import npm_bridge
-from diagnostics import Unsupported
+from diagnostics import StaticError, Unsupported
 from objects import access
 
 IDENT = r'[a-zA-Z_][a-zA-Z_0-9]*'
@@ -48,6 +49,10 @@ class Project:
             if npm is not npm_bridge.DEFAULT:
                 raise ModuleError(self.entry, 1, "--npm-bindings conflicts with managed npm dependencies")
             self.npm = self.packages.registry
+        self.library = None
+        self.library_names = {}
+        if self.packages and self.entry == self.packages.entries[self.packages.root]:
+            self.library = self.packages.library
         self.buffers = buffers or {}
         self.original, self.owners, self.namespaces = {}, {}, {}
         self.aliases, self.imports, self.headers = {}, {}, {}
@@ -273,6 +278,25 @@ class Project:
             path, mode = self.symbols[name]
             raise Unsupported(f"{mode} declaration {name} in {path.name} is not accessible")
 
+    def library_functions(self, vm):
+        """Map the explicitly exported entry-file names to resolved functions."""
+        namespace = self.namespaces[self.entry]
+        names = {}
+        for name in self.library["exports"]:
+            full = namespace + "::" + name if namespace else name
+            fn = vm.functions.get(full)
+            if fn is None or self.origin(fn.offset)[0] != self.entry:
+                path = self.packages.root / MANIFEST
+                raise PackageError(f"{path}: library.exports: {name} is not a function of {self.entry.name}")
+            if self.symbols[full][1] != "public":
+                vm.offset = fn.offset
+                raise StaticError(f"library export {name} must be public")
+            if len(vm.groups[full]) != 1 or fn.get("typeParams"):
+                vm.offset = fn.offset
+                raise StaticError(f"library export {name} needs a single concrete signature")
+            names[name] = full
+        return names
+
     def validate(self, root, vm):
-        if len(self.paths) > 1 or self.namespaces[self.entry] or self.imports[self.entry] or "::" in self.source:
+        if self.library or len(self.paths) > 1 or self.namespaces[self.entry] or self.imports[self.entry] or "::" in self.source:
             bind(self, root, vm)

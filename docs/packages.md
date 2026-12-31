@@ -185,3 +185,75 @@ python3 unifer.py --locked --run-js tags
 `.unifer/npm` は再生成される専用ディレクトリです。手書きのファイルを置かないでください。プロジェクト直下の package.json、package-lock.json、node_modules は変更しません。依存の取得には `--ignore-scripts` を指定し、エディタや型検査からはインストールしません。`--run-js` は Node.js の権限でパッケージを実行します。信頼するプロジェクトと依存に限って使用してください。
 
 JS・TS 出力には npm の import が残ります。出力先からパッケージを解決できる場所で実行してください。オフライン HTML は引き続き Lodash と validator のみに対応します。
+
+## npm ライブラリの作成
+
+Unifer 0.51.0 では、ライブラリの入口に定義した関数を ESM の名前付きエクスポートとして使用できます。JS のみを使う利用側にも引数の型と個数の実行時検査が適用されます。以下の手順はリポジトリのルートで実行します。
+
+### 依存のないライブラリ
+
+```sh
+python3 unifer.py pkg --project sample init Sample --lib
+python3 unifer.py --check --build-lib dist/sample sample
+python3 unifer.py --emit-ts sample
+python3 unifer.py --build-lib dist/sample sample
+npm pack ./dist/sample
+```
+
+新規プロジェクトには `namespace Sample;` と `public int identity(int value) = value;` を含む lib.uf が作られます。既存の lib.uf を使用する場合は、公開する関数を選び、unifer.json に library を追加してください。
+
+```json
+{
+  "name": "Sample",
+  "version": "0.1.0",
+  "entry": "lib.uf",
+  "dependencies": {},
+  "library": {
+    "name": "sample",
+    "exports": ["identity"]
+  }
+}
+```
+
+- name は Unifer のパッケージ名、library.name は小文字の npm パッケージ名です。スコープ付きの名前も使えます。version は両者で共通です。
+- library.exports には入口ファイルで宣言した公開関数の短い名前を1件以上指定します。名前空間は自動で解決します。非公開関数、重複名、main、default、then は指定できません。then は動的 import の戻り値と衝突するため予約しています。
+- 総称関数や多重定義を公開する場合は、引数と戻り値の型が決まる関数を別名で用意してください。既定値を持つ引数も JS からはすべて渡します。
+- main は不要です。プログラム全体を型検査し、出力は指定した関数とそこから使う処理に絞ります。ライブラリの import 時に main を実行しません。公開対象から外した関数の本体も型検査の対象です。
+
+### ビルドと検査
+
+| 操作 | 内容 |
+|---|---|
+| `--check DIR` | 宣言、型、効果、公開関数の名前と可視性を検査 |
+| `--check --build-lib OUT DIR` | ライブラリへの変換と公開境界も検査。tsc、出力ファイル、npm のインストールは不要 |
+| `--emit-js DIR`、`--emit-ts DIR` | library 設定がある場合に、公開関数の ES モジュールを標準出力へ生成 |
+| `--build-lib OUT DIR` | PATH 上の tsc を使い、strict、NodeNext、ES2022 で JS と型宣言を同時に生成 |
+| `npm pack ./OUT` | 出力ディレクトリからローカル配布用の .tgz を作成 |
+
+出力は index.mjs、index.d.mts、package.json です。隠しファイル .unifer-library は再ビルド時の照合用です。出力先には専用ディレクトリを選んでください。前回の生成物に変更やファイルの追加がある場合は上書きを拒否します。型検査や tsc が失敗しても前回の出力は残ります。生成パッケージは private で、ビルドはレジストリに公開しません。
+
+### 型と効果
+
+int と nat は bigint に変換します。nat の引数は負数を拒否します。配列とタプルは readonly、Map と Set は ReadonlyMap と ReadonlySet です。タプルは宣言順に値を並べます。コレクションは境界でコピーします。rat は `{kind: "rat", n: 1n, d: 3n}` の形でも渡せます。分母は0以外です。クラスや遅延列など、処理系内部の状態が必要な型は公開境界に置けません。内部の計算には使えます。
+
+非同期処理を待つ関数は Promise を返します。package.json の unifer.effects に公開関数ごとの推論結果を記録します。TypeScript の型検査は Unifer の効果を強制しません。Network、FileRead、FileWrite のように別途ホスト設定が必要な操作は、ライブラリ出力では診断します。依存する npm パッケージは利用先の Node.js の権限で動作します。
+
+### 既存の npm パッケージを利用する例
+
+[見出し ID の生成](../examples/npm/heading-ids/lib.uf)では change-case の kebabCase を利用します。依存の登録には上記の pkg add を使います。配布する package.json の dependencies には、公開関数から利用する npm パッケージの版を固定して記録します。
+
+```sh
+python3 unifer.py pkg --project examples/npm/heading-ids install
+python3 unifer.py --locked --build-lib dist/ids examples/npm/heading-ids
+npm pack ./dist/ids
+```
+
+作成した example-heading-ids-0.1.0.tgz と [consumer.mts](../examples/npm/heading-ids/consumer.mts) を別の空ディレクトリにコピーし、そこで以下を実行します。依存は npm install が取得します。利用側のビルドには TypeScript のみ、実行には Node.js と npm 依存が必要です。
+
+```sh
+npm install --ignore-scripts ./example-heading-ids-0.1.0.tgz
+tsc --strict --target ES2022 --module NodeNext consumer.mts
+node consumer.mjs
+```
+
+見出しは1回の呼び出し内で順に処理します。空の ID は section に置き換え、すでに使った ID には2から順に空いている番号を付けます。
