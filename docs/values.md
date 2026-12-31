@@ -42,6 +42,43 @@ auto next = cells.updatedAll(targets, 1);
 
 `indices`、`reversed`、`updated`、`updatedAll` は既知の長さを保ちます。`prepend`、`append`、`concat` も長さが分かる入力から結果の長さを計算します。空の配列から始めるときは `Array<int> xs = [];` のように要素型を指定してください。
 
+## 並べ替え、重複除去、集計
+
+```unifer
+auto scores = [80, 95, 80, 70, 99, 95];
+auto leaders = scores.unique().sortedDescending().take(3);
+auto words = ["red", "blue", "cat", "sky"];
+auto groups = words.groupBy(word => word.length());
+auto shortWords = groups.get(3).orElse([]);
+```
+
+`leaders` は `[99, 95, 80]`、`shortWords` は `["red", "cat", "sky"]` です。配列は変更されません。
+
+| 操作 | 結果 |
+| --- | --- |
+| `sorted()`、`sortedDescending()` | 数値または文字列の昇順、降順 |
+| `sortedBy(f)`、`sortedByDescending(f)` | f が返す数値または文字列を基準にした安定ソート |
+| `unique()`、`uniqueBy(f)` | 要素またはキーが等しいもののうち最初の要素だけを残した配列 |
+| `groupBy(f)` | キーごとの配列を持つ `Map<K, Array<T>>` |
+| `countBy(f)`、`frequencies()` | キーまたは要素ごとの出現回数を持つ Map |
+| `sum()`、`product()` | 数値の合計または積。空ならそれぞれ 0、1 |
+| `sumOf(f)` | f が返す数値の合計。空なら 0 |
+| `minOrNone()`、`maxOrNone()` | 数値または文字列の最小値、最大値を Some に包んだ値。空なら None |
+
+キー関数は先頭から要素ごとに1回評価します。同じキーの要素は降順でも元の順序を保ちます。文字列は Unicode コードポイント順です。グループと出現回数の Map はキーの初出順で、グループ内の要素も入力順です。集計は左から行い、空の配列でも有理数や近似値の型を保持します。
+
+## 整数範囲
+
+```unifer
+Range odds = (1..10).step(2);
+auto lastFirst = odds.reversed().toArray();
+auto total = odds.sum();
+```
+
+`lastFirst` は `[9, 7, 5, 3, 1]`、`total` は 25 です。`a..b` は両端を含み、a が b より大きいときは空です。`step(n)` は先頭から n 要素ごとに選び、0 以下なら DomainError になります。`reversed()` は現在の範囲を逆順にします。
+
+`length()` と `size()` は要素数、`isEmpty()` は空判定、`contains(x)` と `x in odds` は所属判定に使います。`sum()` は等差数列の公式を使うので、どの操作も列全体を展開せず計算できます。`toArray()` は全要素を確保し、要素数が 4,294,967,295 を超えると Overflow になります。実際に確保できる長さは利用可能なメモリに依存します。
+
 ## 値としての Map と Set
 
 ```unifer

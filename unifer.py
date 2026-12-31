@@ -9,7 +9,8 @@ import sys
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
-from valueops import Case, Collection, Distinct, FILES, TextFiles, TupleValue, array_call, text_call, underlying
+from valueops import (Case, Collection, Distinct, FILES, TextFiles, TupleValue,
+                      array_call, keyed, range_call, text_call, underlying)
 from pathlib import Path
 
 from packages import PackageError, command
@@ -246,6 +247,7 @@ class Machine:
         self.context = numeric.context(precision)
         self.coercions = {}
         self.native = {}
+        self.aggregate_types = {}
         self.text_files = TextFiles()
         self.fetch_text = fetch_text
         self.source, self.debug = source, debug
@@ -416,11 +418,22 @@ class Machine:
             given[key] = value
         return given
 
-    def array_call(self, name, values, transfer=None):
+    def aggregate(self, name, values, site):
+        product = name == "product"
+        acc = self.coerce(int(product), self.aggregate_types.get(id(site), "int"))
+        for x in values:
+            acc = binary("*" if product else "+", acc, x, self.context)
+        return acc
+
+    def array_call(self, name, values, transfer=None, site=None):
         seeded = name in ("fold", "scan")
         if len(values) != (3 if seeded else 2) or not isinstance(values[0], list):
             raise Unsupported(f"invalid arguments to {name}")
         items, callback = values[0], values[-1]
+        if name in ("sortedBy", "sortedByDescending", "uniqueBy", "groupBy", "countBy"):
+            return keyed(items, name, lambda x: self.call(callback, [(None, x)]), equal)
+        if name == "sumOf":
+            return self.aggregate(name, (self.call(callback, [(None, x)]) for x in items), site)
         if transfer and name in ("map", "filter"):
             # Compact towards the front. Never overwrite an unread item.
             reuse = transfer.owns(items)
@@ -507,7 +520,11 @@ class Machine:
                     result = receiver.invoke(key, values, equal, Case, TupleValue, owner=owner)
                     return transfer.publish(result, owner)
                 return receiver.invoke(key, values, equal, Case, TupleValue)
+            if isinstance(receiver, range):
+                return range_call(receiver, key, values)
             if isinstance(receiver, list) and key != "join":
+                if key in ("sum", "product"):
+                    return self.aggregate(key, receiver, site)
                 return array_call(receiver, key, values, equal)
             return text_call(receiver, key, values)
         if isinstance(fn, Function) and id(site) in self.selected:
@@ -631,7 +648,7 @@ class Machine:
         if name in ARRAY_OPS and name not in self.functions:
             if values and isinstance(values[0], Instance):
                 return self.call(self.objects.member(values[0], name, None), args[1:], site)
-            return self.array_call(name, values, transfer)
+            return self.array_call(name, values, transfer, site)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)
         return self.invoke(self.functions[name], args, self.globals.copy(), transfer=transfer)

@@ -98,8 +98,87 @@ function findItem/*<T>*/(xs/*: readonly T[]*/, predicate/*: (x: T) => boolean*/)
   for (const x of xs) if (predicate(x)) return some(x);
   return none();
 }
+/*type IntRange = {readonly start: bigint, readonly stop: bigint, readonly step: bigint};*/
+function makeRange(start/*: bigint*/, stop/*: bigint*/, step/*: bigint*/ = 1n) {
+  return Object.freeze({start, stop, step});
+}
+function isRange(x/*: unknown*/)/*: x is IntRange*/ {
+  return !!x && typeof x === "object" && "start" in x && typeof x.start === "bigint" &&
+    "stop" in x && typeof x.stop === "bigint" && "step" in x && typeof x.step === "bigint" && x.step !== 0n;
+}
+function rangeLength(r/*: IntRange*/) {
+  const d = r.stop - r.start;
+  if (r.step > 0n ? d <= 0n : d >= 0n) return 0n;
+  return (d - (r.step > 0n ? 1n : -1n)) / r.step + 1n;
+}
+function rangeSum(r/*: IntRange*/) {
+  const n = rangeLength(r);
+  return n * (2n * r.start + (n - 1n) * r.step) / 2n;
+}
+function rangeStep(r/*: IntRange*/, n/*: bigint*/) {
+  if (n <= 0n) throw new Error("DomainError");
+  return makeRange(r.start, r.start + rangeLength(r) * r.step, r.step * n);
+}
+function reverseRange(r/*: IntRange*/) {
+  return makeRange(r.start + (rangeLength(r) - 1n) * r.step, r.start - r.step, -r.step);
+}
+function rangeHas(r/*: IntRange*/, n/*: bigint*/) {
+  const delta = n - r.start;
+  return delta % r.step === 0n && delta / r.step >= 0n && delta / r.step < rangeLength(r);
+}
+function rangeArray(r/*: IntRange*/) {
+  const n = rangeLength(r);
+  if (n > 0xffffffffn) throw new Error("Overflow");
+  return Array.from({length: Number(n)}, (_, i) => r.start + BigInt(i) * r.step);
+}
+function compareKey(a/*: string | bigint*/, b/*: string | bigint*/) {
+  if (typeof a === "string" && typeof b === "string") return compareText(a, b);
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+function sortItems/*<T>*/(xs/*: readonly T[]*/, key/*: (x: T) => string | bigint*/, desc/*: boolean*/) {
+  const pairs = xs.map(x => ({x, k: key(x)}));
+  pairs.sort((a, b) => (desc ? -1 : 1) * compareKey(a.k, b.k));
+  return pairs.map(p => p.x);
+}
+function extreme/*<T extends string | bigint>*/(xs/*: readonly T[]*/, high/*: boolean*/)/*: Option<T>*/ {
+  if (!xs.length) return none();
+  let best = xs[0];
+  for (const x of xs) if (compareKey(x, best) * (high ? 1 : -1) > 0) best = x;
+  return some(best);
+}
+function uniqueItems/*<T, K>*/(xs/*: readonly T[]*/, key/*: (x: T) => K*/) {
+  const seen = new Set/*<K>*/();
+  return xs.filter(x => {
+    const k = key(x);
+    if (seen.has(k)) return false;
+    if (Array.isArray(k)) for (const old of seen) if (same(old, k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+function groupItems/*<T, K>*/(xs/*: readonly T[]*/, key/*: (x: T) => K*/) {
+  const groups = new Map/*<K, T[]>*/();
+  for (const x of xs) {
+    const k = key(x), bucket = groups.get(k);
+    if (bucket) bucket.push(x);
+    else groups.set(k, [x]);
+  }
+  return groups;
+}
+function countItems/*<T, K>*/(xs/*: readonly T[]*/, key/*: (x: T) => K*/) {
+  const counts = new Map/*<K, bigint>*/();
+  for (const x of xs) {
+    const k = key(x);
+    counts.set(k, (counts.get(k) ?? 0n) + 1n);
+  }
+  return counts;
+}
 function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
   if (a === b) return true;
+  if (isRange(a) && isRange(b)) {
+    const n = rangeLength(a);
+    return n === rangeLength(b) && (!n || (a.start === b.start && (n === 1n || a.step === b.step)));
+  }
   /*CLASS_EQUALITY*/
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
@@ -119,6 +198,7 @@ function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
 }
 function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
   if (typeof shape === "string") {
+    if (shape === "IntRange" && isRange(v)) return makeRange(v.start, v.stop, v.step);
     if (typeof v === shape) return v;
     if (shape === "None" && v && typeof v === "object" && "tag" in v && v.tag === "None") return none();
   } else {
@@ -147,6 +227,7 @@ function showItem(v/*: unknown*/)/*: string*/ {
 }
 export function formatValue(v/*: unknown*/)/*: string*/ {
   /*CLASS_DISPLAY*/
+  if (isRange(v)) return "range(" + v.start + ", " + v.stop + (v.step === 1n ? "" : ", " + v.step) + ")";
   if (v instanceof Map)
     return "Map{" + Array.from(v, ([k, x]) => showItem(k) + ": " + showItem(x)).join(", ") + "}";
   if (v instanceof Set) return "Set{" + Array.from(v, showItem).join(", ") + "}";
@@ -277,6 +358,13 @@ def callback(op, args):
     closed = "".join(f", r{r}" for r in rest)
     call = f"f{fn}(depth + 1, {inputs}{closed})"
     arrow = f"({params}) => {call}"
+    if op in ("sortedBy", "sortedByDescending"):
+        return f"sortItems(r{seq}, {arrow}, {str(op.endswith('Descending')).lower()})"
+    if op in ("uniqueBy", "groupBy", "countBy"):
+        helper = {"uniqueBy": "uniqueItems", "groupBy": "groupItems", "countBy": "countItems"}[op]
+        return f"{helper}(r{seq}, {arrow})"
+    if op == "sumOf":
+        return f"r{seq}.reduce((n, x) => n + {call}, 0n)"
     if op in ("find", "partition"):
         helper = "findItem" if op == "find" else "partition"
         return f"{helper}(r{seq}, {arrow})"
@@ -310,8 +398,27 @@ def expression(op, args, types):
         return " + ".join(regs) or '""'
     a, *rest = regs
     typ = types[args[0]]
+    if op == "..":
+        return f"makeRange({a}, {rest[0]} + 1n)"
+    if op == "in" and types[args[1]] == "IntRange":
+        return f"rangeHas({rest[0]}, {a})"
+    if op.startswith("range."):
+        if op == "range.isEmpty":
+            return f"rangeLength({a}) === 0n"
+        helper = {"sum": "rangeSum", "length": "rangeLength", "size": "rangeLength", "step": "rangeStep",
+                  "contains": "rangeHas", "reversed": "reverseRange", "toArray": "rangeArray"}[op[6:]]
+        return f"{helper}({', '.join(regs)})"
     if op.startswith("array."):
         method = op[6:]
+        if method in ("sorted", "sortedDescending"):
+            return f"sortItems({a}, x => x, {str(method.endswith('Descending')).lower()})"
+        if method in ("minOrNone", "maxOrNone"):
+            return f"extreme({a}, {str(method == 'maxOrNone').lower()})"
+        if method in ("unique", "frequencies"):
+            helper = "uniqueItems" if method == "unique" else "countItems"
+            return f"{helper}({a}, x => x)"
+        if method in ("sum", "product"):
+            return f"{a}.reduce((n, x) => n + x, 0n)" if method == "sum" else f"{a}.reduce((n, x) => n * x, 1n)"
         if method in ("length", "size"):
             return f"BigInt({a}.length)"
         if method == "isEmpty":
@@ -352,7 +459,7 @@ def expression(op, args, types):
     if op == "in":
         if types[args[1]].startswith(("ReadonlyMap", "ReadonlySet")):
             return f"{rest[0]}.has({a})"
-        if typ.startswith("readonly ["):
+        if typ.startswith(("readonly ", "ReadonlyArray<")):
             return f"{rest[0]}.some(x => same(x, {a}))"
         return f"{rest[0]}.includes({a})"
     if typ.startswith(("ReadonlyMap", "ReadonlySet")):

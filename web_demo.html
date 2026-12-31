@@ -141,6 +141,7 @@ function result(text, state, failed = false) {
   byId("state").textContent = state;
 }
 function example(shape) {
+  if (shape === "IntRange") return [1, 9, 2];
   if (typeof shape === "string") return {string:"猫", bigint:2, boolean:true, None:null}[shape];
   const [kind, ...args] = shape;
   if (kind === "Tuple") return args.map(example);
@@ -149,6 +150,12 @@ function example(shape) {
   return [example(args[0])];
 }
 function readComposite(shape, v) {
+  if (shape === "IntRange") {
+    if (!Array.isArray(v) || v.length !== 3) throw new Error("［始点, 終点, 歩幅］を指定してください。");
+    const [start, last, step] = v.map(x => readComposite("bigint", x));
+    if (!step) throw new Error("歩幅には 0 以外を指定してください。");
+    return {start, stop: last + (step > 0n ? 1n : -1n), step};
+  }
   if (shape === "bigint") {
     if (Number.isSafeInteger(v) || (typeof v === "string" && /^-?\d+$/.test(v))) return BigInt(v);
     throw new Error("大きな整数は引用符で囲んでください。");
@@ -233,7 +240,7 @@ function renderArgs(index, args, prefix) {
       input.value = (type === "int" && Object.prototype.hasOwnProperty.call(defaultNumber, name) ? defaultNumber[name] : examples[type]) ?? (wide ? JSON.stringify(example(shape)) : i ? "5" : "12");
       if (wide && !examples[type]) {
         const hint = document.createElement("small");
-        hint.textContent = {Map:"[キー, 値] の配列", Set:"要素の配列", Tuple:"宣言順の配列",
+        hint.textContent = shape === "IntRange" ? "[始点, 終点（含む）, 歩幅]" : {Map:"[キー, 値] の配列", Set:"要素の配列", Tuple:"宣言順の配列",
                             Option:"JSON 値で Some、null で None"}[shape[0]] ?? "JSON 配列";
         box.append(hint);
       }

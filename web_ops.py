@@ -6,8 +6,9 @@ FORMAT = "unifer.web/1"
 ITEMS = ("int", "bool", "String")
 ARRAYS = tuple(f"Array<{item}>" for item in ITEMS)
 SETS = tuple(f"Set<{t}>" for t in ITEMS)
-MAPS = tuple(f"Map<{k}, {v}>" for k in ITEMS for v in ITEMS)
-OPTIONS = tuple(f"Option<{t}>" for t in ITEMS)
+MAPS = tuple(f"Map<{k}, {v}>" for k in ITEMS for v in ITEMS + ARRAYS)
+OPTIONS = tuple(f"Option<{t}>" for t in ITEMS + ARRAYS)
+GROUPS = tuple(f"Array<{t}>" for t in ARRAYS)
 
 
 def fields(t):
@@ -20,16 +21,18 @@ def product(t):
 
 
 def array(t):
-    return t in ARRAYS or (isinstance(t, str) and t.startswith("Array<") and t.endswith(">")
+    return t in ARRAYS + GROUPS or (isinstance(t, str) and t.startswith("Array<") and t.endswith(">")
                            and product(t[6:-1]))
 
 
 def valid(t):
-    return t == "None" or t in ITEMS + SETS + MAPS + OPTIONS or product(t) or array(t)
+    return t in ("None", "Range") or t in ITEMS + SETS + MAPS + OPTIONS or product(t) or array(t)
 
 
 def schema(t):
     """A small structural descriptor for validating JS and browser arguments."""
+    if t == "Range":
+        return "IntRange"
     if t == "None":
         return "None"
     if t in ITEMS:
@@ -69,10 +72,24 @@ TEXT = {
     "endsWith": (["String"], "bool"),
 }
 CALLBACKS = ("find", "partition", "map", "mapIndexed", "flatMap", "filter", "fold", "scan", "any", "all",
-             "count", "takeWhile", "dropWhile")
+             "count", "takeWhile", "dropWhile", "sortedBy", "sortedByDescending", "uniqueBy",
+             "groupBy", "countBy", "sumOf")
+
+
+RANGE_METHODS = {
+    "..": (["int", "int"], "Range"), "range.length": (["Range"], "int"),
+    "range.sum": (["Range"], "int"),
+    "range.size": (["Range"], "int"), "range.isEmpty": (["Range"], "bool"),
+    "range.contains": (["Range", "int"], "bool"), "range.step": (["Range", "int"], "Range"),
+    "range.reversed": (["Range"], "Range"), "range.toArray": (["Range"], "Array<int>"),
+}
 
 
 ARRAY_METHODS = {
+    "array.sorted": ((), "A"), "array.sortedDescending": ((), "A"),
+    "array.sum": ((), "int"), "array.product": ((), "int"),
+    "array.minOrNone": ((), "Option<T>"), "array.maxOrNone": ((), "Option<T>"),
+    "array.unique": ((), "A"), "array.frequencies": ((), "Map<T, int>"),
     "array.length": ((), "int"), "array.size": ((), "int"), "array.isEmpty": ((), "bool"),
     "array.indices": ((), "Array<int>"), "array.contains": (("T",), "bool"),
     "array.indexOf": (("T",), "int"), "array.append": (("T",), "A"),
@@ -84,7 +101,7 @@ ARRAY_METHODS = {
 
 
 def handles(op):
-    return op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
+    return op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
         "text", "format", "join", "concat", "display", "array", "index", "in")
 
@@ -134,10 +151,10 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         require(product(result), "tuple fields")
         return result
     if op == "some":
-        require(len(args) == 1 and read(args[0]) in ITEMS, "option value")
+        require(len(args) == 1 and read(args[0]) in ITEMS + ARRAYS, "option value")
         return f"Option<{read(args[0])}>"
     if op == "orElse" and len(args) == 2 and read(args[0]) == "None":
-        require(read(args[1]) in ITEMS, "fallback type")
+        require(read(args[1]) in ITEMS + ARRAYS, "fallback type")
         return read(args[1])
     if op in ("isSome", "unwrap", "orElse"):
         require(len(args) == (2 if op == "orElse" else 1) and read(args[0]) in OPTIONS, "option")
@@ -148,7 +165,7 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         require(len(args) == 1 and isinstance(args[0], str), "text literal")
         return "String"
     if op == "array":
-        require(args and (args[0] in ITEMS or product(args[0])), "array element type")
+        require(args and (args[0] in ITEMS + ARRAYS or product(args[0])), "array element type")
         item = args[0]
         for pair in args[1:]:
             require(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is bool, "array item")
@@ -167,13 +184,26 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         if op == "mapIndexed":
             inputs.insert(0, "int")
         require(fn["types"][:fn["params"]] == inputs + rest, "callback signature")
+        if op in ("sortedBy", "sortedByDescending"):
+            require(out in ("int", "String"), "sort key")
+            return seq
+        if op == "uniqueBy":
+            require(out in ITEMS or product(out) or array(out), "unique key")
+            return seq
+        if op in ("groupBy", "countBy"):
+            require(out in ITEMS and (op == "countBy" or seq in ARRAYS), "group types")
+            value = seq if op == "groupBy" else "int"
+            return f"Map<{out}, {value}>"
+        if op == "sumOf":
+            require(out == "int", "sumOf result")
+            return "int"
         if op == "fold":
             return out
         if op == "flatMap":
             require(array(out), "flatMap result")
             return out
         if op in ("map", "mapIndexed", "scan"):
-            require(out in ITEMS or product(out), "callback result")
+            require(out in ITEMS + ARRAYS or product(out), "callback result")
             return f"Array<{out}>"
         require(out == "bool", "predicate")
         if op in ("find", "partition"):
@@ -181,12 +211,23 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
             return f"Option<{seq[6:-1]}>" if op == "find" else f"({seq}, {seq})"
         return {"any": "bool", "all": "bool", "count": "int"}.get(op, seq)
     types = [read(r) for r in args]
+    if op in RANGE_METHODS:
+        params, out = RANGE_METHODS[op]
+        require(types == params, "range arguments")
+        return out
     if op in ARRAY_METHODS:
         require(types and array(types[0]), "array receiver")
         bindings = {"A": types[0], "T": types[0][6:-1]}
         params, out = ARRAY_METHODS[op]
         require(types[1:] == [bindings.get(p, p) for p in params], "array method arguments")
-        return bindings.get(out, out)
+        item = bindings["T"]
+        if op in ("array.sorted", "array.sortedDescending", "array.minOrNone", "array.maxOrNone"):
+            require(item in ("int", "String"), "ordered elements")
+        if op in ("array.sum", "array.product"):
+            require(item == "int", "numeric elements")
+        if op == "array.frequencies":
+            require(item in ITEMS, "frequency keys")
+        return bindings.get(out, out.replace("T", item))
     if op in COLLECTIONS or op in ("contains", "isEmpty") and types and types[0] in MAPS + SETS:
         require(types and types[0] in MAPS + SETS, "collection receiver")
         return collection(op, types)
@@ -198,7 +239,7 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         require(len(types) == 2 and (array(types[0]) or types[0] == "String") and types[1] == "int", "index")
         return "String" if types[0] == "String" else types[0][6:-1]
     if op == "in":
-        require(len(types) == 2 and (types == ["String", "String"] or
+        require(len(types) == 2 and (types in (["String", "String"], ["int", "Range"]) or
                                      types[1] in (f"Array<{types[0]}>", f"Set<{types[0]}>") or
                                      types[1].startswith(f"Map<{types[0]}, ")), "membership")
         return "bool"

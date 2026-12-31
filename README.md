@@ -41,6 +41,18 @@ Array<int> place(Array<int> cells, int player, int at, Array<int> flips) {
 }
 ```
 
+[並べ替え、グループ化、整数範囲の例](examples/queries.uf)は `python3 unifer.py --emit-html examples/queries.uf > queries.html` で生成します。queries.html を開くと、leaders で重複を除いた上位3件を、byLength で文字数ごとに分けた単語を確認できます。
+
+```unifer
+Array<int> leaders(Array<int> scores) =
+    scores.unique().sortedDescending().take(3);
+
+Map<int, Array<String>> byLength(Array<String> words) =
+    words.groupBy(word => word.length());
+
+int total(Range numbers) = numbers.sum();
+```
+
 [単語集計の例](examples/web_counts.uf)を使うと、Map、Set、Option、タプルをまとめて試せます。
 
 ```sh
@@ -373,6 +385,11 @@ void main() {
 | `xs.dropWhile(p)` | `dropWhile(xs, p)` | 最初に条件を満たさない要素から末尾まで |
 | `xs.mapIndexed(f)` | `mapIndexed(xs, f)` | 0 始まりの int 添字と要素を順に f に渡した結果の配列 |
 | `xs.scan(seed, f)` | `scan(xs, seed, f)` | 初期値と各ステップの累積値を並べた、元より 1 要素長い配列 |
+| `xs.sortedBy(f)` | `sortedBy(xs, f)` | キーの昇順。降順には sortedByDescending を使う |
+| `xs.uniqueBy(f)` | `uniqueBy(xs, f)` | キーごとの先頭要素 |
+| `xs.groupBy(f)` | `groupBy(xs, f)` | キーから要素の配列への Map |
+| `xs.countBy(f)` | `countBy(xs, f)` | キーから出現回数への Map |
+| `xs.sumOf(f)` | `sumOf(xs, f)` | 各要素に f を適用した結果の合計 |
 | `xs.fold(seed, f)` | `fold(xs, seed, f)` | 左から f に累積値と要素を渡した最終値。空なら seed |
 
 `f >> g` は単項関数を左から合成します。合成した関数を呼び出した時点で f、g の順に本体を実行します。各段の効果は呼び出し側に伝播します。整数同士の `>>` と `<<` はシフトで、負のシフト量は DomainError です。

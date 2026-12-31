@@ -235,7 +235,9 @@ u.last("猫🐾");                  // "🐾"
 - 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
 - [配列の基本操作](values.md#配列の基本操作)は Web IR で `array.updatedAll` などの命令になります。分岐の結果の要素型が確定していれば、空の配列リテラル `[]` もその型で変換します。
 - 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
-- 配列を直接要素とする配列、固定長の配列引数、実数は Web 変換の対象外です。クラス宣言を含まないプログラムの契約付き関数も現時点では変換できません。
+- [並べ替え、重複除去、集計](values.md#並べ替え重複除去集計)に対応します。Web の数値集計は int を使います。Map のキー、groupBy の要素とキーは int、bool、String が対象です。Map の値と Option の中身にはこれらの型の配列も使えます。グループ一覧などの2次元配列は `Array<Array<int>>`、`Array<Array<bool>>`、`Array<Array<String>>` に対応します。
+- Range の JavaScript 表現は `{start, stop, step}` です。各値は bigint で、stop は範囲に含まず、step は 0 以外です。生成 HTML の入力欄では Unifer の範囲式に合わせ、終点を含む `[始点, 終点, 歩幅]` を指定します。
+- 固定長の配列引数、実数は Web 変換の対象外です。クラス宣言を含まないプログラムの契約付き関数も現時点では変換できません。
 
 Web 向けの直接変換と `--emit-web-ir-json` は `unifer.web/1` を使用します。スカラー IR と命令の検証を共有し、Web 固有の型、メソッドの引数、コールバックの署名も検査します。functions の先頭 public 個が公開関数です。後続の関数にはラムダ本体を格納し、外側のスコープから参照する値を通常の引数に続けて渡します。C99 向けには従来どおり `--emit-ir-json` で `unifer.scalar/1` を生成してください。
 
@@ -269,7 +271,7 @@ u.heading(u.summary(text)); // "3 words / 2 unique"
 
 HTML の複合型の入力で JavaScript の安全な整数範囲を超える値は、`[["red", "9007199254740993"]]` のように整数を引用符で囲んでください。Option<String> の場合、JSON の `"null"` は文字列を格納した Some、`null` は None を表します。
 
-- Map のキーと値、Set と Option の要素は int、bool、String に対応します。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
+- Map のキーと Set の要素は int、bool、String に対応します。Map の値と Option の要素はこれらの型とその配列を扱えます。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
 - 反復と表示は挿入順です。既存のキーを更新すると位置は変わらず、削除してから追加すると末尾に移ります。等価比較では挿入順を無視します。
 - 公開関数は受け取った Map と Set をコピーします。更新でも新しいコレクションを作るため、既存の値は変化しません。JavaScript 側で受け取った Map と Set は通常のオブジェクトで、読み取り専用の制約は TypeScript 上のものです。更新ごとにコピーするため、大量の異なるキーを順に追加する処理では総コピー量が二次的に増えます。
 - Option は Some、None、orElse と、ガードのない Some と None の2分岐の match に対応します。配列の find は Option を、partition は条件に合う配列と残りの配列のタプルを返します。

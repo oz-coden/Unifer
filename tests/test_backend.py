@@ -557,6 +557,92 @@ run();
         vm.run(check_only=True)
         return json.loads(json.dumps(scalar_ir.export(vm, web=True)))
 
+    def test_sequence_queries(self):
+        vm, out = run(QUERIES, "ast")
+        self.assertEqual(out.splitlines(), [
+            "[1, 2, 2, 3, 4]", "[4, 3, 2, 2, 1]", "[4, 2, 2, 1, 3]",
+            "[1, 3, 4, 2, 2]", "[4, 1, 3, 2]", "[4, 1]", "[4, 1, 3, 2, 2]",
+            "Map{4: 1, 1: 1, 3: 1, 2: 2}", "Map{0: 3, 1: 2}",
+            "Map{1: [4, 1], 0: [3], 2: [2, 2]}", "[5, 3, 4]", "[]",
+            "12", "48", "34", "Some(1)", "Some(4)", "0", "1", "None", "None",
+            "[[1], [2]]", "true", "[9, 7, 5, 3, 1]", "true", "false", "true",
+            "500000000000500000000000", "1000000000000000000000000", "0", "25",
+        ])
+        self.assertFalse(vm.effects["odds"])
+        self.assertEqual(set(vm.effects["stride"]), {"DomainError", "Overflow"})
+        for opt in (False, True):
+            other, actual = run(QUERIES, optimize=opt)
+            self.assertEqual((actual, other.effects), (out, vm.effects))
+
+    def test_sequence_keys_and_numeric_identity(self):
+        src = """int key(int i) {
+            println(i);
+            return i % 2;
+        }
+        void main() {
+            println([3, 1, 2].sortedBy(key));
+            Array<rat> xs = [];
+            println(xs.sum() === 0r);
+            println(xs.product() === 1r);
+            println(xs.sumOf(x => x) === 0r);
+            println([0.1r, 0.2r].sum() === 0.3r);
+            println([1.0f32, 2.0f32].sum() === 3.0f32);
+            println(["😀", "猫", "a"].sorted());
+            println([(1, "a"), (1, "a")].unique().length());
+        }"""
+        for engine in ("ast", "ir"):
+            vm, out = run(src, engine)
+            self.assertEqual(out.splitlines(), ["3", "1", "2", "[2, 3, 1]"] +
+                             ["true"] * 5 + ["['a', '猫', '😀']", "1"])
+            self.assertIn("Overflow", vm.effects["main"])
+            self.assertIn("Console", vm.effects["main"])
+        with self.assertRaises(Unsupported):
+            run(src.replace("void main() {", "Array<int> bad() where {} = [1].sortedBy(key);\nvoid main() {"))
+
+    def test_sequence_errors(self):
+        for expr in ("[true].sum()", "[true].sorted()", "[1].sumOf(i => true)",
+                     "[1].sortedBy(i => false)", "(1..3).step(true)", "(1..3).contains(false)",
+                     "[1].groupBy(i => 1, 2)", "[1].unique(2)"):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                run("void main() {\n    println(" + expr + ");\n}")
+        for expr, error in (("(1..3).step(0)", "DomainError"), ("(1..3).step(-1)", "DomainError"),
+                            ("(0..4294967295).toArray()", "Overflow")):
+            for engine in ("ast", "ir"):
+                with self.subTest(expr=expr), self.assertRaisesRegex(Fault, error):
+                    run("void main() {\n    println(" + expr + ");\n}", engine)
+
+    def test_query_web_validation(self):
+        for op in ("array.sum", "range.step", "countBy", "groupBy", "sortedBy"):
+            program = self.web(QUERIES)
+            ins = next(i for f in program["functions"] for i in f["code"] if i[0] == op)
+            ins.pop()
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                ir_ts.emit(program)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_query_web_execution(self):
+        checks = """
+const p = createProgram();
+if (p.total(p.odds(10n)) !== 25n) throw Error("range");
+if (p.groups([3n, 1n, 6n]).get(0n)?.[1] !== 6n) throw Error("groups");
+for (const n of [0n, -2n]) {
+  try { p.stride(n); throw Error("step"); }
+  catch (e) { if (String(e) !== "Error: DomainError") throw e; }
+}
+try { p.total({start:1n, stop:2n, step:0n}); throw Error("validation"); }
+catch (e) { if (!(e instanceof TypeError)) throw e; }
+run();
+"""
+        with TemporaryDirectory() as temp:
+            for typed in (False, True):
+                source = Path(temp) / ("queries.mts" if typed else "queries.mjs")
+                source.write_text(ir_ts.emit(self.web(QUERIES, typed), typed=typed) + checks, encoding="utf-8")
+                if typed:
+                    subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                                    source.name], cwd=temp, check=True, timeout=45)
+                out = subprocess.check_output(["node", "queries.mjs"], cwd=temp, text=True, timeout=15)
+                self.assertEqual(out, run(QUERIES, "ast")[1])
+
     def test_array_methods(self):
         vm, expected = run(ARRAY_METHODS, "ast")
         self.assertEqual(expected.splitlines(), [
@@ -634,7 +720,7 @@ run();
             ir_ts.emit(data)
 
     def test_web_ir_limits(self):
-        for expr in ("[[1]]", "[1.2]", "1 / 3", "new Set<Array<int>>([[1, 2]])"):
+        for expr in ("[[[1]]]", "[1.2]", "1 / 3", "new Set<Array<int>>([[1, 2]])"):
             with self.subTest(expr=expr), self.assertRaises(Unsupported):
                 self.web("void main() {\nprintln(" + expr + ");\n}")
 
@@ -918,6 +1004,47 @@ void main() {
     println(apply<String, String>(identity, "word"));
 }
 """
+QUERIES = """Range odds(int n) = (1..n).step(2);
+Array<int> stride(int n) = (1..10).step(n).toArray();
+int total(Range r) = r.sum();
+Map<int, Array<int>> groups(Array<int> a) = a.groupBy(x => x % 3);
+void main() {
+    auto a = [4, 1, 3, 2, 2];
+    println(a.sorted());
+    println(a.sortedDescending());
+    println(a.sortedBy(x => x % 2));
+    println(a.sortedByDescending(x => x % 2));
+    println(a.unique());
+    println(a.uniqueBy(x => x % 2));
+    println(a);
+    println(a.frequencies());
+    println(a.countBy(x => x % 2));
+    println(groups(a));
+    println(groups(a).values().map(xs => xs.sum()));
+    println(groups(a).get(5).orElse([]));
+    println(a.sum());
+    println(a.product());
+    println(a.sumOf(x => x * x));
+    println(a.minOrNone());
+    println(a.maxOrNone());
+    Array<int> empty = [];
+    println(empty.sum());
+    println(empty.product());
+    println(empty.minOrNone());
+    println(empty.maxOrNone());
+    println([[1], [2], [1]].unique());
+    println([1] in [[1], [2]]);
+    println(odds(10).reversed().toArray());
+    println(3 in odds(10));
+    println(odds(10).contains(4));
+    println((5..4).isEmpty());
+    println((1..1000000000000).sum());
+    println((1..1000000000000000000000000).length());
+    println((5..1).size());
+    println(total(odds(10)));
+}"""
+
+
 ARRAY_METHODS = """Array<int> change(Array<int> xs, Array<int> positions) =
     xs.updatedAll(positions, 9);
 Array<int> select(bool keep, Array<int> xs) = keep ? (xs.isEmpty() ? [] : xs) : [];

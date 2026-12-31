@@ -42,6 +42,8 @@ class Lower:
 
     def normalize(self, typ):
         if self.web:
+            if isinstance(typ, Applied) and typ.name == "range":
+                return "Range"
             if isinstance(typ, Applied) and typ.name == "array":
                 return f"Array<{self.normalize(typ.item)}>"
             if isinstance(typ, Product):
@@ -123,6 +125,8 @@ class Lower:
                     self.reject("non-value method argument")
                 if self.web and receiver and web_ops.array(self.types[receiver[0]]) and callee != "join":
                     callee = "array." + callee
+                elif self.web and receiver and self.types[receiver[0]] == "Range":
+                    callee = "range." + callee
                 self.code.append([callee, dest, *receiver, *args])
                 return
         if not isinstance(callee, str):

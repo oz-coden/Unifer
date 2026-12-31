@@ -1,0 +1,32 @@
+; Keep the three highest different scores.
+Array<int> leaders(Array<int> scores) =
+    scores.unique().sortedDescending().take(3);
+
+; Each bucket retains input order.
+Map<int, Array<String>> byLength(Array<String> words) =
+    words.groupBy(word => word.length());
+
+Map<int, int> counts(Array<String> words) =
+    words.countBy(word => word.length());
+
+Array<String> shortestFirst(Array<String> words) =
+    words.sortedBy(word => word.length());
+
+int squareSum(Array<int> xs) = xs.sumOf(x => x * x);
+
+Array<int> oddNumbers(int end) = (1..end).step(2).toArray();
+
+int total(Range numbers) = numbers.sum();
+
+void main() {
+    auto scores = [80, 95, 80, 70, 99, 95];
+    auto words = ["red", "blue", "cat", "sky"];
+    println(leaders(scores));
+    println(scores.frequencies());
+    println(byLength(words));
+    println(counts(words));
+    println(shortestFirst(words));
+    println(squareSum([1, 2, 3]));
+    println(oddNumbers(10));
+    println(total(1..1000000000000));
+}

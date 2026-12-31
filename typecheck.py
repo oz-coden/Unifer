@@ -13,7 +13,8 @@ from numeric import APPROX, CONVERSIONS, EXACT, NUMERIC, literal, literal_type, 
 
 MATH_CALLS = (*CONVERSIONS, "sqrt", "approxEqual")
 ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap",
-             "partition", "takeWhile", "dropWhile", "mapIndexed", "scan")
+             "partition", "takeWhile", "dropWhile", "mapIndexed", "scan",
+             "sortedBy", "sortedByDescending", "uniqueBy", "groupBy", "countBy", "sumOf")
 
 
 class StaticError(Unsupported):
@@ -70,6 +71,8 @@ class Applied:
     length: int | None = None
 
     def __str__(self):
+        if self.name == "range":
+            return "Range"
         name = "Array" if self.name == "array" else self.name
         size = "" if self.length is None else f", {self.length}"
         return f"{name}<{self.item if self.item is not None else '?'}{size}>"
@@ -156,6 +159,10 @@ def typename(node):
     typ = unwrap(node)
     if typ.kind == "simpleType" and typ.parts[0] == "typeOf":
         raise StaticError("typeOf requires a binding declaration")
+    if typ.kind == "namedType" and typ.parts[0] == "Range":
+        if typ.all("typeArg"):
+            raise StaticError("Range takes no type arguments")
+        return Applied("range", "int")
     if typ.kind == "namedType" and typ.parts[0] in ("Task", "Running"):
         args = typ.all("typeArg")
         if len(args) != 1 or not args[0].get("type"):
@@ -201,6 +208,10 @@ def native_methods(typ):
     """Method signatures shared by static checking and editor completion."""
     text = "String"
     strings = Applied("array", text)
+    if typ == Applied("range", "int"):
+        return {"length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
+                "contains": (("int",), "bool"), "step": (("int",), typ),
+                "reversed": ((), typ), "toArray": ((), Applied("array", "int")), "sum": ((), "int")}
     if typ == text:
         return {"length": ((), "int"), "isEmpty": ((), "bool"), "trim": ((), text),
                 "upper": ((), text), "lower": ((), text), "lines": ((), strings),
@@ -222,6 +233,15 @@ def native_methods(typ):
             "updated": (("int", item), typ),
             "updatedAll": ((Applied("array", "int"), item), typ),
         }
+        if item is not None:
+            methods.update(unique=((), seq), frequencies=((), Nominal("Map", (item, "int"))))
+        if item in NUMERIC or item == text:
+            opt = Nominal("Option", (item,))
+            methods.update(sorted=((), typ), sortedDescending=((), typ),
+                           minOrNone=((), opt), maxOrNone=((), opt))
+        if item in NUMERIC:
+            total = result_type(item, item)
+            methods.update(sum=((), total), product=((), total))
         if item == text:
             methods["join"] = ((text,), text)
         return methods
@@ -490,7 +510,7 @@ class Checker:
                     self.fail(node, "Comparable requires a type argument")
             elif args:
                 self.fail(node, f"unknown generic type {name}")
-            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure"}:
+            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure", "Range"}:
                 self.fail(node, f"unknown type {name}")
         for part in node.parts:
             if isinstance(part, Node):
@@ -503,7 +523,7 @@ class Checker:
                 name = d.parts[1]
                 params = d.get("typeParams")
                 keys = tuple(params.parts[1:-1:2]) if params else ()
-                if name in self.variables or len(keys) != len(set(keys)):
+                if name == "Range" or name in self.variables or len(keys) != len(set(keys)):
                     self.fail(d, f"duplicate type or type parameter in {name}")
                 self.variables[name] = keys
             for v in d.all("variant"):
@@ -1189,6 +1209,21 @@ class Checker:
         self.callbacks[id(node)] = [(expr, sig)]
         if sig.output == "void":
             self.fail(expr, f"{key} callback cannot return void")
+        if key in ("sortedBy", "sortedByDescending"):
+            if sig.output not in NUMERIC and sig.output != "String":
+                self.fail(expr, f"{key} needs a numeric or String key")
+            return seq
+        if key == "uniqueBy":
+            return Applied("array", seq.item)
+        if key in ("groupBy", "countBy"):
+            if sig.output is None or seq.item is None:
+                self.fail(expr, f"{key} needs known key and element types")
+            value = "int" if key == "countBy" else Applied("array", seq.item)
+            return Nominal("Map", (sig.output, value))
+        if key == "sumOf":
+            if sig.output not in NUMERIC:
+                self.fail(expr, "sumOf needs a numeric result")
+            return self.aggregate_type(node, result_type(sig.output, sig.output))
         if key == "flatMap":
             if not isinstance(sig.output, Applied) or sig.output.name != "array":
                 self.fail(expr, "flatMap callback must return an array")
@@ -1225,6 +1260,13 @@ class Checker:
         self.calls[id(node)] = (fn, args)
         self.record_selection(node, fn)
         return self.specialize(node, fn, args, env, explicit)
+
+    def aggregate_type(self, node, kind):
+        # The identity for an empty sum or product has this numeric type too.
+        self.vm.aggregate_types[id(node)] = kind
+        if kind in APPROX:
+            self.overflow_checks.add(id(node))
+        return kind
 
     def native_call(self, node, name, args, inputs):
         if len(args) != len(inputs) or any(label or not e for label, (e, _) in args):
@@ -1288,6 +1330,16 @@ class Checker:
         method = native_methods(receiver).get(key)
         if method:
             self.native_call(node, key, args, method[0])
+            if isinstance(receiver, Applied) and receiver.name == "range":
+                if key == "step":
+                    raw = "".join(args[0][1][0].words())
+                    if not raw.isdigit() or not raw.strip("0"):
+                        self.domain_checks.add(id(node))
+                if key == "toArray":
+                    self.overflow_checks.add(id(node))
+                return method[1]
+            if key in ("sum", "product"):
+                return self.aggregate_type(node, method[1])
             if isinstance(receiver, Applied) and key in ("updated", "updatedAll", "append", "prepend", "concat"):
                 if receiver.item is None:
                     self.fail(node, f"{key} needs a known array element type")
@@ -1545,6 +1597,8 @@ class Checker:
                             if (isinstance(primary, Applied) and isinstance(fallback, Applied)
                                     and primary.name == fallback.name == "array"):
                                 self.require(args_node, primary.item, fallback.item)
+                                if fallback.item is None and primary.item is not None:
+                                    self.require(args[0][1][0], Applied("array", primary.item), fallback)
                                 value = self.join(args_node, primary, fallback)
                             else:
                                 self.require(args_node, primary, fallback)

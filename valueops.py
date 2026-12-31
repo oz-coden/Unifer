@@ -272,7 +272,64 @@ class Collection:
         raise Unsupported(f"unknown collection operation {op}")
 
 
+def range_call(seq, op, args):
+    if op in ("length", "size", "toArray", "sum"):
+        # len(range(...)) is limited to the host pointer width.
+        n = max(0, -((seq.start - seq.stop) // seq.step))
+        if op == "sum":
+            return n * (2 * seq.start + (n - 1) * seq.step) // 2
+        if op != "toArray":
+            return n
+        if n > 0xffffffff:
+            raise Fault("Overflow")
+        return list(seq)
+    if op == "isEmpty":
+        return not seq
+    if op == "contains":
+        return args[0] in seq
+    if op == "step":
+        if args[0] <= 0:
+            raise Fault("DomainError")
+        return seq[::args[0]]
+    if op == "reversed":
+        return seq[::-1]
+    raise Unsupported(f"unknown range operation {op}")
+
+
+def keyed(items, op, key, equal):
+    """Evaluate keys once in input order, keeping the first equal key."""
+    if op in ("sorted", "sortedDescending", "sortedBy", "sortedByDescending"):
+        return sorted(items, key=key, reverse=op.endswith("Descending"))
+    result = Collection("Map")
+    owner = object()
+    for x in items:
+        k = key(x) if key else x
+        slot = result._find(k, equal)[2]
+        if op in ("unique", "uniqueBy"):
+            if slot is None:
+                result = result.put(k, x, equal, owner=owner)
+        elif op == "groupBy":
+            if slot is None:
+                result = result.put(k, [x], equal, owner=owner)
+            else:
+                # Each bucket is private until the completed Map is returned.
+                _get(result._order, slot)[1].append(x)
+        else:
+            count = 0 if slot is None else _get(result._order, slot)[1]
+            result = result.put(k, count + 1, equal, owner=owner)
+    if op in ("unique", "uniqueBy"):
+        return [x for _, x in result.pairs]
+    return result
+
+
 def array_call(xs, op, args, equal):
+    if op in ("sorted", "sortedDescending", "unique", "frequencies"):
+        return keyed(xs, op, None, equal)
+    if op in ("minOrNone", "maxOrNone"):
+        if not xs:
+            return Case("Option", "None", ())
+        value = min(xs) if op == "minOrNone" else max(xs)
+        return Case("Option", "Some", (value,))
     if op in ("length", "size"):
         return len(xs)
     if op == "isEmpty":
