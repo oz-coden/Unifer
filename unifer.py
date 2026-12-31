@@ -1174,6 +1174,10 @@ if __name__ == "__main__":
     exports = cli.add_mutually_exclusive_group()
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
+    exports.add_argument("--emit-c", dest="target", action="store_const", const="c",
+                         help="emit a standalone C99 source file using GMP")
+    exports.add_argument("--run-native", dest="target", action="store_const", const="run-native",
+                         help="compile with the local C99 compiler and GMP, then run")
     exports.add_argument("--run-js", dest="target", action="store_const", const="run-js",
                          help="run generated JavaScript with Node.js and trusted local dependencies")
     for target, description in (("web-ir-json", "Web IR JSON"), ("ts", "TypeScript module"), ("js", "ES2020 module"),
@@ -1209,8 +1213,11 @@ if __name__ == "__main__":
         cli.error(str(exc))
     if args.repl and args.file:
         cli.error("--repl does not take a file")
-    if args.target == "run-js" and args.check:
-        cli.error("--run-js cannot be combined with --check")
+    if args.target in ("run-native", "run-js") and args.check:
+        cli.error(f"--{args.target} cannot be combined with --check")
+    if args.target in ("run-native", "c") and (args.allow_read or args.allow_write or args.allow_list
+                                               or args.allow_url or args.responses):
+        cli.error("native output does not support file or network grants")
     if args.target and (args.emit_ir or args.effects or args.engine != "ir" or not args.file):
         cli.error("code export requires a file, the ir engine and no other listing")
     if args.emit_ir and (not args.file or args.engine != "ir"):
@@ -1266,7 +1273,15 @@ if __name__ == "__main__":
                 if not args.locked:
                     npm_project.installed(graph.root, graph.npm)
                 npm_root = npm_project.location(graph.root)
-            if args.target in ("json", "web-ir-json"):
+            if args.target in ("c", "run-native"):
+                import native_c
+                output = native_c.emit(program)
+                if args.target == "run-native":
+                    try:
+                        sys.exit(native_c.run(output))
+                    except OSError as exc:
+                        sys.exit(f"native execution failed: {exc}")
+            elif args.target in ("json", "web-ir-json"):
                 output = json.dumps(program, indent=2)
             else:
                 import ir_ts

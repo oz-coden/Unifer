@@ -263,6 +263,19 @@ python3 unifer.py --npm-bindings case.json --run-js examples/npm/custom.uf
 通常のインタプリタは Python の標準ライブラリで動作します。実験的なネイティブ実行には C99 コンパイラと GMP の開発用ファイルを用意してください。以下は Linux での例です。
 
 ```sh
+python3 unifer.py --run-native examples/battle.uf
+python3 unifer.py --emit-c examples/web/scoreboard.uf > scoreboard.c
+cc -std=c99 -O2 scoreboard.c -lgmp -o scoreboard
+./scoreboard
+```
+
+`--run-native` は一時ディレクトリでビルドして実行します。`--emit-c` はランタイムを含む C ソースを標準出力へ書きます。リバーシの集計例の最初の出力は `Black wins by 12` です。生成した実行ファイルは Python や Node.js を起動しません。GMP を共有リンクした場合、実行環境にもそのライブラリが必要です。
+
+配列と高階関数、クラス、enum、契約、有理数などの[ネイティブ変換の対応範囲](docs/ir.md#c99-を直接生成する)を確認してください。未対応の命令があると変換時にエラーになります。
+
+従来の int と bool に限定したスカラー IR は、次のように JSON を経由して変換できます。
+
+```sh
 python3 unifer.py --emit-ir-json examples/scalar.uf > scalar.json
 python3 ir_c.py scalar.json > scalar.c
 cc -std=c99 -O2 scalar.c -lgmp -o scalar
