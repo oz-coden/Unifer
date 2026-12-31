@@ -20,7 +20,7 @@ class ReplTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_default_calculator(self):
-        self.session('1 / 3\n0.1 + 0.2 === 0.3; exact\n-7 % 3\n:quit\n42\n',
+        self.session('1 / 3\n0.1r + 0.2r === 0.3r; exact\n-7 % 3\n:quit\n42\n',
                      ["1/3", "true", "2"])
 
     def test_persistent_and_no_replay(self):

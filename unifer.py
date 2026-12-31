@@ -1,6 +1,8 @@
 """Experimental tree-walking interpreter for a subset of Unifer."""
 import argparse
 import operator
+import numeric
+from decimal import Decimal
 import re
 import sys
 from dataclasses import dataclass, replace
@@ -13,7 +15,7 @@ from packages import PackageError, command
 from modules import Project, ModuleError, SYNTAX
 from grammar.parser import Node, check, location
 
-from typecheck import ARRAY_OPS, NUMERIC, Checker, Product, StaticError, typename
+from typecheck import ARRAY_OPS, MATH_CALLS, NUMERIC, Applied, Checker, Product, StaticError, typename
 from effects import Effects
 from declarations import expand_aliases, prepare_constants
 from overloads import groups, normalize
@@ -104,6 +106,10 @@ def display(x):
         return "<function>"
     if isinstance(x, list):
         return "[" + ", ".join(repr(v) if isinstance(v, str) else display(v) for v in x) + "]"
+    if isinstance(x, Decimal):
+        # Do not normalize using the host process's ambient precision.
+        text = str(x)
+        return text.rstrip("0").rstrip(".") if "." in text and "E" not in text else text
     if isinstance(x, Fraction):
         # Render only terminating expansions as decimals, without a float round-trip.
         d = x.denominator
@@ -148,7 +154,7 @@ def equal(a, b, strict=False):
                 and a.name == b.name and equal(a.value, b.value, True))
     # Python bool is an int subclass. Keep it distinct at every nesting level.
     if type(a) is not type(b):
-        return not strict and type(a) in (int, Fraction) and type(b) in (int, Fraction) and a == b
+        return not strict and type(a) in numeric.KINDS and type(b) in numeric.KINDS and a == b
     if isinstance(a, Collection):
         return a.same(b, equal, strict)
     if isinstance(a, TupleValue):
@@ -164,7 +170,7 @@ def equal(a, b, strict=False):
     return a == b
 
 
-def binary(op, a, b):
+def binary(op, a, b, ctx=None):
     if op == ">>" and isinstance(a, (Closure, Function, Method, Composition, LocalFunction)):
         if not isinstance(b, (Closure, Function, Method, Composition, LocalFunction)):
             raise Unsupported("composition requires two functions")
@@ -186,12 +192,19 @@ def binary(op, a, b):
     if type(a) is bool or type(b) is bool:
         if op not in ("==", "!=", "===", "!==") or type(a) != type(b):
             raise Unsupported("bool cannot be used as a number")
-    if op == "**":
-        if isinstance(b, Fraction) and b.denominator == 1:
-            b = b.numerator
-        if type(b) is not int:
-            raise Fault("DomainError")
-    if (op in ("/", "//", "%") and b == 0) or (op == "**" and a == 0 and b < 0):
+    if op in ("+", "-", "*", "/", "**") and type(a) in numeric.KINDS and type(b) in numeric.KINDS:
+        kind = numeric.result_type(numeric.KINDS[type(a)], numeric.KINDS[type(b)], op)
+        if op == "**":
+            if b != int(b):
+                raise Fault("DomainError")
+            b = int(b)
+            if b == 0:
+                return numeric.convert(1, kind, ctx or numeric.context(numeric.DEFAULT_PRECISION))
+        if (op == "/" and b == 0) or (op == "**" and a == 0 and b < 0):
+            raise Fault("DivisionByZero")
+        if kind in numeric.APPROX:
+            return numeric.approximate_op(op, a, b, kind, ctx or numeric.context(numeric.DEFAULT_PRECISION))
+    if op in ("//", "%") and b == 0:
         raise Fault("DivisionByZero")
     if op == "/":
         return Fraction(a, b)
@@ -227,7 +240,9 @@ def core_declarations():
 
 
 class Machine:
-    def __init__(self, source, debug=False, *, fetch_text=None):
+    def __init__(self, source, debug=False, *, fetch_text=None, precision=numeric.DEFAULT_PRECISION):
+        self.context = numeric.context(precision)
+        self.coercions = {}
         self.native = {}
         self.text_files = TextFiles()
         self.fetch_text = fetch_text
@@ -305,9 +320,9 @@ class Machine:
             raise Unsupported("Network host unavailable: supply --responses FILE or --allow-url URL")
 
     @classmethod
-    def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None):
+    def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None, precision=numeric.DEFAULT_PRECISION):
         project = Project(path, buffers, packages)
-        vm = cls(project.source, debug, fetch_text=fetch_text)
+        vm = cls(project.source, debug, fetch_text=fetch_text, precision=precision)
         vm.project = project
         return vm
 
@@ -512,7 +527,7 @@ class Machine:
             if len(values) != 1:
                 raise Unsupported(f"{name} requires one argument")
             alias = self.aliases[name]
-            value = self.label_tuple(values[0], typename(alias.get("type")))
+            value = self.coerce(values[0], typename(alias.get("type")))
             self.conditions(alias, dict(self.globals, value=value))
             return Distinct(name, value)
         if name in FILES:
@@ -528,6 +543,15 @@ class Machine:
                 raise Unsupported("output in const")
             print(display(*values))
             return None
+        if name in MATH_CALLS and name not in self.functions:
+            if name == "sqrt":
+                return numeric.sqrt(values[0], self.context)
+            if name == "approxEqual":
+                x, y, tolerance = map(Fraction, values)
+                if tolerance < 0:
+                    raise Fault("DomainError")
+                return abs(x - y) <= tolerance
+            return numeric.convert(values[0], name, self.context)
         builtins = {"String.format": format_string, "abs": abs, "int": int, "min": min, "max": max}
         if name in builtins:
             if name == "int":
@@ -540,6 +564,8 @@ class Machine:
                     raise Fault("IndexOutOfBounds")
                 if isinstance(seq, list) and any(type(v) is bool for v in seq):
                     raise Unsupported("bool cannot be used as a number")
+            if name == "abs" and isinstance(values[0], Decimal):
+                return values[0].copy_abs()
             if name == "int" and isinstance(values[0], str):
                 try:
                     return int(values[0])
@@ -554,11 +580,15 @@ class Machine:
             raise Unsupported("unknown function " + name)
         return self.invoke(self.functions[name], args, self.globals.copy())
 
-    @staticmethod
-    def label_tuple(value, typ):
+    def coerce(self, value, typ):
+        if type(value) in numeric.KINDS and typ in numeric.CONVERSIONS:
+            return numeric.convert(value, typ, self.context)
         if isinstance(value, TupleValue) and isinstance(typ, Product):
-            return TupleValue(tuple(Machine.label_tuple(v, t) for v, t in zip(value.items, typ.fields, strict=True)),
-                              typ.labels)
+            return TupleValue(tuple(self.coerce(v, t) for v, t in zip(value.items, typ.fields, strict=True)),
+                              typ.labels or value.labels)
+        if (isinstance(value, list) and isinstance(typ, Applied) and typ.name == "array"
+                and (typ.item in numeric.CONVERSIONS or isinstance(typ.item, (Product, Applied)))):
+            return [self.coerce(v, typ.item) for v in value]
         return value
 
     def parameters(self, name, params, args, env):
@@ -568,7 +598,7 @@ class Machine:
             if key not in given and not p.get("expr"):
                 raise Unsupported("missing argument " + key)
             value = given[key] if key in given else self.expr(p.get("expr"), env)
-            env[key] = self.label_tuple(value, typename(p.get("type")))
+            env[key] = self.coerce(value, typename(p.get("type")))
         return env
 
     def invoke(self, f, args, env):
@@ -591,8 +621,8 @@ class Machine:
                 value = ret.args[0]
         else:
             value = self.expr(f.get("expr"), env)
-        if isinstance(value, TupleValue) and f.get("type"):
-            value = self.label_tuple(value, typename(f.get("type")))
+        if f.get("type"):
+            value = self.coerce(value, typename(f.get("type")))
         if any(sig.get("type") and list(sig.get("type").words()) == ["Self"] for _, sig in signatures):
             if not isinstance(value, Instance) or value.kind != env["this"].kind:
                 raise Unsupported("Self must preserve the receiver class")
@@ -624,7 +654,7 @@ class Machine:
         self.constant |= node.kind == "constant"
         try:
             value = self.expr(node.get("expr"), env)
-            value = self.label_tuple(value, self.tuple_types.get(id(node)))
+            value = self.coerce(value, self.tuple_types.get(id(node)))
             if node.get("unpack"):
                 keys = [s.parts[0] for s in node.get("unpack").all("slot")]
                 env.update((k, v) for k, v in zip(keys, value.items, strict=True) if k != "_")
@@ -646,6 +676,8 @@ class Machine:
                 self.bind(stmt.get("binding") or stmt.get("constant"), env)
             elif loop := stmt.get("foreachStmt"):
                 for value in self.expr(loop.get("expr"), env):
+                    if loop.get("type"):
+                        value = self.coerce(value, typename(loop.get("type")))
                     self.block(loop.get("block"), {**env, loop.parts[3]: value})
             elif stmt.parts[0] == "return":
                 raise Returned(self.expr(stmt.get("expr"), env) if stmt.get("expr") else None)
@@ -738,6 +770,11 @@ class Machine:
         return value
 
     def expr(self, node, env):
+        value = self.eval_node(node, env)
+        typ = self.coercions.get(id(node))
+        return self.coerce(value, typ) if typ is not None else value
+
+    def eval_node(self, node, env):
         k, p = node.kind, node.parts
         self.offset = node.offset
         if k == "creation":
@@ -761,7 +798,9 @@ class Machine:
                 layout = self.objects.layouts[env["this"].kind]
                 if name in layout.fields or name in layout.methods:
                     return self.objects.member(env["this"], name, env["@owner"])
-            if name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
+            if name == "pi" and name not in self.functions:
+                return numeric.pi(self.context.prec)
+            if name in MATH_CALLS or name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
                     "println", "fetchText", "int", "abs", "min", "max", "String"):
                 return Function(name)
             if any(name in table.methods for table in self.objects.layouts.values()):
@@ -797,10 +836,8 @@ class Machine:
                 return x == "true"
             if x.startswith('"'):
                 return unescape(x[1:-1])
-            if x.isdigit():
-                return int(x)
-            if re.fullmatch(r"[0-9]+\.[0-9]+", x):
-                return Fraction(x)
+            if x[0].isdigit():
+                return numeric.literal(x, self.context)
             raise Unsupported(x)
         if len(p) == 1 and isinstance(p[0], Node):
             value = self.expr(p[0], env)
@@ -826,7 +863,9 @@ class Machine:
             if p[0] in ("-", "+"):
                 if type(x) is bool:
                     raise Unsupported("bool cannot be used as a number")
-                return -x if p[0] == "-" else +x
+                if isinstance(x, Decimal):
+                    return x.copy_negate() if p[0] == "-" else x
+                return type(x)(-x) if p[0] == "-" else x
             raise Unsupported(p[0])
         if k == "conditional":
             return self.expr(p[2] if boolean(self.expr(p[0], env)) else p[4], env)
@@ -849,7 +888,7 @@ class Machine:
                 self.offset = node.offset
                 target = self.operators.get(id(term))
                 if target is None:
-                    value = binary(op, value, right)
+                    value = binary(op, value, right, self.context)
                 elif isinstance(target, str):
                     method = self.objects.member(value, target, env.get("@owner"))
                     value = self.call(method, [(None, right)], term)
@@ -867,6 +906,7 @@ if __name__ == "__main__":
             sys.exit(str(exc))
         sys.exit(0)
     cli = argparse.ArgumentParser(description=__doc__, epilog="Package management: unifer.py pkg --help")
+    cli.add_argument("--precision", type=int, default=numeric.DEFAULT_PRECISION, help="real significant digits (1..10000, default 34)")
     cli.add_argument("--locked", action="store_true", help="require matching unifer.lock.json")
     cli.add_argument("file", type=Path, nargs="?", help="Unifer file (default: interactive session)")
     cli.add_argument("--repl", action="store_true", help="start an interactive session")
@@ -879,6 +919,8 @@ if __name__ == "__main__":
     hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
+    if not 1 <= args.precision <= 10000:
+        cli.error("--precision must be between 1 and 10000")
     if args.repl and args.file:
         cli.error("--repl does not take a file")
     if not args.file and (args.check or args.effects):
@@ -894,9 +936,10 @@ if __name__ == "__main__":
         if args.allow_read or args.allow_write:
             cli.error("file grants require a source file")
         from repl import interact
-        sys.exit(interact(Machine, display, args.debug, host))
+        from functools import partial
+        sys.exit(interact(partial(Machine, precision=args.precision), display, args.debug, host))
     try:
-        machine = Machine.from_file(args.file, args.debug, fetch_text=host)
+        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision)
         if args.locked:
             if not machine.project.packages:
                 cli.error("--locked requires a package")

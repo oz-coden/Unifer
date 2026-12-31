@@ -9,6 +9,10 @@ from modules import Project
 
 def regression():
     valid = [
+        "real x() = 1f + 0.1f + 1.0;",
+        "rat x() = 1r + 0.1r;",
+        "f32 x() = 1f32;",
+        "f64 x() = 1.0f64;",
         'int cost(int n) = store::price(n);',
         'math::Point make() = new math::Point(1, 2);',
         'int value() = lib::utils::identity<int>(5);',
@@ -62,6 +66,7 @@ def regression():
         'void f() {\n auto g = f(x: _, y: 2);\n}',
     ]
     invalid = [
+        "real bad() = 1ff;", "rat bad() = 0.1rr;", "real bad() = 1.0f128;",
         'int f() = util::();',
         'int util::f() = 1;',
         'int f() = util::::value;',

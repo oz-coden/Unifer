@@ -77,8 +77,9 @@ class LocalTests(unittest.TestCase):
         self.reject('int f(int n) {\nconst int x = n;\nreturn x;\n}', "cannot evaluate const")
 
     def test_float(self):
-        for literal in ("0.5f64", "1f32"):
-            self.reject(main('println(1);\nprintln(' + literal + ');'), "floating-point")
+        self.assertEqual(output(main("println(0.5f64 == 0.5r);\nprintln(1f32 === 1f64);")),
+                         ["true", "false"])
+        self.reject(main("rat x = 0.5f64;"), "expected rat")
 
     def test_recursive_closure(self):
         self.assertEqual(output(main("""int offset = 7;

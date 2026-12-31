@@ -1,9 +1,10 @@
 """Finite-set effect inference over the type checker's resolved calls."""
 from fractions import Fraction
+from numeric import literal
 from valueops import FILES
 
 from grammar.parser import Node
-from typecheck import unwrap, Signature, typename
+from typecheck import MATH_CALLS, unwrap, Signature, typename
 from overloads import inputs as parameters, label as overload_label
 
 PARENT = {
@@ -54,7 +55,10 @@ def known_nonzero(expr, facts):
         words = words[1:]
     if len(words) == 1 and words[0][0].isdigit():
         try:
-            return Fraction(words[0]) != 0
+            if words[0].endswith(("f32", "f64")):
+                # A positive source literal may round to zero at a fixed width.
+                return literal(words[0], None) != 0
+            return Fraction(words[0].rstrip("rf")) != 0
         except ValueError:
             return False
     return False
@@ -262,7 +266,7 @@ class Effects:
                 return {"FormatError"}
             if target in self.vm.aliases:
                 return {"ConstraintViolation"}
-            if target in self.vm.tags or target in ("int", "min", "max", "abs", "fetchText", "Result.orElse"):
+            if target in self.vm.tags or target in MATH_CALLS or target in ("int", "min", "max", "abs", "fetchText", "Result.orElse"):
                 return set()
             return {"UnknownCall"}
 
@@ -361,6 +365,8 @@ class Effects:
                 effects.update(self.visit(child, facts))
         if k == "prefix" and p[0] in ("spawn", "await"):
             effects.update(self.types.task_effects.get(id(node), {"UnknownCall"}))
+        if id(node) in self.types.overflow_checks:
+            effects.add("Overflow")
         if id(node) in self.types.domain_checks:
             effects.add("DomainError")
         if k in ("sum", "product", "power"):

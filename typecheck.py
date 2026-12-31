@@ -4,13 +4,13 @@ None means that the prototype cannot yet infer the type. It never denotes void.
 """
 from dataclasses import dataclass, field
 import re
-from fractions import Fraction
 
 from grammar.parser import Node
-from objects import Unsupported
+from objects import Fault, Unsupported
 from valueops import FILES
+from numeric import APPROX, CONVERSIONS, EXACT, NUMERIC, literal, literal_type, result_type
 
-NUMERIC = {"nat", "int", "rat"}
+MATH_CALLS = (*CONVERSIONS, "sqrt", "approxEqual")
 ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap",
              "partition", "takeWhile", "dropWhile", "mapIndexed", "scan")
 
@@ -233,6 +233,7 @@ class Checker:
         self.task_effects = {}
         self.callbacks = {}
         self.domain_checks = set()
+        self.overflow_checks = set()
         self.composition_scopes = {}
         self.lambda_scopes = {}
         self.local_functions = {}
@@ -294,7 +295,7 @@ class Checker:
         if isinstance(want, Applied) and isinstance(got, Applied):
             return (want.name == got.name and (want.length is None or want.length == got.length)
                     and self.fits(want.item, got.item))
-        if want == got or (want == "rat" and got in NUMERIC):
+        if want == got or (want == "rat" and got in EXACT) or (want == "real" and got in NUMERIC):
             return True
         if want in self.generic or got in self.generic:
             return False
@@ -336,9 +337,11 @@ class Checker:
                 return
         if not self.fits(want, got):
             self.fail(node, f"expected {want}, got {got}")
+        if node.kind == "expr" and want != got and (want in CONVERSIONS or isinstance(want, (Product, Applied))):
+            self.vm.coercions[id(node)] = want
 
     def numeric(self, node, typ, integer=False):
-        if not self.fits("int" if integer else "rat", typ):
+        if not self.fits("int" if integer else "real", typ):
             expected = "an integer" if integer else "a number"
             self.fail(node, f"expected {expected}, got {typ}")
 
@@ -349,6 +352,8 @@ class Checker:
             length = left.length if left.length == right.length else None
             item = left.item if right.item is None else right.item if left.item is None else self.join(node, left.item, right.item)
             return Applied("array", item, length)
+        if left in NUMERIC and right in NUMERIC and left != right:
+            return result_type(left, right)
         if self.fits(left, right):
             common = left
         elif self.fits(right, left):
@@ -378,8 +383,6 @@ class Checker:
             self.fail(node, "union types are not implemented")
         if node.kind == "namedType":
             name = node.parts[0]
-            if name in ("f32", "f64"):
-                self.fail(node, "floating-point types are not implemented")
             args = node.all("typeArg")
             if name in self.variables:
                 expected = len(self.variables[name])
@@ -1203,6 +1206,20 @@ class Checker:
                 self.fail(node, "fetchText requires a String URL")
             self.require(node, "String", args[0][1][1])
             return Applied("Task", "String") if not partial else None
+        elif receiver is None and key in MATH_CALLS and key not in self.vm.functions:
+            count = 3 if key == "approxEqual" else 1
+            if (len(args) != count or partial or any(k for k, _ in args[:2])
+                    or (count == 3 and args[2][0] not in (None, "tolerance"))):
+                self.fail(node, f"{key} expects {count} numeric arguments")
+            for _, (expr, got) in args:
+                self.numeric(expr, got)
+            if key in ("sqrt", "approxEqual"):
+                check = args[-1][1][0]
+                if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:r|f|f32|f64)?", "".join(check.words())):
+                    self.domain_checks.add(id(node))
+            elif key in ("f32", "f64") and args[0][1][1] != key:
+                self.overflow_checks.add(id(node))
+            return {"sqrt": "real", "approxEqual": "bool"}.get(key, key)
         elif receiver is None and key in ("min", "max"):
             if not args:
                 self.fail(node, f"{key} requires arguments")
@@ -1256,7 +1273,7 @@ class Checker:
         return receiver if result == "Self" else result
 
     def call_only(self, key):
-        return (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS
+        return (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
                 or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
                 or any(key in layout.methods for layout in self.classes.values()))
 
@@ -1447,7 +1464,15 @@ class Checker:
         return value
 
     def infer(self, node, env, expected=None):
-        node = unwrap(node)
+        term = unwrap(node)
+        typ = self.infer_value(term, env, expected)
+        # Branches and collection literals can join values of different numeric types.
+        if term.kind in ("conditional", "matchExpr", "array", "postfix", "genericCall"):
+            if typ in CONVERSIONS or isinstance(typ, (Product, Applied)):
+                self.vm.coercions[id(node)] = typ
+        return typ
+
+    def infer_value(self, node, env, expected=None):
         k, p = node.kind, node.parts
         if k == "genericCall":
             key = p[0]
@@ -1474,6 +1499,8 @@ class Checker:
                 if len(self.vm.groups[key]) > 1:
                     return Candidates(key)
                 return signature(self.vm.functions[key])
+            if key == "pi":
+                return "real"
             if self.call_only(key):
                 self.fail(node, f"{key} requires a call")
             self.fail(node, "unknown identifier " + key)
@@ -1486,9 +1513,13 @@ class Checker:
             if word.isdigit():
                 return "int"
             if word[0].isdigit():
-                if word.endswith(("f32", "f64")):
-                    self.fail(node, "floating-point literals are not implemented")
-                return "rat"
+                kind = literal_type(word)
+                if kind in ("f32", "f64"):
+                    try:
+                        literal(word, self.vm.context)
+                    except Fault as error:
+                        self.fail(node, f"{kind} literal: {error}")
+                return kind
             if word == "this" and "this" not in env:
                 self.fail(node, "this is unavailable before initialization")
             if word == "super" and not env.get("super"):
@@ -1620,18 +1651,19 @@ class Checker:
                 self.numeric(node, left, integer=op in ("//", "%"))
                 # A nested power returns a rat, even for 3 ** 2. Verify integrality at runtime.
                 self.numeric(right, other, integer=op in ("//", "%"))
-                if op == "**" and other == "rat":
+                if op == "**" and other in ("rat", *APPROX):
                     words = tuple(right.words())
-                    if len(words) == 1 and re.fullmatch(r"\d+\.\d+", words[0]):
-                        if Fraction(words[0]).denominator != 1:
+                    if len(words) == 1 and words[0][0].isdigit():
+                        exponent = literal(words[0], self.vm.context)
+                        if exponent != int(exponent):
                             self.fail(right, "expected an integral exponent")
                     else:
                         self.domain_checks.add(id(node))
-                if op in ("/", "**"):
-                    left = "rat"
-                elif left is None or other is None:
+                if left is None or other is None:
                     left = None
                 else:
-                    left = "rat" if "rat" in (left, other) else "int"
+                    left = result_type(left, other, op)
+                    if left in ("f32", "f64") or (op == "**" and left == "real"):
+                        self.overflow_checks.add(id(node))
             return left
         return None

@@ -60,7 +60,7 @@ if unknown:
 operators = sorted((s for s in LITERALS if not s.isalpha() and s != ">>"), key=len, reverse=True)
 lexer = re.compile(
     r'(?P<skip>\s+)|(?P<end>;[^\r\n]*)|(?P<STRING>"(?:[^"\\\r\n]|\\["\\nrt{}])*")'
-    r'|(?P<REAL>[0-9]+(?:\.[0-9]+(?:f32|f64)?|f32|f64))'
+    r'|(?P<REAL>[0-9]+(?:\.[0-9]+(?:f32|f64|r|f)?|f32|f64|r|f)(?![a-zA-Z_0-9]))'
     r'|(?P<QID>[a-zA-Z_][a-zA-Z_0-9]*(?:::[a-zA-Z_][a-zA-Z_0-9]*)+)'
     r'|(?P<INT>[0-9]+)|(?P<ID>[a-zA-Z_][a-zA-Z_0-9]*)'
     r'|(?P<op>' + '|'.join(map(re.escape, operators)) + ')'

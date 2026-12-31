@@ -42,7 +42,7 @@ class OverloadTests(unittest.TestCase):
             int pick(int x) = 2;
         """, """
             println(pick(1));
-            println(pick(0.5));
+            println(pick(0.5r));
             println(pick(y: 7, x: 0));
         """), ["2", "1", "7"])
 
@@ -61,7 +61,7 @@ class OverloadTests(unittest.TestCase):
         self.assertEqual(run(ADD, """
             auto f = add(_, _);
             println(f(1, 2));
-            println(f(1.5, 2));
+            println(f(1.5r, 2));
         """), ["3", "3.5"])
         with self.assertRaisesRegex(StaticError, "ambiguous fixed"):
             run(ADD, "auto f = add(1, _);")
@@ -203,7 +203,7 @@ class MemberOverloads(unittest.TestCase):
             }
         """
         with self.assertRaisesRegex(Unsupported, "private"):
-            run(src, "println(new C(1, 0.5).f(1));")
+            run(src, "println(new C(1, 0.5r).f(1));")
         with self.assertRaisesRegex(StaticError, "ambiguous"):
             run(src, "_ = new C(1, 2);")
 

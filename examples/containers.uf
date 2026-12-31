@@ -21,7 +21,7 @@ T fallback<T>(Option<T> option, T other) = match (option) {
 void main() {
     auto initial = new Box<Option<rat>>(divide(7, 2));
     auto updated = initial.replace(divide(7, 0));
-    println(fallback(initial.get(), 0.0)); 3.5
-    println(updated.get().orElse(0.0)); 0
-    println(initial.get().orElse(0.0)); 3.5
+    println(fallback(initial.get(), 0.0r)); 3.5
+    println(updated.get().orElse(0.0r)); 0
+    println(initial.get().orElse(0.0r)); 3.5
 }

@@ -81,7 +81,7 @@ class ReviewTests(unittest.TestCase):
         rat inv(NonZero x) where {} = 1 / int(x);"""
         self.reject(src, "DivisionByZero")
         self.assertEqual(self.output(src.replace("where {}", "") + "\n" +
-                                     main("println(try inv(NonZero(0.5)));")), ["Err(DivisionByZero)"])
+                                     main("println(try inv(NonZero(0.5r)));")), ["Err(DivisionByZero)"])
 
     def test_numeric_errors(self):
         src = """int parse(String s) = int(s);
@@ -91,8 +91,8 @@ class ReviewTests(unittest.TestCase):
             self.reject(src.replace(fn, fn + " where {}"), "DomainError")
         self.reject("rat f() = 2 ** 0.5;", "integral exponent")
         self.assertEqual(self.output(src + main('''println(try parse("x"));
-            println(try power(0.5));
-            println(try power(3.0));''')), ["Err(DomainError)", "Err(DomainError)", "Ok(8)"])
+            println(try power(0.5r));
+            println(try power(3.0r));''')), ["Err(DomainError)", "Err(DomainError)", "Ok(8)"])
 
     def test_partial_builtin(self):
         self.reject('int f() where {} {\n auto parse = int(_);\n return parse("x");\n}', "DomainError")
