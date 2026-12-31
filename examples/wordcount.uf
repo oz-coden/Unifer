@@ -1,0 +1,30 @@
+Map<String, int> increment(Map<String, int> counts, String word) where {} {
+    return counts.put(word, counts.get(word).orElse(0) + 1);
+}
+
+String report(String input) where {} {
+    auto words = input.lower().lines()
+        .flatMap(line => line.replace("\t", " ").split(" "))
+        .filter(word => !word.isEmpty());
+    auto counts = words.fold(new Map<String, int>(), increment);
+    auto unique = new Set<String>(words);
+    auto rows = unique.toArray().map(word => $"{word}: {counts.get(word).orElse(0)}");
+    return rows.join("\n");
+}
+
+String saveReport(String input) {
+    auto output = report(input);
+    println(output);
+    return match (writeText("counts.txt", output)) {
+        Ok(n) => $"Wrote {n} bytes",
+        Err(reason) => $"Write failed: {reason}"
+    };
+}
+
+void main() {
+    auto status = match (readText("words.txt")) {
+        Ok(text) => saveReport(text),
+        Err(reason) => $"Read failed: {reason}"
+    };
+    println(status);
+}

@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from objects import Unsupported
-from typecheck import Nominal, PendingNew, StaticError, base, signature, substitute, typename
+from typecheck import Applied, Product, collection_type, Nominal, PendingNew, StaticError, base, signature, substitute, typename
 
 
 def inputs(fn):
@@ -58,6 +58,13 @@ def label(fn):
 
 def probe_new(checker, pending, name, explicit=()):
     """Check a constructor signature without committing a call site or evaluating arguments."""
+    if name in ("Map", "Set"):
+        args = pending.args
+        typ = collection_type(name, args, explicit)
+        if not typ or len(args) > 1 or any(k or not e for k, (e, _) in args):
+            return None
+        item = typ.args[0] if name == "Set" else Product(typ.args)
+        return typ if not args or checker.fits(Applied("array", item), args[0][1][1]) else None
     objects = checker.vm.objects
     if name not in objects.decls or name in objects.abstract:
         return None

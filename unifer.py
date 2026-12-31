@@ -6,6 +6,7 @@ import sys
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
+from valueops import Collection, TextFiles, FILES, text_call
 from pathlib import Path
 
 from modules import Project, ModuleError, SYNTAX
@@ -67,6 +68,11 @@ HOLE = object()
 
 
 def display(x):
+    if isinstance(x, Collection):
+        def show(v):
+            return repr(v) if isinstance(v, str) else display(v)
+        elements = (show(k) if x.kind == "Set" else show(k) + ": " + show(v) for k,v in x.pairs)
+        return x.kind + "{" + ", ".join(elements) + "}"
     if isinstance(x, bool):
         return str(x).lower()
     if isinstance(x, Case):
@@ -123,6 +129,8 @@ def equal(a, b, strict=False):
     # Python bool is an int subclass. Keep it distinct at every nesting level.
     if type(a) is not type(b):
         return not strict and type(a) in (int, Fraction) and type(b) in (int, Fraction) and a == b
+    if isinstance(a, Collection):
+        return a.same(b, equal, strict)
     if isinstance(a, TupleValue):
         return a.labels == b.labels and equal(a.items, b.items, strict)
     if isinstance(a, (list, tuple)):
@@ -148,6 +156,8 @@ def binary(op, a, b):
             raise Fault("DomainError")
         return a >> b if op == ">>" else a << b
     if op == "in":
+        if isinstance(b, Collection):
+            return b.index(a, equal) is not None
         if isinstance(b, list):
             return any(equal(a, item) for item in b)
         if (isinstance(b, range) and type(a) is int) or (isinstance(b, str) and isinstance(a, str)):
@@ -198,6 +208,8 @@ def core_declarations():
 
 class Machine:
     def __init__(self, source, debug=False, *, fetch_text=None):
+        self.native = {}
+        self.text_files = TextFiles()
         self.fetch_text = fetch_text
         self.source, self.debug = source, debug
         self.globals, self.functions, self.aliases = {}, {}, {}
@@ -226,6 +238,8 @@ class Machine:
             if item.kind in ("function", "operatorDecl"):
                 normalize(item)
                 name = item.parts[1]
+                if name in FILES:
+                    raise Unsupported(f"reserved host function: {name}")
                 if name == "fetchText":
                     raise Unsupported("reserved host function: fetchText")
                 functions.append(item)
@@ -442,6 +456,14 @@ class Machine:
         if isinstance(fn, LocalFunction):
             return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
+        if name in ("new Map", "new Set"):
+            result = Collection(name[4:])
+            for item in args[0][1] if args else []:
+                if result.kind == "Set":
+                    result = result.put(item, None, equal)
+                else:
+                    result = result.put(item.items[0], item.items[1], equal)
+            return result
         if name.startswith("new "):
             return self.objects.construct(name[4:], args, fn.target)
         if fn.target is not None:
@@ -465,6 +487,10 @@ class Machine:
                 raise Unsupported(f"{name} requires one argument")
             self.conditions(self.aliases[name], dict(self.globals, value=values[0]))
             return values[0]
+        if name in FILES:
+            if self.constant or self.native.get(id(site)) != name:
+                raise Unsupported("file operations require a direct runtime call")
+            return self.text_files.invoke(name, values, Case)
         if name == "fetchText":
             if len(values) != 1 or not isinstance(values[0], str):
                 raise Unsupported("fetchText requires a String URL")
@@ -630,6 +656,14 @@ class Machine:
                         (key in self.objects.layouts[value.kind].fields or
                          key in self.objects.layouts[value.kind].methods)):
                     value = self.objects.member(value, key, env.get("@owner"), member)
+                elif self.native.get(id(member)) == key:
+                    args = next(rest)
+                    values = [v for _, v in self.arguments(args, env)]
+                    self.offset = member.offset
+                    if isinstance(value, Collection):
+                        value = value.invoke(key, values, equal, Case, TupleValue)
+                    else:
+                        value = text_call(value, key, values)
                 elif isinstance(value, Case) and value.enum in ("Option", "Result") and key == "orElse":
                     args_node = next(rest, None)
                     if not isinstance(args_node, Node) or args_node.kind != "arguments":
@@ -692,7 +726,7 @@ class Machine:
                 layout = self.objects.layouts[env["this"].kind]
                 if name in layout.fields or name in layout.methods:
                     return self.objects.member(env["this"], name, env["@owner"])
-            if name in self.functions or name in self.aliases or name in ARRAY_OPS or name in (
+            if name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
                     "println", "fetchText", "int", "abs", "min", "max", "String"):
                 return Function(name)
             if any(name in table.methods for table in self.objects.layouts.values()):
@@ -797,6 +831,8 @@ if __name__ == "__main__":
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
+    cli.add_argument("--allow-read", type=Path, action="append", default=[], help="allow readText by base name")
+    cli.add_argument("--allow-write", type=Path, action="append", default=[], help="allow writeText to create a new file by base name")
     hosts = cli.add_mutually_exclusive_group()
     hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
@@ -811,10 +847,16 @@ if __name__ == "__main__":
     except (ValueError, OSError) as exc:
         cli.error(str(exc))
     if args.file is None:
+        if args.allow_read or args.allow_write:
+            cli.error("file grants require a source file")
         from repl import interact
         sys.exit(interact(Machine, display, args.debug, host))
     try:
         machine = Machine.from_file(args.file, args.debug, fetch_text=host)
+        try:
+            machine.text_files = TextFiles(args.allow_read, args.allow_write)
+        except ValueError as exc:
+            cli.error(str(exc))
         machine.run(args.check or args.effects)
         if args.effects:
             for name, effects in machine.effects.items():

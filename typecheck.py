@@ -7,6 +7,7 @@ import re
 
 from grammar.parser import Node
 from objects import Unsupported
+from valueops import FILES
 
 NUMERIC = {"nat", "int", "rat"}
 ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap",
@@ -145,6 +146,46 @@ def typename(node):
     return None
 
 
+def collection_type(name, args, explicit):
+    if not explicit and len(args) == 1:
+        seq = args[0][1][1]
+        if isinstance(seq, Applied) and seq.name == "array":
+            if name == "Set":
+                explicit = (seq.item,)
+            elif isinstance(seq.item, Product):
+                explicit = seq.item.fields
+    if len(explicit) != (1 if name == "Set" else 2) or None in explicit:
+        return None
+    return Nominal(name, explicit)
+
+
+def native_methods(typ):
+    """Method signatures shared by static checking and editor completion."""
+    text = "String"
+    strings = Applied("array", text)
+    if typ == text:
+        return {"length": ((), "int"), "isEmpty": ((), "bool"), "trim": ((), text),
+                "upper": ((), text), "lower": ((), text), "lines": ((), strings),
+                "chars": ((), strings), "contains": ((text,), "bool"),
+                "startsWith": ((text,), "bool"), "endsWith": ((text,), "bool"),
+                "indexOf": ((text,), "int"), "split": ((text,), strings),
+                "replace": ((text, text), text), "substring": (("int", "int"), text)}
+    if isinstance(typ, Applied) and typ.name == "array" and typ.item == text:
+        return {"join": ((text,), text)}
+    if not isinstance(typ, Nominal) or typ.name not in ("Map", "Set"):
+        return {}
+    key = typ.args[0]
+    shared = {"size": ((), "int"), "isEmpty": ((), "bool"),
+              "contains": ((key,), "bool"), "remove": ((key,), typ)}
+    if typ.name == "Set":
+        return dict(shared, add=((key,), typ), toArray=((), Applied("array", key)),
+                    union=((typ,), typ), intersection=((typ,), typ), difference=((typ,), typ))
+    value = typ.args[1]
+    return dict(shared, put=((key, value), typ), get=((key,), Nominal("Option", (value,))),
+                keys=((), Applied("array", key)), values=((), Applied("array", value)),
+                entries=((), Applied("array", Product((key, value)))))
+
+
 class Checker:
     def __init__(self, machine):
         self.vm = machine
@@ -162,7 +203,7 @@ class Checker:
         self.pending_news = {}
         self.fields = {}
         self.cases = {}
-        self.variables = {}
+        self.variables = {"Map": ("K", "V"), "Set": ("T",)}
         self.globals = {}
         self.owner = None
         self.generic = set()
@@ -580,6 +621,8 @@ class Checker:
             return "String"
         if isinstance(seq, Applied) and seq.name in ("array", "range"):
             return seq.item
+        if isinstance(seq, Nominal) and seq.name in ("Map", "Set"):
+            return seq.args[0]
         self.fail(node, f"expected iterable, got {seq}")
 
     def block(self, block, env, result):
@@ -667,7 +710,7 @@ class Checker:
 
     def contextual_new(self, node, expected, args):
         name = base(expected)
-        if name not in self.classes:
+        if name not in self.classes and name not in ("Map", "Set"):
             self.fail(node, "new(...) requires a known class type")
         names = self.vm.objects.creation_names
         if names.get(id(node), name) != name:
@@ -679,6 +722,15 @@ class Checker:
 
     def construct_args(self, node, name, args, explicit):
         self.accessible(node, name)
+        if name in ("Map", "Set"):
+            if named := node.get("namedType"):
+                explicit = tuple(typename(t.get("type")) for t in named.all("typeArg"))
+            typ = collection_type(name, args, explicit)
+            if not typ:
+                self.fail(node, f"{name} requires type arguments or a typed source array")
+            item = typ.args[0] if name == "Set" else Product(typ.args)
+            self.native_call(node, name, args, (Applied("array", item),) if args else ())
+            return typ
         decl = self.vm.objects.decls.get(name)
         if not decl:
             self.fail(node, f"unknown class {name}")
@@ -974,6 +1026,14 @@ class Checker:
         self.record_selection(node, fn)
         return self.specialize(node, fn, args, env, explicit)
 
+    def native_call(self, node, name, args, inputs):
+        if len(args) != len(inputs) or any(label or not e for label, (e, _) in args):
+            self.fail(node, f"{name} expects {len(inputs)} positional arguments")
+        for want, (_, (expr, got)) in zip(inputs, args):
+            self.require(expr, want, got)
+        self.calls[id(node)] = ("native." + name, args)
+        self.vm.native[id(node)] = name
+
     def call(self, node, key, args, env, receiver=None, explicit=()):
         self.calls[id(node)] = (key, args)
         if not key:
@@ -981,6 +1041,13 @@ class Checker:
         partial = any(x is None for _, (x, _) in args)
         if receiver is None and self.owner and key in self.classes[self.owner].methods:
             receiver = env["this"]
+        if key in FILES and receiver is None:
+            self.native_call(node, key, args, ("String",) if key == "readText" else ("String", "String"))
+            return Nominal("Result", ("String" if key == "readText" else "int", "String"))
+        method = native_methods(receiver).get(key)
+        if method:
+            self.native_call(node, key, args, method[0])
+            return method[1]
         outer = {}
         if base(receiver) in self.classes and key in self.classes[base(receiver)].methods:
             self.vm.offset = node.offset
@@ -1083,9 +1150,12 @@ class Checker:
 
     def postfix(self, node, env):
         atom = node.parts[0]
-        value = self.infer(atom, env)
         name = atom.get("nameUse")
         key = name.parts[0] if name and not name.get("genericCall") else None
+        direct = key in FILES and key not in env
+        if direct and getattr(node.parts[1], "kind", "") != "arguments":
+            self.fail(atom, "file operations must be called directly")
+        value = None if direct else self.infer(atom, env)
         partial = env.get(("@partial", key))
         if isinstance(value, Candidates) and value.fixed:
             partial = (value.name, value.fixed)
@@ -1136,6 +1206,8 @@ class Checker:
                     else:
                         args_node = next(rest, None)
                         if not isinstance(args_node, Node) or args_node.kind != "arguments":
+                            if label in native_methods(value):
+                                self.fail(member, f"{label} requires a method call")
                             if base(value) in self.classes and label in self.classes[base(value)].methods:
                                 self.vm.offset = member.offset
                                 _, fn = self.vm.objects.resolve_method(base(value), label, self.owner)
@@ -1166,6 +1238,8 @@ class Checker:
                             value = "String"
                         elif value is not None:
                             value = self.call(args_node, label, args, env, value)
+                            if id(args_node) in self.vm.native:
+                                self.vm.native[id(member)] = label
                             method = self.vm.objects.selected_methods.get(id(args_node))
                             if method and tuple(atom.words()) == ("super",) and self.vm.objects.is_abstract(method):
                                 self.fail(member, f"cannot call abstract method {label}")

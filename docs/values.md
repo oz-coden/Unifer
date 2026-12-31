@@ -1,0 +1,60 @@
+# コレクション、文字列、テキストファイル
+
+## 単語を数える
+
+リポジトリ直下で、新しい出力パスを指定して実行します。
+
+```sh
+python3 unifer.py --allow-read examples/words.txt --allow-write counts.txt examples/wordcount.uf
+```
+
+[入力](../examples/words.txt)を小文字にそろえ、改行、タブ、半角スペースで分割します。[プログラム](../examples/wordcount.uf)は Map に出現回数を記録し、Set の挿入順で次の内容を表示・保存します。末尾に改行は付きません。
+
+```text
+red: 2
+blue: 2
+猫: 2
+```
+
+## 値としての Map と Set
+
+```unifer
+Map<String, int> initial = new();
+auto counts = initial.put("red", 2);
+auto more = counts.put("red", counts.get("red").orElse(0) + 1);
+auto colors = new Set(["red", "blue", "red"]);
+```
+
+initial は空のまま、counts の red は 2、more では 3 です。更新操作は新しい値を返します。空の値は `new Map<String, int>()` や `new Set<int>()` と書くこともできます。要素型が分かる配列からは `new Map([("a", 1), ("b", 2)])` のように型を推論します。
+
+| 型 | 操作 | 意味 |
+|---|---|---|
+| 共通 | size(), isEmpty(), contains(k), remove(k) | 件数、空判定、存在判定、除去。存在しないキーの除去は元の値を返す |
+| Map | put(k, v), get(k) | 追加または置換。取得結果は Option で、見つからなければ None |
+| Map | keys(), values(), entries() | キー、値、または (キー, 値) の配列 |
+| Set | add(x), toArray() | 要素の追加と配列への変換 |
+| Set | union(s), intersection(s), difference(s) | 和集合、共通部分、左側にだけ含まれる要素 |
+
+`in` と `foreach` の対象は Map のキーまたは Set の要素です。列挙は最初に追加した順です。同じキーへの put は位置を変えず最後の値を採用します。和集合は左辺の後ろに右辺の新規要素を並べます。等価性は列挙順に依存しません。キー照合には Unifer の構造的等価性を使います。試作版は線形探索と更新時のコピーを使うため、多数の異なるキーを順に追加すると時間は二次的に増えます。
+
+## String
+
+| 操作 | 結果 |
+|---|---|
+| length(), isEmpty(), chars() | Unicode コードポイント数、空判定、各コードポイントの文字列配列 |
+| trim(), lower(), upper() | 両端の空白除去、小文字化、大文字化 |
+| contains(s), startsWith(s), endsWith(s) | 部分一致、前方一致、後方一致 |
+| indexOf(s), replace(old, next) | 最初の位置（存在しない場合は -1）、すべての一致を置換 |
+| substring(start, end) | 先頭を 0 とする半開区間。0 ≤ start ≤ end ≤ length() を満たさない場合は IndexOutOfBounds |
+| lines(), split(sep) | 行末を除いた行配列、指定文字列での分割。空区切りは chars() と同じ |
+| Array&lt;String&gt;.join(sep) | 区切りを挟んで連結 |
+
+`" a,b ".trim().split(",").join("/")` は `"a/b"` です。結合文字を含む見た目の一文字は複数のコードポイントになる場合があります。substring の失敗は try で扱えます。
+
+## 読み書きの許可と失敗
+
+- `readText(String name)` は `Result<String, String>` を返し、FileRead 効果を持ちます。UTF-8 の先頭の BOM は取り除き、改行を保持します。
+- `writeText(String name, String text)` は `Result<int, String>` を返し、FileWrite 効果を持ちます。新しいファイルだけを作成し、成功時は BOM なし UTF-8 のバイト数を返します。途中の書き込み失敗では不完全なファイルが残ることがあります。
+- いずれも既定では許可されません。CLI で --allow-read と --allow-write を必要なパスごとに指定します。ソース内では末尾のファイル名だけを使います。読み書きは別の許可で、同じ操作への同名ファイルの重複指定はできません。REPL には許可を渡せません。
+- 1 回の上限は 4 MiB です。失敗は Err に PermissionDenied、FileNotFound、AlreadyExists、InvalidUtf8、TooLarge、IOError のいずれかを格納します。既存の出力を残したまま再実行すると AlreadyExists になります。
+- --check と --effects はファイル関数を実行しません。ファイル関数は直接呼び出してください。高階関数に渡すときはラムダで包みます。これらの許可はテキスト API だけを対象とし、ソースの import や CLI 自身の入力とは独立しています。

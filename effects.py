@@ -1,5 +1,6 @@
 """Finite-set effect inference over the type checker's resolved calls."""
 from fractions import Fraction
+from valueops import FILES
 
 from grammar.parser import Node
 from typecheck import unwrap, Signature
@@ -247,6 +248,11 @@ class Effects:
         if target is None:
             return {f"effectOf({label})"} if label in self.callbacks else {"UnknownCall"}
         if not isinstance(target, Node):
+            if isinstance(target, str) and target.startswith("native."):
+                op = target[7:]
+                if op in FILES:
+                    return {FILES[op]}
+                return {"IndexOutOfBounds"} if op == "substring" else set()
             if target == "println":
                 return {"Console"}
             if target in ("min", "max") and len(args) == 1:

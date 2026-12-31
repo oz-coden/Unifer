@@ -6,6 +6,10 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## テキストファイルの単語を集計する
+
+`python3 unifer.py --allow-read examples/words.txt --allow-write counts.txt examples/wordcount.uf` で、UTF-8 の入力を集計して counts.txt を新規作成します。既存ファイルは上書きできません。[Map、Set、文字列操作と読み書きの仕様](docs/values.md)を参照してください。
+
 ## 複数ファイルで試す
 
 `python3 unifer.py examples/party/main.uf` で、別ファイルのクラスと関数を読み込む例を実行できます。[import の規則と配列検索](docs/modules.md)を参照してください。
@@ -93,7 +97,7 @@ python3 -m unittest discover -s tests
 
 [型検査](typecheck.py)は通常実行でも定数の初期化や main より前に行います。--check は検査だけで終了し、成功時は何も出力しません。診断にはファイル、行、列が付きます。変数の初期値、関数やメソッドの引数と戻り値、フィールド、条件、数値演算、タプルの添字など、型を特定できる範囲を検査します。呼ばれない関数や選択されない分岐も対象です。
 
-文字列の添字アクセスは String を返します。foreach と in は配列、範囲、文字列を扱います。bool は数値として扱えません。配列やタプルの比較でも bool と整数を区別し、`===` では各要素の実行時の型も比較します。たとえば `[1] == [1.0]` は true、`[1] === [1.0]` は false です。
+文字列の添字アクセスは String を返します。foreach と in は配列、範囲、文字列、Map のキー、Set の要素を扱います。bool は数値として扱えません。配列やタプルの比較でも bool と整数を区別し、`===` では各要素の実行時の型も比較します。たとえば `[1] == [1.0]` は true、`[1] === [1.0]` は false です。
 
 min と max には複数の値または 1 つの列を渡せます。列を渡すと空の場合に IndexOutOfBounds が発生するため、推論する効果にも含まれます。
 
@@ -335,6 +339,7 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 
 | ファイル | 読みどころ |
 |---|---|
+| [wordcount.uf](examples/wordcount.uf) | Map、Set、UTF-8 の読み書き、文字列の分割と連結 |
 | [status.uf](examples/status.uf) | ドキュメントコメント・文字列補間・整数範囲・名前付き引数・定数 |
 | [generics.uf](examples/generics.uf) | 型引数の推論・明示指定、ラムダ、部分適用、effectOf |
 | [dispatch.uf](examples/dispatch.uf) | デフォルト実装、抽象クラス、sealed、型引数を伴う継承 |
