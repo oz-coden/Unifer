@@ -8,6 +8,7 @@ import re
 from grammar.parser import Node
 from objects import Fault, Unsupported
 from valueops import FILES
+import npm_bridge
 from numeric import APPROX, CONVERSIONS, EXACT, NUMERIC, literal, literal_type, result_type
 
 MATH_CALLS = (*CONVERSIONS, "sqrt", "approxEqual")
@@ -1224,6 +1225,20 @@ class Checker:
         partial = any(x is None for _, (x, _) in args)
         if receiver is None and self.owner and key in self.classes[self.owner].methods:
             receiver = env["this"]
+        if key in npm_bridge.CALLS and receiver is None:
+            if not self.vm.project or not self.vm.project.allowed(key, node.offset):
+                self.fail(node, "npm call requires an import in this file")
+            count = npm_bridge.ARITY[npm_bridge.CALLS[key]]
+            if len(args) != count or partial or any(k for k, _ in args):
+                self.fail(node, f"{key} requires {count} positional array argument(s)")
+            item = None
+            for _, (expr, typ) in args:
+                if not isinstance(typ, Applied) or typ.name != "array" or typ.item not in ("int", "String", "bool"):
+                    self.fail(expr, f"{key} requires Array<int>, Array<String> or Array<bool>")
+                if item is not None and item != typ.item:
+                    self.fail(expr, f"{key} requires arrays of the same element type")
+                item = typ.item
+            return Applied("array", item)
         if key in FILES and receiver is None:
             self.native_call(node, key, args, ("String",) if key == "readText" else ("String", "String"))
             return Nominal("Result", ("String" if key == "readText" else "int", "String"))
@@ -1363,7 +1378,7 @@ class Checker:
         return receiver if result == "Self" else result
 
     def call_only(self, key):
-        return (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
+        return (key in npm_bridge.CALLS or key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
                 or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
                 or any(key in layout.methods for layout in self.classes.values()))
 

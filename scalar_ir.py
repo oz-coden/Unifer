@@ -3,6 +3,7 @@ from ir_c import FORMAT, validate
 from objects import Unsupported
 from typecheck import Applied, Nominal, Product, typename
 import web_ops
+import npm_bridge
 
 SCALARS = ("int", "bool")
 
@@ -138,6 +139,8 @@ class Lower:
             self.code.append([callee, dest, idx, *args, *closed])
         elif any(type(a) is not int for a in args):
             self.reject("function argument")
+        elif self.web and callee in npm_bridge.CALLS:
+            self.code.append(["npm", dest, npm_bridge.CALLS[callee], *args])
         elif self.web and callee == "Some" and callee not in self.ids:
             self.code.append(["some", dest, *args])
         elif callee == "println":
@@ -197,7 +200,7 @@ class Lower:
                 continue
             if op == "load" and data not in self.locals:
                 if (data not in self.ids and data != "println" and
-                        not (self.web and data in (*web_ops.CALLBACKS, "String", "Some"))):
+                        not (self.web and data in (*web_ops.CALLBACKS, *npm_bridge.CALLS, "String", "Some"))):
                     self.reject(f"global {data}")
                 callees[dst] = data
                 continue

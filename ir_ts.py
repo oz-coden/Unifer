@@ -80,6 +80,14 @@ def statement(ins, pc, types, web):
     if web:
         import web_ops
         import web_runtime
+        if op == "npm":
+            # The verifier restricts names, arity and element types. Copy even
+            # for non-mutating methods so host code never receives our arrays.
+            method, *regs = args
+            values = ", ".join(f"Array.from(r{r})" for r in regs)
+            result = next(t for t in web_ops.ARRAYS if TYPES[t] == types[dst])
+            shape = string(web_ops.schema(result))
+            return f"r{dst} = checked(lodash.{method}({values}), {shape});"
         if op in web_ops.CLASS_OPS:
             return class_statement(op, dst, args)
         if web_ops.handles(op) or op in COMPARE:
@@ -140,6 +148,9 @@ def emit(program, *, typed=True):
              *([web_runtime.helpers(typed, bool(classes))] if web else []),
              f"export function createProgram(write{write} = line => console.log(line)) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
+    if "npm" in ops:
+        from npm_bridge import IMPORT
+        lines.insert(0, IMPORT)
     big = ann("bigint")
     if ops.intersection(("//", "%")):
         lines.extend([f"  function remainder(a{big}, b{big}){big} {{",
@@ -213,11 +224,16 @@ def emit(program, *, typed=True):
     return "\n".join(lines)
 
 
-def html(program, source=None, params=None):
+def html(program, source=None, params=None, *, npm_root=None):
     js = emit(program, typed=False)
     payload = dict(js=js, ts=emit(program), source=source, ir=program, params=params)
     if program["format"] == "unifer.web/1":
         import web_ops
+        import npm_bridge
+        if js.startswith(npm_bridge.IMPORT):
+            if npm_root is None:
+                raise ValueError("npm project directory required to build offline HTML")
+            payload["worker"] = npm_bridge.browser_bundle(npm_root) + js.removeprefix(npm_bridge.IMPORT)
         payload["shapes"] = {t: web_ops.schema(t) for fn in program["functions"][:program["public"]]
                              for t in fn["types"][:fn["params"]] if t not in program.get("classes", {})}
     template = Path(__file__).with_name("web_demo.html").read_text(encoding="utf-8")
@@ -231,7 +247,7 @@ if __name__ == "__main__":
     args = cli.parse_args()
     try:
         data = json.loads(args.input.read_text(encoding="utf-8-sig"))
-        output = html(data) if args.target == "html" else emit(data, typed=args.target == "ts")
+        output = html(data, npm_root=args.input.parent) if args.target == "html" else emit(data, typed=args.target == "ts")
         sys.stdout.buffer.write((output + "\n").encode("utf-8"))
     except (ValueError, OSError, RecursionError) as exc:
         sys.exit(str(exc))

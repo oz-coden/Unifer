@@ -204,7 +204,7 @@ run(line => console.log(line));
 
 - インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
-- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py と web_runtime.py も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
 
 ### 文字列と配列
 
@@ -331,6 +331,53 @@ u.finalScore([42n, 75n, 95n]);  // 95n
 - 型引数と演算は Web IR が扱える範囲に限ります。`Box<Array<int>>` は扱えますが、クラスの配列や実数、任意の関数値を引数とする外部 API、部分適用したコンストラクタ、再帰的なコンストラクタ、例外処理は対象外です。
 
 Web IR は検査済みのプログラムを移すための形式です。外部から入手した IR や生成コードは、実行前に内容を確認してください。
+
+### npm 連携
+
+[サンプル](../examples/npm/main.uf)は Lodash 4.18.1 を使用します。`import npm::lodash as ld;` と `import "npm:lodash" as ld;` は同じ意味です。別名を省略すると lodash になります。読み込みはファイル単位です。
+
+```unifer
+import npm::lodash as ld;
+use ld.{uniq as unique, difference};
+
+Array<String> missing(Array<String> want, Array<String> have) {
+    return unique(difference(want, have));
+}
+
+void main() {
+    println(missing(["red", "blue", "red"], ["blue"])); ['red']
+}
+```
+
+`ld.uniq(xs)`、`ld::uniq(xs)`、`uniq(ld, xs)`、上記の `unique(xs)` は同じ呼び出しに解決されます。各関数は位置引数を取り、要素型を保った配列を返します。要素型は int、String、bool のいずれかです。2引数の場合は要素型を揃えてください。
+
+| 関数 | 引数 | 結果 |
+| --- | --- | --- |
+| uniq | xs | 最初の出現順に重複を除去 |
+| reverse | xs | 順序を反転 |
+| tail、initial | xs | 先頭または末尾を1つ除いた配列 |
+| union | xs, ys | 両方を合わせ、重複を除去 |
+| intersection | xs, ys | 両方にある要素を重複なく列挙 |
+| difference | xs, ys | ys に含まれない xs の要素。xs 内の重複は保持 |
+| xor | xs, ys | 片方にだけある要素を重複なく列挙 |
+
+型検査と Web IR の検証は [npm_bridge.py](../npm_bridge.py) の定義を参照します。任意のパッケージの読み込みや TypeScript 宣言ファイルからの自動推論には未対応です。呼び出しには SideEffect に属する Npm エフェクトが付きます。純粋性を要求する `where {}` では使用できません。JavaScript にはコピーを渡し、戻り値は要素の型を検査してから別の凍結済み配列に取り込みます。int は bigint のまま渡します。
+
+#### 実行と配布
+
+- `--check`、`--effects`、JavaScript・TypeScript・Web IR の生成は依存パッケージを実行しません。パッケージを自動インストールする処理もありません。
+- `--run-js` は入力ファイルのディレクトリで Node.js を起動し、生成コードの main を実行します。npm パッケージの初期化コードも Node.js の権限で実行されるため、信頼する依存関係だけを使用してください。Python インタプリタと C99 出力は npm 呼び出しに対応していません。
+- `--emit-html` は入力ファイルと同じディレクトリの node_modules/lodash から lodash.min.js と LICENSE を読み、両方の SHA-256 が想定した 4.18.1 の配布物と一致する場合だけ Web Worker 用のコードに同梱します。生成後はネットワーク不要です。
+- JS と TS の出力には `import lodash from "lodash";` が残ります。保存したファイルから lodash を解決できるようにしてください。TS では @types/lodash も使います。Unifer のロックファイルと npm の package-lock.json は別々に管理します。
+
+以下はリポジトリ直下で依存関係を準備し、生成した TypeScript を ES モジュールとして実行する例です。Node.js、npm と tsc が必要です。
+
+```sh
+npm ci --prefix examples/npm --ignore-scripts
+python3 unifer.py --emit-ts examples/npm/main.uf > examples/npm/demo.mts
+tsc --strict --target ES2020 --module NodeNext examples/npm/demo.mts
+node --input-type=module -e "import {run} from './examples/npm/demo.mjs'; run()"
+```
 
 ### HTML の共有と実行
 

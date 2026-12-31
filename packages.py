@@ -61,7 +61,7 @@ def relative(root, base, name):
 
 
 def valid_name(s):
-    return isinstance(s, str) and NAME.fullmatch(s) and s != "std"
+    return isinstance(s, str) and NAME.fullmatch(s) and s not in ("std", "npm")
 
 
 def valid_version(s):
@@ -154,7 +154,7 @@ def command(argv, machine):
     path = root / MANIFEST
     if args.op == "init":
         if not valid_name(args.name):
-            raise PackageError("expected a package identifier other than std")
+            raise PackageError("expected a package identifier other than std or npm")
         root.mkdir(parents=True, exist_ok=True)
         entry = root / ("lib.uf" if args.lib else "main.uf")
         if path.exists() or path.is_symlink() or entry.is_symlink():

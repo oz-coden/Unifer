@@ -4,7 +4,7 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 **試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。一部のプログラムは JSON 形式の中間表現を経由して C99、TypeScript、JavaScript に変換できます。Web 向けには文字列、配列、Map、Set、Option、タプルに加え、クラスの継承、インターフェース、ジェネリクスも一部使えます。
 
-Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
+Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
 ## ブラウザで関数を試す
 
@@ -62,6 +62,33 @@ String badge(int score, String prefix) {
 ```
 
 boxes.html で badge に 95 と Score を渡すと、`Score 95` が返ります。map に渡した関数は整数を文字列に変換するので、label の型は `Box<String>` になります。[型引数の決定と公開範囲](docs/ir.md#ジェネリクスのweb変換)も参照してください。
+
+## npm の Lodash を使う
+
+[配列操作の例](examples/npm/main.uf)では、Lodash で配列の重複を取り除いたり、2つの配列の共通要素を求めたりできます。
+
+```unifer
+import npm::lodash as lodash;
+
+Array<int> unique(Array<int> xs) where {Npm} = lodash.uniq(xs);
+
+void main() {
+    println(unique([1, 2, 2, 3, 3])); [1, 2, 3]
+}
+```
+
+リポジトリ直下で次のコマンドを実行します。型検査は npm のインストール前でも実行できます。依存関係は [package-lock.json](examples/npm/package-lock.json) に固定しています。
+
+```sh
+python3 unifer.py --check examples/npm/main.uf
+npm ci --prefix examples/npm --ignore-scripts
+python3 unifer.py --run-js examples/npm/main.uf
+python3 unifer.py --emit-html examples/npm/main.uf > lodash.html
+```
+
+生成した lodash.html はオフラインで使えます。mirror を選ぶと、逆順にした後も元の配列が変化していないことを確認できます。
+
+現在の npm 連携は Lodash の配列操作8種類が対象です。[対応関数・型と実行環境](docs/ir.md#npm-連携)を参照してください。
 
 ## ネイティブ実行を試す
 

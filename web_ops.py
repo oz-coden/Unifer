@@ -1,5 +1,6 @@
 """Extra operations in unifer.web/1. Independent of the source compiler."""
 from ir_c import index, require
+import npm_bridge
 
 FORMAT = "unifer.web/1"
 ITEMS = ("int", "bool", "String")
@@ -73,11 +74,17 @@ CALLBACKS = ("find", "partition", "map", "mapIndexed", "flatMap", "filter", "fol
 
 def handles(op):
     return op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
-        "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
+        "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
         "text", "format", "join", "concat", "display", "array", "index", "in")
 
 
 def check(op, args, read, funcs):
+    if op == "npm":
+        require(args and isinstance(args[0], str) and args[0] in npm_bridge.ARITY, "npm operation")
+        require(len(args) == 1 + npm_bridge.ARITY[args[0]], "npm arity")
+        t = read(args[1])
+        require(t in ARRAYS and all(read(r) == t for r in args[2:]), "npm array types")
+        return t
     if op == "none":
         require(not args, "none")
         return "None"

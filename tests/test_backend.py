@@ -140,6 +140,94 @@ void main() {
 }"""
 
 
+class NpmBackend(unittest.TestCase):
+    def compile(self, source):
+        from modules import Project
+        project = Project.untitled(source)
+        vm = Machine(project.source)
+        vm.project = project
+        vm.run(check_only=True)
+        return scalar_ir.export(vm, web=True)
+
+    def test_npm_binding_and_effects(self):
+        vm = Machine.from_file(EXAMPLES / "npm/main.uf")
+        vm.run(check_only=True)
+        self.assertEqual(set(vm.effects["main"]), {"Console", "Npm"})
+        js = ir_ts.emit(scalar_ir.export(vm, web=True), typed=False)
+        self.assertEqual(js.count('import lodash from "lodash";'), 1)
+        self.assertIn("lodash.reverse(Array.from(", js)
+        with self.assertRaisesRegex(Unsupported, "--run-js"):
+            Machine.from_file(EXAMPLES / "npm/main.uf").run()
+        for call in ("ld.uniq(xs)", "ld::uniq(xs)", "uniq(ld, xs)", "dedup(xs)"):
+            src = ('import "npm:lodash" as ld;\nuse ld.uniq as dedup;\n'
+                   'Array<int> f(Array<int> xs) where {Npm} = ' + call + ';\nvoid main() {}')
+            self.assertIn("lodash.uniq(", ir_ts.emit(self.compile(src)))
+        self.assertNotIn("lodash", ir_ts.emit(self.compile('import npm::lodash;\nvoid main() {}')))
+
+    def test_npm_rejections(self):
+        from modules import ModuleError
+        for name in ("other", "../lodash", "lodash/uniq", "lodash@latest"):
+            with self.assertRaisesRegex(ModuleError, "unsupported npm"):
+                self.compile('import "npm:' + name + '";\nvoid main() {}')
+        with self.assertRaisesRegex(ModuleError, "reserved namespace"):
+            self.compile("namespace npm::lodash;\nvoid main() {}")
+        for expr in ("uniq(1)", "uniq([1.0])", "uniq([1], [2])", 'union([1], ["x"])',
+                     "uniq(_)", "unknown([1])", "uniq([[1]])"):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                self.compile("import npm::lodash;\nvoid main() {\nprintln(lodash." + expr + ");\n}")
+        with self.assertRaisesRegex(Unsupported, "exceeds effect bound"):
+            self.compile("import npm::lodash;\nArray<int> f() where {} = lodash.uniq([1]);\nvoid main() {}")
+        with self.assertRaisesRegex(Unsupported, "not imported"):
+            self.compile("void main() {\nprintln(npm::lodash::uniq([1]));\n}")
+
+    def test_npm_ir_validation_and_bundle(self):
+        src = "import npm::lodash;\nvoid main() {\nprintln(lodash.uniq([1]));\n}"
+        data = self.compile(src)
+        with TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, "lodash@"):
+                ir_ts.html(data, npm_root=Path(tmp))
+        for method in ("union", "constructor", "uniq();", None):
+            bad = deepcopy(data)
+            ins = next(i for f in bad["functions"] for i in f["code"] if i[0] == "npm")
+            ins[2] = method
+            with self.assertRaisesRegex(ValueError, "npm"):
+                ir_ts.emit(bad)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_npm_boundary(self):
+        src = """import npm::lodash;
+Array<int> source(Array<int> xs) {
+    auto reversed = lodash.reverse(xs);
+    return xs;
+}
+Array<int> unique(Array<int> xs) = lodash.uniq(xs);
+void main() {}
+"""
+        # Deliberately mutate the argument, retain the returned array and
+        # violate the declared return type to exercise both boundary checks.
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / "node_modules/lodash"
+            pkg.mkdir(parents=True)
+            (pkg / "index.js").write_text("""
+exports.reverse = xs => xs.reverse();
+exports.uniq = xs => xs.length ? (globalThis.saved = xs) : ["invalid"];
+""", encoding="utf-8")
+            js = ir_ts.emit(self.compile(src), typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram();
+assert.deepEqual(p.source([1n, 2n]), [1n, 2n]);
+const result = p.unique([7n]);
+globalThis.saved.push(3n);
+assert.ok(Object.isFrozen(result));
+assert.deepEqual(result, [7n]);
+assert.throws(() => p.unique([]), TypeError);
+assert.throws(() => p.unique([1]), TypeError);
+"""
+            (root / "demo.mjs").write_text(js, encoding="utf-8")
+            subprocess.run(["node", "demo.mjs"], cwd=root, check=True, timeout=10)
+
+
 class ScalarBackend(unittest.TestCase):
     def export(self, source, optimize=True):
         vm = Machine(source, optimize=optimize)

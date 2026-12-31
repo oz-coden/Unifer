@@ -12,7 +12,9 @@ def slot(item):
 
 
 def bind(project, root, vm):
-    project.symbols = {}
+    project.symbols = {ns + "::" + name: (path, mode)
+                       for ns, exports in project.exports.items() if ns.startswith("npm::")
+                       for name, (path, mode, _) in exports.items()}
     project.resolved = {}
     project.module_args = set()
     project.declared = {}

@@ -2,6 +2,7 @@
 from fractions import Fraction
 from numeric import literal
 from valueops import FILES
+import npm_bridge
 
 from grammar.parser import Node
 from typecheck import MATH_CALLS, unwrap, Signature, typename
@@ -15,7 +16,7 @@ PARENT = {
         "MathError": "DivisionByZero Overflow DomainError",
         "SystemError": "FileNotFound PermissionDenied NetworkError",
         "ContractError": "InvariantViolation ConstraintViolation PreconditionViolation PostconditionViolation",
-        "SideEffect": "IO Network Random Clock",
+        "SideEffect": "IO Network Random Clock Npm",
         "IO": "FileRead FileWrite Console",
     }.items() for child in children.split()
 }
@@ -262,6 +263,8 @@ class Effects:
                 if op in FILES:
                     return {FILES[op]}
                 return {"IndexOutOfBounds"} if op == "substring" else set()
+            if isinstance(target, str) and target in npm_bridge.CALLS:
+                return {"Npm"}
             if target == "println":
                 return {"Console"}
             if target in ("min", "max") and len(args) == 1:

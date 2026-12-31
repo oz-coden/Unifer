@@ -1,0 +1,29 @@
+import npm::lodash as lodash;
+use lodash.{intersection, difference};
+
+Array<int> unique(Array<int> xs) where {Npm} = lodash.uniq(xs);
+
+Array<String> shared(Array<String> left, Array<String> right) {
+    return intersection(left, right);
+}
+
+Array<String> missing(Array<String> wish, Array<String> owned) {
+    return lodash.uniq(difference(wish, owned));
+}
+
+String mirror(Array<int> xs) {
+    auto backwards = lodash.reverse(xs);
+    return $"{xs} → {backwards}";
+}
+
+Array<String> combined(Array<String> left, Array<String> right) = lodash.union(left, right);
+Array<String> exclusive(Array<String> left, Array<String> right) = lodash.xor(left, right);
+Array<int> skipFirst(Array<int> xs) = lodash.tail(xs);
+Array<int> skipLast(Array<int> xs) = lodash.initial(xs);
+
+void main() {
+    println(unique([1, 2, 2, 3, 3]));
+    println(shared(["Java", "Unifer", "Java"], ["Unifer", "Java"]));
+    println(missing(["map", "filter", "map", "uniq"], ["filter"]));
+    println(mirror([1, 2, 3]));
+}

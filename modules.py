@@ -6,11 +6,13 @@ import re
 from grammar.parser import LITERALS, check, location
 from packages import STD, MODULES, Packages, find_root
 from namespaces import bind, slot
+import npm_bridge
 from objects import Unsupported, access
 
 IDENT = r'[a-zA-Z_][a-zA-Z_0-9]*'
 NAMESPACE = re.compile(rf'[ \t]*namespace[ \t]+({IDENT}(?:::{IDENT})*)[ \t]*;[^\n]*')
 IMPORT = re.compile(rf'[ \t]*import[ \t]+"([^"\r\n]+)"(?:[ \t]+as[ \t]+({IDENT}))?[ \t]*;[^\n]*')
+NPM_IMPORT = re.compile(rf'[ \t]*import[ \t]+npm::({IDENT})(?:[ \t]+as[ \t]+({IDENT}))?[ \t]*;[^\n]*')
 USE = re.compile(rf'[ \t]*use[ \t]+({IDENT}(?:::{IDENT})*)(?:\.|::)([^;]+);[^\n]*')
 SELECTION = re.compile(rf'({IDENT})(?:[ \t]+as[ \t]+({IDENT}))?')
 START = re.compile(r'[ \t]*import(?=[ \t"])')
@@ -25,13 +27,20 @@ class ModuleError(ValueError):
 
 class Project:
     """One entry and its imports form a module. Every directory is a package."""
-    def __init__(self, entry, buffers=None, packages=None):
-        self.entry = Path(entry).resolve()
+    @classmethod
+    def untitled(cls, source):
+        # An unsaved buffer may resolve virtual npm imports only.
+        path = Path("untitled.uf").absolute()
+        return cls(path, {path: source}, memory=True)
+
+    def __init__(self, entry, buffers=None, packages=None, *, memory=False):
+        self.memory = memory
+        self.entry = entry if memory else Path(entry).resolve()
         self.packages = packages
-        if self.entry.is_dir():
+        if not memory and self.entry.is_dir():
             self.packages = Packages(self.entry)
             self.entry = self.packages.entries[self.entry]
-        if not self.packages and (root := find_root(self.entry)):
+        if not memory and not self.packages and (root := find_root(self.entry)):
             self.packages = Packages(root)
         self.buffers = buffers or {}
         self.original, self.owners, self.namespaces = {}, {}, {}
@@ -151,9 +160,26 @@ class Project:
                 break
             if selections:
                 raise ModuleError(path, i+1, "imports must precede use declarations")
+            npm = NPM_IMPORT.fullmatch(line)
             m = IMPORT.fullmatch(line)
+            if npm or (m and m[1].startswith("npm:")):
+                name, alias = (npm[1], npm[2]) if npm else (m[1][4:], m[2])
+                if name != "lodash":
+                    raise ModuleError(path, i+1, f"unsupported npm package {name}")
+                alias = alias or name
+                if alias in self.aliases[path] or alias in LITERALS:
+                    raise ModuleError(path, i+1, f"invalid or duplicate npm alias {alias}")
+                target = npm_bridge.NAMESPACE
+                self.imports[path].add(target)
+                self.aliases[path][alias] = target
+                self.exports.setdefault(target, {k: (path, "public", "function") for k in npm_bridge.ARITY})
+                self.headers[path] = i+1
+                lines[i] = line.replace("import", ";mport", 1)
+                continue
             if not m:
                 raise ModuleError(path, i+1, 'expected import "path.uf";')
+            if self.memory:
+                raise ModuleError(path, i+1, "save the file before importing local modules")
             rel, alias = m.groups()
             child, child_owner = self.target(path, i+1, rel, owner)
             if child in self.active:
@@ -175,6 +201,8 @@ class Project:
                 self.aliases[path][alias] = target
             # Keep all code point and UTF-16 positions intact.
             lines[i] = line.replace('import', ';mport', 1)
+        if ns.split("::")[0] == "npm":
+            raise ModuleError(path, 1, "reserved namespace npm")
         if ns.split("::")[0] == "std" and owner != STD and not path.is_relative_to(STD):
             raise ModuleError(path, 1, "reserved namespace std")
         if self.packages and owner not in (STD, self.packages.root):
@@ -219,6 +247,8 @@ class Project:
         return f"{path}:{location(self.sources[path],local)}"
 
     def allowed(self, name, offset):
+        if name in npm_bridge.CALLS:
+            return npm_bridge.NAMESPACE in self.imports[self.origin(offset)[0]]
         if name not in self.symbols:
             return True
         path, mode = self.symbols[name]
@@ -236,5 +266,5 @@ class Project:
             raise Unsupported(f"{mode} declaration {name} in {path.name} is not accessible")
 
     def validate(self, root, vm):
-        if len(self.paths) > 1 or self.namespaces[self.entry] or "::" in self.source:
+        if len(self.paths) > 1 or self.namespaces[self.entry] or self.imports[self.entry] or "::" in self.source:
             bind(self, root, vm)

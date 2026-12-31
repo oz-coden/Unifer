@@ -342,6 +342,8 @@ class Machine:
             self.require_host(self.effects["main"], self.functions["main"].offset)
         if check_only:
             return
+        if "Npm" in self.effects.get("main", ()):
+            raise Unsupported("npm calls require --run-js with trusted dependencies or Web export")
         with TaskScope(self.fetch_text) as self.tasks:
             self.call(Function("main"), [])
 
@@ -990,6 +992,8 @@ if __name__ == "__main__":
     exports = cli.add_mutually_exclusive_group()
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
+    exports.add_argument("--run-js", dest="target", action="store_const", const="run-js",
+                         help="run generated JavaScript with Node.js and trusted local dependencies")
     for target, description in (("web-ir-json", "Web IR JSON"), ("ts", "TypeScript module"), ("js", "ES2020 module"),
                                 ("html", "offline browser runner including entry source")):
         exports.add_argument("--emit-" + target, dest="target", action="store_const", const=target,
@@ -1008,6 +1012,8 @@ if __name__ == "__main__":
         cli.error("--precision must be between 1 and 10000")
     if args.repl and args.file:
         cli.error("--repl does not take a file")
+    if args.target == "run-js" and args.check:
+        cli.error("--run-js cannot be combined with --check")
     if args.target and (args.emit_ir or args.effects or args.engine != "ir" or not args.file):
         cli.error("code export requires a file, the ir engine and no other listing")
     if args.emit_ir and (not args.file or args.engine != "ir"):
@@ -1049,7 +1055,14 @@ if __name__ == "__main__":
                 if args.target == "html":
                     params = [[p.parts[1] for p in f.get("parameters").all("parameter")]
                               for f in machine.functions.values() if not f.get("typeParams")]
-                    output = ir_ts.html(program, machine.project.sources[machine.project.entry], params)
+                    output = ir_ts.html(program, machine.project.original[machine.project.entry], params,
+                                        npm_root=machine.project.entry.parent)
+                elif args.target == "run-js":
+                    import subprocess
+                    source = ir_ts.emit(program, typed=False) + "\nrun();\n"
+                    proc = subprocess.run(["node", "--input-type=module"], cwd=machine.project.entry.parent,
+                                          input=source.encode("utf-8"))
+                    sys.exit(proc.returncode)
                 else:
                     output = ir_ts.emit(program, typed=args.target == "ts")
             sys.stdout.buffer.write((output + "\n").encode("utf-8"))

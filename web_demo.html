@@ -58,6 +58,12 @@ select,input,textarea{width:100%;min-width:0;font-family:var(--mono);color:#1733
 <script>
 const data = /*PROGRAM_DATA*/;
 const byId = id => document.getElementById(id);
+if (data.worker) {
+  document.title = "Unifer × Lodash · Web Runner";
+  document.querySelector("h1").textContent = "Unifer × Lodash";
+  document.querySelector("main > p").textContent =
+    "Lodash 4.18.1 を同梱しています。関数を選んで配列を編集し、結果を比べてみましょう。";
+}
 const functions = data.ir.functions.slice(0, data.ir.public ?? data.ir.functions.length);
 const formats = [
   ["Unifer", "uf", data.source], ["TypeScript", "ts", data.ts],
@@ -215,9 +221,9 @@ function renderArgs(index, args, prefix) {
     else {
       const examples = {
         String: name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
-        "Array<int>": "[4, 3, -2, 6]",
+        "Array<int>": data.worker ? "[1, 2, 2, 3, 3]" : "[4, 3, -2, 6]",
         "Array<bool>": "[true, false, true]",
-        "Array<String>": '["Hello", "Unifer", "猫"]'
+        "Array<String>": data.worker ? (i ? '["Java", "Rust"]' : '["Unifer", "Java", "Unifer"]') : '["Hello", "Unifer", "猫"]'
       };
       const shape = data.shapes?.[type];
       const defaultNumber = {hp:"100", amount:"12", armor:"4", score:"80", bonus:"15"};
@@ -289,7 +295,7 @@ function execute() {
   try {
     const args = readArgs(fn, byId("args"));
     // Classic workers also work in browsers that restrict module workers on file: URLs.
-    const script = data.js.replace(/^export function /gm, "function ");
+    const script = (data.worker ?? data.js).replace(/^export function /gm, "function ");
     workerURL = URL.createObjectURL(new Blob(['"use strict";\n', script, harness], {type:"text/javascript"}));
     worker = new Worker(workerURL);
     const active = worker;
