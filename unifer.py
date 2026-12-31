@@ -466,7 +466,7 @@ class Machine:
             return name == "all"
         return count if name == "count" else result
 
-    def call(self, fn, args, site=None):
+    def call(self, fn, args, site=None, *, transfer=None):
         if isinstance(fn, BoundCall):
             key = fn.member.parts[0]
             receiver = fn.receiver
@@ -513,6 +513,7 @@ class Machine:
         if not isinstance(fn, (Function, LocalFunction)):
             raise Unsupported("expected function")
         if fn.fixed:
+            transfer = None
             if len(args) != sum(v is HOLE for _, v in fn.fixed) or any(k for k, _ in args):
                 raise Unsupported("partial application arity")
             it = iter(args)
@@ -533,7 +534,7 @@ class Machine:
         if name.startswith("new "):
             return self.objects.construct(name[4:], args, fn.target)
         if fn.target is not None:
-            return self.invoke(fn.target, args, self.globals.copy())
+            return self.invoke(fn.target, args, self.globals.copy(), transfer=transfer)
         if len(self.groups.get(name, ())) > 1:
             raise Unsupported(f"unresolved overloaded function {name}")
         values = [v for _, v in args]
@@ -603,7 +604,7 @@ class Machine:
             return self.array_call(name, values)
         if name not in self.functions:
             raise Unsupported("unknown function " + name)
-        return self.invoke(self.functions[name], args, self.globals.copy())
+        return self.invoke(self.functions[name], args, self.globals.copy(), transfer=transfer)
 
     def coerce(self, value, typ):
         if type(value) in numeric.KINDS and typ in numeric.CONVERSIONS:
@@ -626,7 +627,7 @@ class Machine:
             env[key] = self.coerce(value, typename(p.get("type")))
         return env
 
-    def invoke(self, f, args, env):
+    def invoke(self, f, args, env, *, transfer=None):
         params = f.get("parameters").all("parameter")
         env = self.parameters(f.parts[1], params, args, env)
         owner = env.get("@owner")
@@ -638,7 +639,10 @@ class Machine:
                 self.contracts(rules, {**env, "@owner": scope}, post)
 
         verify(False)
-        if f.get("block"):
+        if transfer and transfer.summary and transfer.summary.function is f:
+            # The checked summary covers an expression or a single return.
+            value = transfer.summary.body.execute(self, env, transfer)
+        elif f.get("block"):
             try:
                 self.block(f.get("block"), env.copy())
                 value = None

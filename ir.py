@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 
 from grammar.parser import Node, location
 from ir_opt import optimize
+from ownership import Summary, Transfer, summarize, transfers
 from typecheck import base, typename, unwrap
 from objects import Fault, Unsupported
 from valueops import Case, TupleValue
@@ -76,13 +77,15 @@ class Plan:
                     raise ValueError("IR invalid branch target")
                 incoming[target] = incoming.get(target, ready) & ready
 
-    def execute(self, vm, env):
+    def execute(self, vm, env, transfer=None):
         regs = [None] * len(self.types)
         pc = 0
         while True:
             ins = self.code[pc]
             op, args, data = ins.op, ins.inputs, ins.data
             pc += 1
+            # The transfer belongs only to the operation producing this plan's result.
+            move = transfer if transfer and pc == len(self.code) - 1 else None
             # Calls and joins retain the location of the last evaluated operand.
             if (op in ("const", "literal", "load", "global", "binary", "operator", "super",
                        "closure", "constructor", "ast") or (op == "array" and not args)):
@@ -159,10 +162,11 @@ class Plan:
                     else:
                         pairs.append((key, regs[r]))
                 fn = regs[args[0]]
-                if op == "construct_with":
-                    value = vm.objects.construct(fn.name[4:], pairs, fn.target, updates=site, env=env)
+                if op in ("construct", "construct_with"):
+                    value = vm.objects.construct(fn.name[4:], pairs, fn.target, updates=site or (),
+                                                 env=env, transfer=move)
                 else:
-                    value = vm.call(fn, pairs, site)
+                    value = vm.call(fn, pairs, site, transfer=move)
             elif op == "closure":
                 params, body = data
                 value = vm.closure(list(params), body, env.copy())
@@ -171,10 +175,11 @@ class Plan:
                 value = vm.function("new " + name, target=target)
             elif op == "member":
                 value = vm.resolve_member(regs[args[0]], data[1], env)
-            elif op == "with":
+            elif op == "with" and not move:
                 value = vm.objects.update(regs[args[0]], data, env)
-            elif op == "with_chain":
-                value = vm.objects.update_chain(regs[args[0]], data, env)
+            elif op in ("with", "with_chain"):
+                groups = (data,) if op == "with" else data
+                value = vm.objects.update_chain(regs[args[0]], groups, env, transfer=move)
             elif op == "match":
                 value = select_arm(vm, regs[args[0]], data, env, ins.offset)
             elif op == "ast":
@@ -461,6 +466,9 @@ class Statement:
     name: str = ""
     expr: Plan | None = None
     data: object = None
+    keep: bool = False
+    take: str = ""
+    summary: Summary | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -470,8 +478,12 @@ class Block:
     statements: tuple
 
     def execute(self, vm, env):
+        buffers = {}
         for stmt in self.statements:
             vm.offset = stmt.offset
+            move = None
+            if stmt.keep or stmt.take:
+                move = Transfer(buffers.pop(stmt.take, None), stmt.summary)
             if stmt.op == "local":
                 fn = vm.local_function(stmt.data, env.copy())
                 fn.env[stmt.name] = fn
@@ -484,11 +496,13 @@ class Block:
                     value = vm.coerce(item, typ) if typ is not None else item
                     body.execute(vm, {**env, stmt.name: value})
             elif stmt.op == "return":
-                raise vm.returned(stmt.expr.execute(vm, env) if stmt.expr else None)
+                raise vm.returned(stmt.expr.execute(vm, env, move) if stmt.expr else None)
             else:
-                value = stmt.expr.execute(vm, env)
+                value = stmt.expr.execute(vm, env, move)
                 if stmt.op == "let":
                     env[stmt.name] = value
+                    if stmt.keep and move.outgoing:
+                        buffers[stmt.name] = move.outgoing
                 elif stmt.op == "eval" and value is not None:
                     raise Unsupported("discard non-void result with _ =")
 
@@ -497,6 +511,12 @@ class Block:
         yield f"block {self.scope} @ {at}"
         for pc, stmt in enumerate(self.statements):
             text = f"  {pc:03}  {stmt.op} {stmt.name}".rstrip()
+            if stmt.keep and stmt.summary and not stmt.take:
+                text += "  fresh via " + stmt.summary.function.parts[1]
+            if stmt.take:
+                text += "  reuse " + stmt.take
+                if stmt.summary:
+                    text += " via " + stmt.summary.function.parts[1]
             if stmt.expr:
                 text += "  " + describe(vm, stmt.expr.offset)
             if stmt.op == "foreach":
@@ -504,16 +524,20 @@ class Block:
             yield text
 
 
-def lower_block(node, scope, plans, blocks, delegations):
+def lower_block(node, scope, plans, vm, delegations, summaries):
     """Link statements to their checked expressions, inside out."""
+    blocks = vm.blocks
     code = []
     for stmt in node.all("statement"):
         at = stmt.offset
         if fn := stmt.get("function"):
             code.append(Statement("local", at, fn.parts[1], data=fn))
         elif binding := stmt.get("binding") or stmt.get("constant"):
+            declared = binding.get("type")
+            simple_class = (vm.optimize and declared and unwrap(declared).kind == "namedType"
+                            and unwrap(declared).parts[0] in vm.objects.layouts)
             if (binding.kind == "constant" or binding.get("unpack") or binding.get("condition")
-                    or binding.get("type")):
+                    or (declared and not simple_class)):
                 name = "(...)" if binding.get("unpack") else binding.parts[binding.parts.index("=")-1]
                 code.append(Statement("bind", at, name, data=binding))
             else:
@@ -533,11 +557,13 @@ def lower_block(node, scope, plans, blocks, delegations):
         else:
             op = "discard" if stmt.parts[0] == "_" else "eval"
             code.append(Statement(op, at, expr=plans[id(stmt.get("expr"))]))
-    blocks[id(node)] = Block(scope or "<global>", node.offset, tuple(code))
+    statements = transfers(node, code, plans, summaries, vm) if vm.optimize else tuple(code)
+    blocks[id(node)] = Block(scope or "<global>", node.offset, statements)
 
 
 def compile_program(checker, root, entry=None):
     plans = {}
+    pending_blocks = []
     delegations = {id(call) for call in checker.vm.objects.delegations.values()}
 
     def visit(node, scope, start=False):
@@ -559,7 +585,7 @@ def compile_program(checker, root, entry=None):
         else:
             children(node, scope)
             if node.kind == "block":
-                lower_block(node, scope, plans, checker.vm.blocks, delegations)
+                pending_blocks.append((node, scope))
 
     def children(node, scope):
         for part in node.parts:
@@ -569,4 +595,7 @@ def compile_program(checker, root, entry=None):
     visit(root, "")
     if entry is not None:
         visit(entry, "<repl>")
+    summaries = summarize(plans, checker) if checker.vm.optimize else {}
+    for node, scope in pending_blocks:
+        lower_block(node, scope, plans, checker.vm, delegations, summaries)
     return plans

@@ -288,17 +288,17 @@ class Objects:
                 raise Fault("InvariantViolation")
         return obj
 
-    def construct(self, name, args, ctor=None, *, updates=(), env=None):
+    def construct(self, name, args, ctor=None, *, updates=(), env=None, transfer=None):
         if name not in self.decls:
             raise Unsupported(f"unknown class {name}")
         if name in self.abstract:
             raise Unsupported(f"cannot instantiate abstract type {name}")
         fields = {}
         self.initialize(name, args, fields, ctor)
-        if updates and not self.layouts[name].checks:
+        if (updates or transfer) and not self.layouts[name].checks:
             # Initialization must succeed before any update expression runs.
             if fields.keys() == self.layouts[name].fields.keys():
-                return self._update_owned(name, fields, updates, env)
+                return self._update_owned(name, fields, updates, env, transfer)
         obj = self.finish(name, fields)
         return self.update_chain(obj, updates, env) if updates else obj
 
@@ -364,15 +364,20 @@ class Objects:
         changes = self._changes(instance.kind, updates, env)
         return self.finish(instance.kind, {**instance.fields, **changes})
 
-    def _update_owned(self, kind, fields, groups, env):
-        # Only a fresh, unpublished dictionary may enter this path.
+    def _update_owned(self, kind, fields, groups, env, transfer=None, owner=None):
+        # Only freshly allocated or exclusively transferred fields reach this path.
         for updates in groups:
             fields.update(self._changes(kind, updates, env))
-        return self.finish(kind, fields)
+        value = owner if owner is not None else self.finish(kind, fields)
+        if transfer:
+            transfer.outgoing = (value, fields)
+        return value
 
-    def update_chain(self, instance, groups, env):
+    def update_chain(self, instance, groups, env, *, transfer=None):
         if isinstance(instance, Instance) and not self.layouts[instance.kind].checks:
-            return self._update_owned(instance.kind, dict(instance.fields), groups, env)
+            if transfer and transfer.incoming and transfer.incoming[0] is instance:
+                return self._update_owned(instance.kind, transfer.incoming[1], groups, env, transfer, instance)
+            return self._update_owned(instance.kind, dict(instance.fields), groups, env, transfer)
         # Dynamic subclasses can introduce invariants. Check every intermediate value.
         for updates in groups:
             instance = self.update(instance, updates, env)

@@ -327,3 +327,119 @@ class LoweringAndOptimization(unittest.TestCase):
                     vm.run()
                 self.assertEqual(out.getvalue(), "7\n")
                 self.assertEqual(finish.call_count, count)
+
+
+class Ownership(unittest.TestCase):
+    defs = """class P(public int x, public int y) {
+        public int get() = x;
+    }
+    P make(int n) = new P(n, 2);
+    P move(P p, int d) {
+        return p.with(x: p.x + d);
+    }
+    P swap(P p) = p.with(x: p.y, y: p.x);
+    """
+
+    def check(self, body, expected, counts, extra=""):
+        from unittest.mock import patch
+        src = program(body, self.defs + extra)
+        ast, text = run(src, "ast")
+        self.assertEqual(text, expected)
+        for flag, count in zip((False, True), counts, strict=True):
+            vm = Machine(src, optimize=flag)
+            with patch.object(vm.objects, "finish", wraps=vm.objects.finish) as finish:
+                with redirect_stdout(StringIO()) as out:
+                    vm.run()
+                self.assertEqual(out.getvalue(), text)
+                self.assertEqual(vm.effects, ast.effects)
+                self.assertEqual(finish.call_count, count)
+            if not flag:
+                self.assertNotIn(" reuse ", "\n".join(vm.ir_listing()))
+        return "\n".join(vm.ir_listing())
+
+    def test_factory_local_function_and_return(self):
+        listing = self.check("""auto answer = compute();
+            println($"{answer.x}/{answer.y}");""", "2/10\n", (4, 1), """P compute() {
+                P a = make(4);
+                auto b = a.with(x: a.x + 1);
+                auto c = move(b, 5);
+                return swap(c);
+            }""")
+        self.assertIn("fresh via make", listing)
+        self.assertIn("reuse a", listing)
+        self.assertIn("reuse b via move", listing)
+        self.assertIn("reuse c via swap", listing)
+
+    def test_alias_capture_and_later_reads(self):
+        for before, read in [("auto other = p;", "other.x"), ("auto f = p.get;", "f()"),
+                             ("auto f = () => p.x;", "f()"), ("int f() = p.x;", "f()"),
+                             ("auto xs = [p];", "xs[0].x"), ("", "p.x")]:
+            with self.subTest(read=read, before=before):
+                listing = self.check(f"""auto p = make(3);
+                    {before}
+                    auto q = move(p, 10);
+                    println({read});
+                    println(q.x);""", "3\n13\n", (2, 2))
+                self.assertNotIn("reuse p", listing)
+
+    def test_transfer_fresh_result_only(self):
+        listing = self.check("""auto original = make(3);
+            auto p = move(original, 10);
+            auto q = move(p, 20);
+            println(original.x);
+            println(q.x);""", "3\n33\n", (3, 2))
+        self.assertNotIn("reuse original", listing)
+        self.assertIn("reuse p via move", listing)
+
+    def test_shadowed_function_does_not_receive_storage(self):
+        listing = self.check("""auto move = identity;
+            auto p = make(3);
+            auto q = move(p, 10);
+            auto r = swap(q);
+            println(r.y);""", "3\n", (2, 2), "P identity(P p, int d) = p;")
+        self.assertNotIn("reuse p", listing)
+
+    def test_contract_and_later_group_require_old_value(self):
+        self.check("""auto p = make(2);
+            auto q = checked(p);
+            auto r = q.with(x: 9).with(y: q.x);
+            println(r.y);""", "3\n", (4, 3),
+            "P checked(P p) where return.x == p.x + 1 = p.with(x: p.x + 1);")
+
+    def test_runtime_subclass_must_check_before_next_statement(self):
+        self.check("println(try invalid());", "Err(InvariantViolation)\n", (2, 2),
+            """class Bounded(int n) extends P(n, 1) {
+                where x >= 0;
+            }
+            P invalid() {
+                P a = new Bounded(2);
+                auto b = move(a, -3);
+                return b.with(x: 4);
+            }""")
+
+    def test_separate_iterations_and_outer_value(self):
+        self.check("""auto outer = make(3);
+            foreach (int n in [1, 2]) {
+                auto inner = move(outer, n);
+                auto swapped = swap(inner);
+                println(swapped.y);
+            }
+            println(outer.x);""", "4\n5\n3\n", (5, 3))
+
+    def test_old_value_stored_inside_result(self):
+        listing = self.check("""auto a = new Link(1, None);
+            auto b = a.with(n: 2, prev: Some(a));
+            println(b.prev.orElse(b).n);""", "1\n", (2, 2),
+            "class Link(public int n, public Option<Link> prev) {}")
+        self.assertNotIn("reuse a", listing)
+
+    def test_two_independent_buffers_and_evaluation_order(self):
+        self.check("""auto a = make(1);
+            auto b = make(2);
+            auto c = a.with(x: trace(a.y), y: trace(a.x));
+            auto d = move(b, trace(4));
+            println($"{c.x},{c.y}/{d.x},{d.y}");""", "2\n1\n4\n2,1/6,2\n", (4, 2),
+            """int trace(int n) {
+                println(n);
+                return n;
+            }""")
