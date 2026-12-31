@@ -24,7 +24,7 @@ class Classes:
     web = True
 
     def valid(self, typ):
-        return isinstance(typ, str) and (typ in self.layouts or web_ops.valid(typ))
+        return isinstance(typ, str) and (typ in self.layouts or web_ops.class_container(typ, self.layouts) or web_ops.valid(typ))
 
     def normalize(self, typ):
         name = base(typ)

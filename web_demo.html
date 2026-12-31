@@ -77,7 +77,7 @@ function show(item) {
   const listing = byId("listing");
   listing.replaceChildren();
   const lines = item[2].trimEnd().split("\n");
-  const keywords = /(;{2}.*|^\/\/ .*$|\b(?:function|void|int|bool|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|continue|throw|new)\b|\b\d+n?\b|[\w$]+(?=\())/g;
+  const keywords = /(;{2}.*|^\/\/ .*$|\b(?:function|void|int|bool|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|loop|while|tailrec|match|continue|throw|new)\b|\b\d+n?\b|[\w$]+(?=\())/g;
   lines.forEach((line, n) => {
     const row = document.createElement("div");
     row.dataset.n = n + 1;
@@ -86,7 +86,7 @@ function show(item) {
       else {
         const span = document.createElement("span");
         span.className = /^;;|^\/\//.test(part) ? "comment" : /^\d/.test(part) ? "num" :
-          /^(int|bool|void|function|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|continue|throw|new)$/.test(part) ? "kw" : "fn";
+          /^(int|bool|void|function|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|loop|while|tailrec|match|continue|throw|new)$/.test(part) ? "kw" : "fn";
         span.textContent = part;
         row.append(span);
       }
@@ -177,7 +177,7 @@ function readComposite(shape, v) {
   return kind === "Set" ? new Set(items) : items;
 }
 function needsFactory(type) {
-  return type.startsWith("@") || type.startsWith("Sequence<") || type.startsWith("Stream<");
+  return type.includes("@") || (type !== "Json" && type.includes("Json")) || type.startsWith("Result<") || type.startsWith("Sequence<") || type.startsWith("Stream<");
 }
 function factoryControl(box, label, type) {
   const select = document.createElement("select");
@@ -232,7 +232,8 @@ function renderArgs(index, args, prefix) {
     if (type === "bool") input.append(new Option("true"), new Option("false"));
     else {
       const examples = {
-        String: name === "email" ? "hello@example.org" : name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
+        Json: '{"score": 42}',
+        String: ["readScore", "report"].includes(fn.name) ? '{"score": 42}' : name === "email" ? "hello@example.org" : name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
         "Array<int>": data.worker ? "[1, 2, 2, 3, 3]" : "[4, 3, -2, 6]",
         "Array<bool>": "[true, false, true]",
         "Array<String>": fn.name === "recipients" ? '[" a@example.org ", "invalid", "a@example.org", "b@example.org"]' :
@@ -270,13 +271,21 @@ const harness = '\nself.onmessage = async ({data}) => {\n' +
   '  try {\n' +
   '    const output = []; let size = 0;\n' +
   '    const program = createProgram(s => { if ((size += s.length + 1) > 100000) throw new Error("OutputLimit"); output.push(s); });\n' +
-  '    const args = await Promise.all(data.args.map(a => a?.factory ? program[a.factory](...a.args) : a));\n    const v = await program[data.name](...args);\n' +
+  '    function decode(a) {\n' +
+  '      if (a?.factory) return program[a.factory](...a.args.map(decode));\n' +
+  '      if (typeof a?.jsonText !== "string") return a;\n' +
+  '      const doc = parseJson(a.jsonText);\n' +
+  '      if (doc.tag !== "Ok") throw new Error(doc.value);\n' +
+  '      return doc.value;\n' +
+  '    }\n' +
+  '    const args = await Promise.all(data.args.map(decode));\n    const v = await program[data.name](...args);\n' +
   '    if (v !== undefined) output.push(v === "" ? \'""\' : typeof formatValue === "function" ? formatValue(v) : String(v));\n' +
   '    const text = output.join("\\n"); if (text.length > 100000) throw new Error("OutputLimit");\n' +
   '    self.postMessage({text});\n' +
   '  } catch(e) { self.postMessage({error:e.message}); }\n' +
   '};';
 function parseInput(type, raw) {
+  if (type === "Json") return {jsonText:raw};
   if (type === "String") return raw;
   const v = raw.trim();
   if (type === "bool") return v === "true";

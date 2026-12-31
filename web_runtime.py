@@ -82,6 +82,8 @@ function memoSame(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
     return memoSame([...a], [...b]);
   if (Array.isArray(a) && Array.isArray(b))
     return a.length === b.length && a.every((x, i) => memoSame(x, b[i]));
+  if (a && b && typeof a === "object" && typeof b === "object" && jsonParts.has(a) && jsonParts.has(b))
+    return sameJson(a, b);
   /*MEMO_INSTANCES*/
   if (a && b && typeof a === "object" && typeof b === "object" && "tag" in a && "tag" in b)
     return a.tag === b.tag && (a.tag === "None" || ("value" in a && "value" in b && memoSame(a.value, b.value)));
@@ -123,6 +125,167 @@ function quoteText(s/*: string*/) {
   }
   return out + q;
 }
+/*type Result<T,E> = {readonly tag: "Ok", readonly value: T} | {readonly tag: "Err", readonly value: E};*/
+function ok/*<T>*/(value/*: T*/)/*: Result<T,never>*/ { return Object.freeze({tag:"Ok", value}); }
+function err/*<E>*/(value/*: E*/)/*: Result<never,E>*/ { return Object.freeze({tag:"Err", value}); }
+function okValue/*<T,E>*/(v/*: Result<T,E>*/)/*: T*/ {
+  if (v.tag !== "Ok") throw new Error("MissingValue");
+  return v.value;
+}
+function errValue/*<T,E>*/(v/*: Result<T,E>*/)/*: E*/ {
+  if (v.tag !== "Err") throw new Error("MissingValue");
+  return v.value;
+}
+function mapResult/*<T,U,E>*/(v/*: Result<T,E>*/, f/*: (x:T) => U*/)/*: Result<U,E>*/ {
+  return v.tag === "Ok" ? ok(f(v.value)) : v;
+}
+function bindResult/*<T,U,E>*/(v/*: Result<T,E>*/, f/*: (x:T) => Result<U,E>*/)/*: Result<U,E>*/ {
+  return v.tag === "Ok" ? f(v.value) : v;
+}
+function mapError/*<T,E>*/(v/*: Result<T,E>*/, f/*: (x:E) => E*/)/*: Result<T,E>*/ {
+  return v.tag === "Err" ? err(f(v.value)) : v;
+}
+/*declare const jsonBrand: unique symbol;*/
+/*type Json = {readonly [jsonBrand]: true};*/
+const jsonParts = new WeakMap/*<object, unknown>*/();
+function jsonNode(value/*: unknown*/)/*: Json*/ {
+  const node = Object.freeze(Object.create(null));
+  jsonParts.set(node, value);
+  return node;
+}
+// Keep decimal precision and scale without converting a JSON number to a double.
+class JsonDecimal {
+  /*readonly text: string;*/
+  /*readonly key: string;*/
+  constructor(token/*: string*/) {
+    const sign = token.startsWith("-") ? "-" : "";
+    const [raw, exp] = token.slice(sign.length).split(/[eE]/);
+    const [whole, fraction = ""] = raw.split(".");
+    const digits = (whole + fraction).replace(/^0+(?=\d)/, "");
+    const scale = BigInt(exp || "0") - BigInt(fraction.length);
+    const adjusted = scale + BigInt(digits.length - 1);
+    if (adjusted > 999999999999999999n || scale < -1999999999999999997n) throw new Error();
+    const significant = digits.replace(/0+$/, "");
+    this.key = significant ? sign + significant + "e" + adjusted : "0";
+    if (scale > 0n || adjusted < -6n) {
+      this.text = sign + digits[0] + (digits.length > 1 ? "." + digits.slice(1) : "")
+          + "E" + (adjusted >= 0n ? "+" : "") + adjusted;
+    } else {
+      const dot = Number(adjusted) + 1;
+      this.text = sign + (scale === 0n ? digits : dot > 0 ? digits.slice(0,dot) + "." + digits.slice(dot)
+          : "0." + "0".repeat(-dot) + digits);
+    }
+  }
+}
+function sameJson(a/*: object*/, b/*: object*/) {
+  const x = jsonParts.get(a), y = jsonParts.get(b);
+  if (x instanceof JsonDecimal || y instanceof JsonDecimal) {
+    const key = (v/*: unknown*/) => typeof v === "bigint" ? new JsonDecimal(String(v)).key
+        : v instanceof JsonDecimal ? v.key : undefined;
+    return key(x) === key(y);
+  }
+  return same(x, y);
+}
+function validString(x/*: string*/) {
+  if (/[\uD800-\uDFFF]/u.test(x)) throw new Error();
+  return x;
+}
+function parseJson(text/*: string*/)/*: Result<Json,string>*/ {
+  let pos = 0;
+  const token = /"(?:[^"\\\x00-\x1f]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+  function whitespace() {
+    while (pos < text.length && " \r\n\t".includes(text[pos])) pos++;
+  }
+  function take(c/*: string*/) {
+    whitespace();
+    if (text[pos] !== c) return false;
+    pos++;
+    return true;
+  }
+  function value()/*: Json*/ {
+    if (take("[")) {
+      const xs/*: Json[]*/ = [];
+      if (!take("]")) {
+        do { xs.push(value()); } while (take(","));
+        if (!take("]")) throw new Error();
+      }
+      return jsonNode(Object.freeze(xs));
+    }
+    if (take("{")) {
+      const pairs = new Map/*<string, Json>*/();
+      if (!take("}")) {
+        do {
+          whitespace();
+          token.lastIndex = pos;
+          const key = token.exec(text)?.[0];
+          if (!key || key[0] !== '"') throw new Error();
+          pos = token.lastIndex;
+          const name = validString(JSON.parse(key));
+          if (pairs.has(name) || !take(":")) throw new Error();
+          pairs.set(name, value());
+        } while (take(","));
+        if (!take("}")) throw new Error();
+      }
+      return jsonNode(pairs);
+    }
+    token.lastIndex = pos;
+    const part = token.exec(text)?.[0];
+    if (!part) throw new Error();
+    pos = token.lastIndex;
+    if (part[0] === '"') return jsonNode(validString(JSON.parse(part)));
+    if (part === "null" || part === "true" || part === "false") return jsonNode(JSON.parse(part));
+    return jsonNode(/[.eE]/.test(part) ? new JsonDecimal(part) : BigInt(part));
+  }
+  try {
+    const node = value();
+    whitespace();
+    if (pos !== text.length) throw new Error();
+    return ok(node);
+  } catch { return err("InvalidJson"); }
+}
+function jsonText(x/*: unknown*/)/*: string*/ {
+  if (x === null || typeof x === "boolean" || typeof x === "bigint" || x instanceof JsonDecimal)
+    return x instanceof JsonDecimal ? x.text : String(x);
+  if (typeof x === "string") return JSON.stringify(validString(x));
+  if (Array.isArray(x)) return "[" + x.map(jsonText).join(",") + "]";
+  if (x instanceof Map) return "{" + Array.from(x, ([k,v]) => {
+    if (typeof k !== "string") throw new Error("ExpectedStringMap");
+    return jsonText(k) + ":" + jsonText(v);
+  }).join(",") + "}";
+  if (x && typeof x === "object" && jsonParts.has(x)) return jsonText(jsonParts.get(x));
+  throw new Error();
+}
+function toJson(x/*: unknown*/)/*: Result<string,string>*/ {
+  try { return ok(jsonText(x)); }
+  catch (e) { return err(e instanceof Error && e.message === "ExpectedStringMap" ? e.message : "InvalidJsonValue"); }
+}
+function jsonGet(j/*: Json*/, key/*: string*/)/*: Option<Json>*/ {
+  const x = jsonParts.get(j);
+  return x instanceof Map && x.has(key) ? some(x.get(key)) : none();
+}
+function jsonAt(j/*: Json*/, i/*: bigint*/)/*: Option<Json>*/ {
+  const x = jsonParts.get(j);
+  if (!Array.isArray(x)) return none();
+  if (i < 0n) i += BigInt(x.length);
+  return i >= 0n && i < x.length ? some(x[Number(i)]) : none();
+}
+function jsonInt(j/*: Json*/) {
+  const x = jsonParts.get(j);
+  return typeof x === "bigint" ? some(x) : none();
+}
+function jsonString(j/*: Json*/) {
+  const x = jsonParts.get(j);
+  return typeof x === "string" ? some(x) : none();
+}
+function jsonBool(j/*: Json*/) {
+  const x = jsonParts.get(j);
+  return typeof x === "boolean" ? some(x) : none();
+}
+function jsonArray(j/*: Json*/)/*: Option<readonly Json[]>*/ {
+  const x = jsonParts.get(j);
+  return Array.isArray(x) ? some(x) : none();
+}
+
 /*type Option<T> = {readonly tag: "None"} | {readonly tag: "Some", readonly value: T};*/
 /*type Shape = string | Shape[];*/
 function some/*<T>*/(value/*: T*/)/*: Option<T>*/ {
@@ -219,7 +382,7 @@ function uniqueItems/*<T, K>*/(xs/*: readonly T[]*/, key/*: (x: T) => K*/) {
   return xs.filter(x => {
     const k = key(x);
     if (seen.has(k)) return false;
-    if (Array.isArray(k)) for (const old of seen) if (same(old, k)) return false;
+    if (k && typeof k === "object") for (const old of seen) if (same(old, k)) return false;
     seen.add(k);
     return true;
   });
@@ -247,6 +410,8 @@ function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
     const n = rangeLength(a);
     return n === rangeLength(b) && (!n || (a.start === b.start && (n === 1n || a.step === b.step)));
   }
+  if (a && b && typeof a === "object" && typeof b === "object" && jsonParts.has(a) && jsonParts.has(b))
+    return sameJson(a, b);
   /*CLASS_EQUALITY*/
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
@@ -268,11 +433,17 @@ function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
   if (typeof shape === "string") {
     if (shape === "IntRange" && isRange(v)) return makeRange(v.start, v.stop, v.step);
     if (typeof v === shape) return v;
+    if (shape === "Json" && v && typeof v === "object" && jsonParts.has(v)) return v;
     if (shape === "None" && v && typeof v === "object" && "tag" in v && v.tag === "None") return none();
   } else {
     const [kind, ...args] = shape;
     if ((kind === "Sequence" || kind === "Stream") && v && typeof v === "object"
         && pipelines.get(v)?.key === JSON.stringify(shape)) return v;
+    /*CLASS_INPUT*/
+    if (kind === "Result" && v && typeof v === "object" && "tag" in v && "value" in v) {
+      if (v.tag === "Ok") return ok(inputValue(v.value, args[0]));
+      if (v.tag === "Err") return err(inputValue(v.value, args[1]));
+    }
     if (kind === "Map" && v instanceof Map) {
       const out = new Map();
       for (const [k, x] of v) out.set(inputValue(k, args[0]), inputValue(x, args[1]));
@@ -297,6 +468,7 @@ function showItem(v/*: unknown*/)/*: string*/ {
 }
 export function formatValue(v/*: unknown*/)/*: string*/ {
   /*CLASS_DISPLAY*/
+  if (v && typeof v === "object" && jsonParts.has(v)) return jsonText(v);
   if (v && typeof v === "object" && pipelines.has(v)) return "<lazy>";
   if (isRange(v)) return "range(" + v.start + ", " + v.stop + (v.step === 1n ? "" : ", " + v.step) + ")";
   if (v instanceof Map)
@@ -307,7 +479,7 @@ export function formatValue(v/*: unknown*/)/*: string*/ {
     return "[" + v.map(showItem).join(", ") + "]";
   }
   if (v && typeof v === "object" && "tag" in v) {
-    if (v.tag === "Some" && "value" in v) return "Some(" + formatValue(v.value) + ")";
+    if ((v.tag === "Some" || v.tag === "Ok" || v.tag === "Err") && "value" in v) return v.tag + "(" + formatValue(v.value) + ")";
     if (v.tag === "None") return "None";
   }
   return String(v);
@@ -470,6 +642,11 @@ def helpers(typed, classes=False, *, public=True):
     source = (CLASS_HELPERS if classes else "") + HELPERS
     if not public:
         source = source.replace("export function formatValue", "function formatValue")
+    source = source.replace("/*CLASS_INPUT*/", """
+    if (kind === "Instance" && v && typeof v === "object") {
+      const entry = instances.get(v);
+      if (entry && args.includes(entry.kind)) return v;
+    }""".strip() if classes else "")
     source = source.replace("/*CLASS_EQUALITY*/", CLASS_EQUALITY.strip() if classes else "")
     source = source.replace("/*MEMO_INSTANCES*/", CLASS_EQUALITY.strip().replace("same(", "memoSame(") if classes else "")
     source = source.replace("/*CLASS_DISPLAY*/", CLASS_DISPLAY.strip() if classes else "")
@@ -488,6 +665,9 @@ def callback(op, args):
     closed = "".join(f", r{r}" for r in rest)
     call = f"f{fn}(depth + 1, {inputs}{closed})"
     arrow = f"({params}) => {call}"
+    if op.startswith("result."):
+        helper = {"result.map": "mapResult", "result.flatMap": "bindResult", "result.mapError": "mapError"}[op]
+        return f"{helper}(r{seq}, {arrow})"
     if op.startswith("option."):
         helper = {"option.map": "optionMap", "option.flatMap": "optionBind", "option.filter": "optionFilter"}[op]
         return f"{helper}(r{seq}, {arrow})"
@@ -531,6 +711,20 @@ def expression(op, args, types):
         return " + ".join(regs) or '""'
     a, *rest = regs
     typ = types[args[0]]
+    if op == "abs":
+        return f"{a} < 0n ? -{a} : {a}"
+    if op == "json.isNull":
+        return f"jsonParts.get({a}) === null"
+    if op.startswith("json.") or op in ("toJson", "parseJson"):
+        helper = {"json.at": "jsonAt", "json.get": "jsonGet", "json.asString": "jsonString",
+                  "json.asBool": "jsonBool", "json.asInt": "jsonInt", "json.asArray": "jsonArray"}.get(op, op)
+        return f"{helper}({', '.join(regs)})"
+    if op in ("result.isOk", "result.isErr"):
+        return f'{a}.tag === "{op[9:]}"'
+    if op in ("result.okValue", "result.errValue"):
+        return f"{op[7:]}({a})"
+    if op == "result.orElse":
+        return f'{a}.tag === "Ok" ? {a}.value : {rest[0]}'
     if op == "toIntOrNone":
         return f"integerOption({a})"
     if op == "toString":
@@ -614,7 +808,7 @@ def expression(op, args, types):
     if op == "in":
         if types[args[1]].startswith(("ReadonlyMap", "ReadonlySet")):
             return f"{rest[0]}.has({a})"
-        if typ.startswith(("readonly ", "ReadonlyArray<")):
+        if types[args[1]].startswith(("readonly ", "ReadonlyArray<")):
             return f"{rest[0]}.some(x => same(x, {a}))"
         return f"{rest[0]}.includes({a})"
     if typ.startswith(("ReadonlyMap", "ReadonlySet")):

@@ -50,9 +50,11 @@ class Lower:
                 return f"Array<{self.normalize(typ.item)}>"
             if isinstance(typ, Product):
                 return "(" + ", ".join(str(self.normalize(t)) for t in typ.fields) + ")"
-            if isinstance(typ, Nominal) and typ.name in ("Option", "Set", "Map"):
+            if isinstance(typ, Nominal) and typ.name in ("Option", "Set", "Map", "Result"):
                 if typ.name == "Option" and typ.args == (None,):
                     return "None"
+                if typ.name == "Option":
+                    return f"Option<{self.normalize(typ.args[0])}>"
                 return str(typ)
         return typ
 
@@ -154,6 +156,18 @@ class Lower:
             _, callee, receiver, native = callee
             if native:
                 typ = self.types[receiver[0]] if receiver else None
+                if self.web and typ == "Json" and callee != "toString":
+                    self.code.append(["json." + callee, dest, *receiver, *args])
+                    return
+                if self.web and web_ops.is_result(typ) and callee != "toString":
+                    op = "result." + callee
+                    if op in web_ops.RESULT_CALLBACKS:
+                        item = "String" if callee == "mapError" else web_ops.primary(typ)
+                        idx, closed = self.callback(args[0], [item])
+                        self.code.append([op, dest, idx, *receiver, *closed])
+                    else:
+                        self.code.append([op, dest, *receiver, *args])
+                    return
                 if self.web and callee == "lazy":
                     self.code.append(["lazy", dest, *receiver])
                     return
@@ -225,34 +239,47 @@ class Lower:
         else:
             self.reject(f"callee {callee}")
 
-    def option_match(self, src, arms, dest):
+    def case_match(self, src, arms, dest):
         # Each arm has its own plan. Branch before evaluating its body so that
         # faults and effects in the unselected arm stay unobserved.
-        if not web_ops.option(self.types[src]) or len(arms) != 2 or any(a[2] for a in arms):
-            self.reject("expected unguarded Some and None arms")
+        typ = self.types[src]
+        if web_ops.option(typ):
+            tags = ("Some", "None")
+            test = "isSome"
+            fields = {"Some": (typ[7:-1], "unwrap")}
+        elif web_ops.is_result(typ):
+            tags = ("Ok", "Err")
+            test = "result.isOk"
+            fields = {"Ok": (web_ops.primary(typ), "result.okValue"),
+                      "Err": ("String", "result.errValue")}
+        else:
+            self.reject("expected Option or Result")
         cases = {tag: (slots, body) for tag, slots, _, body in arms}
-        if set(cases) != {"Some", "None"}:
-            self.reject("expected Some and None arms")
+        if len(arms) != 2 or any(a[2] for a in arms) or set(cases) != set(tags):
+            self.reject(f"expected unguarded {tags[0]} and {tags[1]} arms")
+
+        def emit_arm(tag):
+            saved = self.locals.copy()
+            slots, body = cases[tag]
+            if slots and slots[0] != "_":
+                item, op = fields[tag]
+                value = self.reg(item)
+                self.code.append([op, value, src])
+                self.locals[slots[0]] = value
+            reg = self.expression(self.vm.plans[id(body)])
+            self.locals = saved
+            if dest is not None:
+                self.code.append(["copy", dest, reg])
+
         cond = self.reg("bool")
-        self.code.append(["isSome", cond, src])
+        self.code.append([test, cond, src])
         branch = ["if_false", None, cond]
         self.code.append(branch)
-        saved = self.locals.copy()
-        slots, body = cases["Some"]
-        if slots and slots[0] != "_":
-            value = self.reg(self.types[src][7:-1])
-            self.code.append(["unwrap", value, src])
-            self.locals[slots[0]] = value
-        yes = self.expression(self.vm.plans[id(body)])
-        self.locals = saved
-        if dest is not None:
-            self.code.append(["copy", dest, yes])
+        emit_arm(tags[0])
         jump = ["jump", None]
         self.code.append(jump)
         branch[1] = len(self.code)
-        no = self.expression(self.vm.plans[id(cases["None"][1])])
-        if dest is not None:
-            self.code.append(["copy", dest, no])
+        emit_arm(tags[1])
         jump[1] = len(self.code)
 
     def expression(self, plan):
@@ -299,7 +326,8 @@ class Lower:
                 if isinstance(plan.types[r], Product) and key in plan.types[r].labels:
                     regs[dst] = self.reg(plan.types[dst])
                     self.code.append(["field", regs[dst], regs[r], plan.types[r].labels.index(key)])
-                elif key == "orElse" and r in regs and (web_ops.option(self.types[regs[r]]) or self.types[regs[r]] == "None"):
+                elif key == "orElse" and r in regs and (web_ops.option(self.types[regs[r]]) or
+                        web_ops.is_result(self.types[regs[r]]) or self.types[regs[r]] == "None"):
                     callees[dst] = ("member", key, [regs[r]], True)
                 elif callees.get(r) == "String" and key == "format":
                     callees[dst] = ("member", "format", [], True)
@@ -349,7 +377,7 @@ class Lower:
                     self.reject("indirect call, named or spread argument")
                 self.invoke(callees[inputs[0]], [regs.get(r, callees.get(r)) for r in inputs[1:]], target)
             elif self.web and op == "match":
-                self.option_match(regs[inputs[0]], data, target)
+                self.case_match(regs[inputs[0]], data, target)
             elif self.web and op == "tuple":
                 self.code.append(["tuple", target, *(regs[r] for r in inputs)])
             elif self.web and op == "index" and web_ops.product(self.types[regs[inputs[0]]]):
@@ -397,6 +425,10 @@ class Lower:
     def foreach(self, stmt):
         seq = self.expression(stmt.expr)
         typ = self.types[seq]
+        if typ == "Range" or web_ops.array(typ):
+            typ = "Sequence<int>" if typ == "Range" else "Sequence" + typ[5:]
+            source, seq = seq, self.reg(typ)
+            self.code.append(["lazy", seq, source])
         if not typ.startswith("Sequence<"):
             self.reject("foreach currently expects a bounded Sequence")
         child = self.lambda_scope()
@@ -417,6 +449,43 @@ class Lower:
                                types=child.types, code=child.code + [["return", None]]))
         self.code.append(["lazy.each", None, index, seq, *captures])
 
+    def loop(self, node):
+        states = []
+        for state in node.all("loopState"):
+            r = self.expression(self.vm.plans[id(state.get("expr"))])
+            if type(r) is not int:
+                self.reject("loop state must be data")
+            dest = self.reg(self.vm.loop_types[id(state)])
+            self.code.append(["copy", dest, r])
+            self.locals[state.parts[1]] = dest
+            states.append(dest)
+        start = len(self.code)
+        condition = self.expression(self.vm.plans[id(node.get("expr"))])
+        exit_loop = ["if_false", None, condition]
+        self.code.append(exit_loop)
+        scope = self.locals.copy()
+        body = node.get("loopBody")
+        for stmt in self.vm.blocks[id(body)].statements:
+            if stmt.op == "loop":
+                self.loop(stmt.data)
+            elif stmt.op in ("let", "eval", "discard"):
+                reg = self.expression(stmt.expr)
+                if stmt.op == "let":
+                    self.locals[stmt.name] = reg
+            elif stmt.op == "bind" and not (stmt.data.get("unpack") or stmt.data.get("condition")):
+                self.locals[stmt.name] = self.expression(self.vm.plans[id(stmt.data.get("expr"))])
+            else:
+                self.reject("loop body: " + stmt.op)
+        # Compute every argument against the old state before committing any of them.
+        updates = [self.expression(self.vm.plans[id(e)]) for e in body.all("expr")]
+        if any(ins[0] in web_ops.LAZY_CALLBACKS + ("lazy", "memo.new") for ins in self.code[start:]):
+            self.reject("deferred capture in loop")
+        for dest, value in zip(states, updates, strict=True):
+            self.code.append(["copy", dest, value])
+        self.code.append(["loop_back", start])
+        exit_loop[1] = len(self.code)
+        self.locals = scope
+
     def lower(self, fn):
         if expr := fn.get("expr"):
             reg = self.expression(self.vm.plans[id(expr)])
@@ -425,6 +494,9 @@ class Lower:
             block = self.vm.blocks[id(fn.get("block"))]
             for stmt in block.statements:
                 self.vm.offset = stmt.offset
+                if stmt.op == "loop":
+                    self.loop(stmt.data)
+                    continue
                 if self.web and stmt.op == "foreach":
                     self.foreach(stmt)
                     continue
@@ -467,7 +539,8 @@ def export(vm, *, web=False):
         raise Unsupported("scalar IR requires main and simple top-level functions")
     ids = {name: i for i, name in enumerate(vm.functions)}
     extra = [] if web else None
-    if web and (vm.objects.decls or any(f.get("typeParams") for f in vm.functions.values())):
+    if web and (vm.objects.decls or any(f.get("typeParams") or f.get("contracts").all("contract")
+                                        for f in vm.functions.values())):
         ids = {name: i for i, name in enumerate(n for n, f in vm.functions.items() if not f.get("typeParams"))}
         if "main" not in ids:
             raise Unsupported("Web IR requires a concrete main")

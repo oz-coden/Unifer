@@ -76,7 +76,7 @@ def prepare_constants(vm, root, entry=None):
         if node.kind == "constant":
             evaluate(node, env)
             return
-        if node.kind == "block":
+        if node.kind in ("block", "loopBody"):
             env = env.copy()
         if node.kind in ("function", "constructor", "lambda", "foreachStmt", "arm"):
             env = env.copy()
@@ -96,7 +96,7 @@ def prepare_constants(vm, root, entry=None):
         for child in node.parts:
             if isinstance(child, Node):
                 visit(child, env)
-        if node.kind == "binding":
+        if node.kind in ("binding", "loopState"):
             if unpack := node.get("unpack"):
                 for slot in unpack.all("slot"):
                     env.pop(slot.parts[0], None)

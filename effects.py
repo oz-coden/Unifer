@@ -397,6 +397,13 @@ class Effects:
                 self.condition(c, facts)
                 effects.add("ConstraintViolation")
             return effects
+        if k == "loopStmt":
+            effects = set()
+            for state in node.all("loopState"):
+                effects.update(self.visit(state.get("expr"), facts))
+                key = state.parts[1]
+                facts.difference_update({key, f"int({key})"})
+            return effects | self.visit(node.get("expr"), facts) | self.visit(node.get("loopBody"), facts.copy())
         if k == "foreachStmt":
             effects = self.visit(node.get("expr"), facts) | self.visit(node.get("block"), facts - {p[3], f"int({p[3]})"})
             if id(node) in self.types.lazy_forces:

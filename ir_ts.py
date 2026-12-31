@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from ir_c import BRANCHES, COMPARE, validate
+from ir_c import BRANCHES, COMPARE, validate, tail_sites
 
 TYPES = {"int": "bigint", "bool": "boolean", "String": "string", "void": "void"}
 TYPES.update({f"Array<{k}>": f"readonly {v}[]" for k, v in TYPES.items() if k != "void"})
@@ -14,12 +14,14 @@ def ts_type(shape):
     if isinstance(shape, str):
         return '{readonly tag: "None"}' if shape == "None" else shape
     kind, *args = shape
+    if kind == "Instance":
+        return "Instance" if not args else "Instance<" + " | ".join(map(string, args)) + ">"
     body = ", ".join(map(ts_type, args))
     if kind == "Tuple":
         return f"readonly [{body}]"
     if kind == "Array" and isinstance(args[0], str):
         return f"readonly {body}[]"
-    prefix = "" if kind in ("Option", "Stream", "Sequence") else "Readonly"
+    prefix = "" if kind in ("Option", "Result", "Stream", "Sequence") else "Readonly"
     return f"{prefix}{kind}<{body}>"
 
 
@@ -118,7 +120,7 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
     if op == "print":
         show = "formatValue" if web else "String"
         return f"write({show}(r{dst}));"
-    if op == "jump":
+    if op in ("jump", "loop_back"):
         return f"pc = {dst}; continue;"
     if op in ("if_true", "if_false"):
         yes, no = (dst, pc + 1) if op == "if_true" else (pc + 1, dst)
@@ -208,9 +210,10 @@ def worker_targets(funcs, dialect):
     """Copy only plain data and flat instances whose layouts survive structured clone."""
     import web_ops
     plain = web_ops.ITEMS + web_ops.ARRAYS
+    classes = getattr(dialect, "classes", {})
     def portable(t):
-        return t in plain or (t in dialect.classes and all(
-            slot in plain for k in dialect.kinds(t) for slot in dialect.classes[k]["slots"]))
+        return t in plain or (t in classes and all(
+            slot in plain for k in dialect.kinds(t) for slot in classes[k]["slots"]))
     targets = {}
     for fn in funcs:
         for op, _, *args in fn["code"]:
@@ -221,7 +224,7 @@ def worker_targets(funcs, dialect):
             params = target["types"][:target["params"]]
             if (params[0] in web_ops.ITEMS and target["returns"] in web_ops.ITEMS
                     and all(map(portable, params[1:]))):
-                targets[i] = [j for j, t in enumerate(params[1:]) if t in dialect.classes]
+                targets[i] = [j for j, t in enumerate(params[1:]) if t in classes]
     return targets
 
 
@@ -253,6 +256,8 @@ def emit(program, *, typed=True, npm=None, _worker=None):
             for typ in (*fn["types"], fn["returns"]):
                 if typ not in names:
                     names[typ] = ts_type(web_ops.schema(typ))
+                    if "@" in typ:
+                        public_types[typ] = ts_type(web_ops.schema(typ, dialect.kinds))
     public = program.get("public") if web else len(funcs)
     if type(public) is not int or not program["entry"] < public <= len(funcs):
         raise ValueError("invalid public function count")
@@ -296,6 +301,9 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         ret = returns(names[fn["returns"]])
         lines.extend(["", f"  {prefix}function f{i}(depth{ann('number')}{params}){ret} {{",
                       '    if (depth > 512) throw new Error("CallDepthExceeded");'])
+        tails = tail_sites(fn, i)
+        if tails:
+            lines.append("    restart: for (;;) {")
         for j, typ in enumerate(types[n:], n):
             # The verifier establishes initialization on every path, including
             # across switch cases where TypeScript cannot follow the program counter.
@@ -311,11 +319,20 @@ def emit(program, *, typed=True, npm=None, _worker=None):
             if len(spans) > 1:
                 lines.append(f"        case {start}:")
             for pc in range(start, stop):
-                lines.append(indent + statement(code[pc], pc, types, web, npm, suspended, typed, fn["types"], funcs, targets))
+                if pc in tails:
+                    args = ", ".join(f"r{r}" for r in code[pc][3:])
+                    params = ", ".join(f"r{j}" for j in range(n))
+                    if n:
+                        lines.append(indent + f"[{params}] = [{args}];")
+                    lines.append(indent + "continue restart;")
+                else:
+                    lines.append(indent + statement(code[pc], pc, types, web, npm, suspended, typed, fn["types"], funcs, targets))
             if code[stop-1][0] not in (*BRANCHES, "return"):
                 lines.append(indent + f"pc = {stop}; continue;")
         if len(spans) > 1:
             lines.extend(['        default: throw new Error("InvalidBlock");', "      }", "    }"])
+        if tails:
+            lines.append("    }")
         lines.append("  }")
         if i >= public:
             continue
@@ -331,7 +348,7 @@ def emit(program, *, typed=True, npm=None, _worker=None):
                 kinds = string(dialect.kinds(fn["types"][j]))
                 copies.append(f"      requireKind(r{j}, {kinds});")
             elif web and typ not in ("string", "boolean", "bigint"):
-                shape = string(web_ops.schema(fn["types"][j]))
+                shape = string(web_ops.schema(fn["types"][j], getattr(dialect, "kinds", None)))
                 copies.append(f"      r{j} = checked(r{j}, {shape});")
             else:
                 checks.append(f'typeof r{j} !== "{typ}"')
@@ -342,7 +359,10 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         # Export detached collection snapshots, including arrays inside tuples,
         # options and maps. Freezing the outer array alone leaves class fields mutable.
         if web and result_type not in classes and result_type not in (*web_ops.ITEMS, "void"):
-            result = f"checked({result}, {string(web_ops.schema(result_type))})"
+            shape = web_ops.schema(result_type, getattr(dialect, "kinds", None))
+            result = f"checked({result}, {string(shape)})"
+            if typed and result_type in public_types:
+                result += " as " + public_types[result_type]
         exports.extend([f"    [{name}]: {prefix}function({params}){ret} {{",
                         '      if (' + " || ".join(checks) + ') throw new TypeError("InvalidArguments");',
                         *copies, f"      return {result};", "    },"])

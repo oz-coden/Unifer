@@ -28,6 +28,10 @@ from overloads import groups, normalize
 from taskhost import Task, TaskScope, fixture_host, https_host
 from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
+class TailCall(Exception):
+    """Restart the current direct call after all arguments have been evaluated."""
+
+
 class Returned(Exception):
     pass
 
@@ -250,6 +254,8 @@ class Machine:
         self.context = numeric.context(precision)
         self.coercions = {}
         self.lazy_items = {}
+        self.tail_sites = {}
+        self.loop_types = {}
         self.native = {}
         self.aggregate_types = {}
         self.text_files = TextFiles()
@@ -319,6 +325,8 @@ class Machine:
         checker.finish_arguments()
         self.lazy_items.update({site: typ.item for site, typ in checker.suffix_types.items()
                                 if isinstance(typ, Applied) and typ.name in ("Stream", "Sequence")})
+        from typecheck import mark_tail_calls
+        mark_tail_calls(checker, root)
         analysis = Effects(checker)
         self.effects = analysis.run()
         prepare_constants(self, root, entry)
@@ -643,6 +651,9 @@ class Machine:
         if isinstance(fn, LocalFunction):
             return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
+        target = self.tail_sites.get(id(site))
+        if target is not None and (fn.target or self.functions.get(name)) is target:
+            raise TailCall(target, args)
         if name.startswith("new ") and name[4:] in std.CONSTRUCTORS:
             return std.construct(name[4:], [v for _, v in args])
         if name == "new Random":
@@ -784,6 +795,19 @@ class Machine:
         return env
 
     def invoke(self, f, args, env, *, transfer=None):
+        steps = 0
+        while True:
+            try:
+                return self.invoke_once(f, args, env, transfer)
+            except TailCall as again:
+                if again.args[0] is not f:
+                    raise
+                steps += 1
+                if self.constant and steps > 100000:
+                    raise Unsupported("constant evaluation step limit")
+                args, env, transfer = again.args[1], self.globals.copy(), None
+
+    def invoke_once(self, f, args, env, transfer):
         params = f.get("parameters").all("parameter")
         env = self.parameters(f.parts[1], params, args, env)
         owner = env.get("@owner")
@@ -849,6 +873,22 @@ class Machine:
         finally:
             self.constant = saved
 
+    def loop(self, node, env):
+        if self.constant:
+            raise Unsupported("loop requires a runtime call")
+        states = node.all("loopState")
+        for state in states:
+            self.bind(state, env)
+        keys = [state.parts[1] for state in states]
+        test = node.get("expr")
+        body = node.get("loopBody")
+        updates = body.all("expr")
+        while boolean(self.expr(test, env)):
+            local = env.copy()
+            self.block(body, local)
+            values = [self.expr(expr, local) for expr in updates]
+            env.update(zip(keys, values, strict=True))
+
     def block(self, block, env):
         if plan := self.blocks.get(id(block)):
             return plan.execute(self, env)
@@ -861,6 +901,8 @@ class Machine:
                 env[key] = local
             elif stmt.get("binding") or stmt.get("constant"):
                 self.bind(stmt.get("binding") or stmt.get("constant"), env)
+            elif loop := stmt.get("loopStmt"):
+                self.loop(loop, env)
             elif loop := stmt.get("foreachStmt"):
                 for value in self.iterate(self.expr(loop.get("expr"), env)):
                     if loop.get("type"):

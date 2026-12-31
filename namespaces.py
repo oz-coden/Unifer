@@ -171,7 +171,14 @@ def bind(project, root, vm):
             local = local.union(a.parts[1] for a in n.get("parameters").all("parameter"))
         elif k == "lambda":
             local = local.union([p[0]] if p[0] != "(" else [a.parts[-1] for a in n.all("lambdaArg")])
-        elif k == "block":
+        elif k == "loopStmt":
+            for state in n.all("loopState"):
+                walk(state, local, params, k)
+                local.add(state.parts[1])
+            walk(n.get("expr"), local, params, k)
+            walk(n.get("loopBody"), local, params, k)
+            return
+        elif k in ("block", "loopBody"):
             local = set(local)
             for stmt in n.all("statement"):
                 if f := stmt.get("function"):
@@ -182,6 +189,8 @@ def bind(project, root, vm):
                         local.update(x.parts[0] for x in unpack.all("slot"))
                     else:
                         local.add(b.parts[slot(b)])
+            for expr in n.all("expr"):
+                walk(expr, local, params, k)
             return
         for c in p:
             if not isinstance(c, Node):

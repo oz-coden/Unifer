@@ -1,5 +1,5 @@
 program = { declaration } ;
-declaration = { DOC } [ access ] ( constant | classDecl | enumDecl | alias | function | operatorDecl ) ;
+declaration = { DOC } [ access ] ( constant | classDecl | enumDecl | alias | [ "tailrec" ] function | operatorDecl ) ;
 access = "public" | "protected" | "private" | "internal" | "package" ;
 alias = "distinct" "type" ID "=" type { condition } ";" | "type" ID "=" type ";" ;
 classDecl = classHead ID [ typeParams ] [ primary ] [ "extends" namedType [ arguments ] ] [ interfaces ] [ permits ] "{" { member } "}" ;
@@ -35,7 +35,10 @@ condition = "where" expr ;
 
 block = "{" { statement } "}" ;
 constant = "const" ( type | "auto" ) ID "=" expr { condition } ";" ;
-statement = { DOC } ( function | constant ) | binding | "return" [ expr ] ";" | "this" "." ID "=" expr ";" | "_" "=" expr ";" | expr ";" | foreachStmt ;
+statement = { DOC } ( function | constant ) | binding | "return" [ expr ] ";" | "this" "." ID "=" expr ";" | "_" "=" expr ";" | expr ";" | foreachStmt | loopStmt ;
+loopStmt = "loop" "(" loopState { "," loopState } ")" "while" "(" expr ")" "{" loopBody "}" ;
+loopState = ( "auto" | type ) ID "=" expr ;
+loopBody = { statement } "continue" "(" expr { "," expr } ")" ";" ;
 binding = ( "auto" ( ID | unpack ) | type ID ) "=" expr { condition } ";" ;
 unpack = "(" slot "," slot { "," slot } ")" ;
 slot = ID | "_" ;

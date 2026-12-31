@@ -8,7 +8,7 @@ FORMAT = "unifer.scalar/1"
 ARITH = {"+": "add", "-": "sub", "*": "mul", "//": "div", "%": "mod"}
 COMPARE = {"<": "<", "<=": "<=", ">": ">", ">=": ">=", "==": "==", "!=": "!=",
            "===": "==", "!==": "!="}
-BRANCHES = ("jump", "if_true", "if_false")
+BRANCHES = ("jump", "if_true", "if_false", "loop_back")
 
 
 def require(test, reason):
@@ -45,12 +45,15 @@ def check_body(fn, funcs, extension):
 
     code, types = fn.get("code"), fn["types"]
     require(isinstance(code, list) and code, "body")
+    require(isinstance(code[-1], list) and code[-1] and code[-1][0] == "return", "missing return")
     incoming = {0: (1 << fn["params"]) - 1}
+    initialized = []
     for pc, ins in enumerate(code):
         require(isinstance(ins, list) and len(ins) >= 2 and type(ins[0]) is str, "instruction")
         op, dst, *args = ins
         require(pc in incoming, "unreachable instruction")
         ready = incoming.pop(pc)
+        initialized.append(ready)
 
         def read(r):
             require(index(r, len(types)) and (ready >> r) & 1, "uninitialized register")
@@ -60,6 +63,11 @@ def check_body(fn, funcs, extension):
         if op == "return":
             require(not args and pc == len(code)-1, "return position")
             require(accepts(fn["returns"], "void" if dst is None else read(dst)), "return type")
+            continue
+        if op == "loop_back":
+            # Back edges must preserve every initialization proved on entry.
+            require(not args and index(dst, pc) and initialized[dst] & ready == initialized[dst],
+                    "loop target")
             continue
         if op in BRANCHES:
             require(index(dst, len(code)) and dst > pc, "branch target")
@@ -108,6 +116,29 @@ def check_body(fn, funcs, extension):
             incoming[edge] = incoming.get(edge, ready) & ready
 
 
+def tail_sites(fn, index):
+    """A self-call is terminal if only unconditional moves lead to its return."""
+    code = fn["code"]
+    sites = set()
+    for pc, ins in enumerate(code):
+        if ins[0] != "call" or ins[2] != index:
+            continue
+        result = ins[1]
+        cursor = pc + 1
+        while True:
+            op, dst, *args = code[cursor]
+            if op == "jump":
+                cursor = dst
+            elif op == "copy" and args[0] == result:
+                result = dst
+                cursor += 1
+            else:
+                if op == "return" and dst == result:
+                    sites.add(pc)
+                break
+    return sites
+
+
 def signature(i, fn):
     params = "".join(f", mpz_srcptr a{j}" for j in range(fn["params"]))
     return f"void f{i}(unsigned depth, mpz_ptr out{params})"
@@ -127,7 +158,7 @@ def instruction(ins, types):
     if op == "call":
         params = "".join(f", r[{j}]" for j in args[1:])
         return f"f{args[0]}(depth + 1, {d}{params});"
-    if op == "jump":
+    if op in ("jump", "loop_back"):
         return f"goto L{dst};"
     x = f"r[{args[0]}]"
     if op in ("if_false", "if_true"):
@@ -158,7 +189,11 @@ def emit(program):
     lines.extend(signature(i, fn) + ";" for i, fn in enumerate(funcs))
     for i, fn in enumerate(funcs):
         labels = {ins[1] for ins in fn["code"] if ins[0] in BRANCHES}
-        n = max(1, len(fn["types"]))
+        tails = tail_sites(fn, i)
+        if tails:
+            labels.add(0)
+        scratch = len(fn["types"])
+        n = max(1, scratch + (fn["params"] if tails else 0))
         lines.extend([signature(i, fn) + " {",
                       '    if (depth > 512) fail("CallDepthExceeded");',
                       f'    mpz_t *r = calloc({n}, sizeof *r);',
@@ -169,7 +204,14 @@ def emit(program):
         for pc, ins in enumerate(fn["code"]):
             if pc in labels:
                 lines.append(f"L{pc}:")
-            lines.append("    " + instruction(ins, fn["types"]))
+            if pc in tails:
+                for j, r in enumerate(ins[3:]):
+                    lines.append(f"    mpz_set(r[{scratch+j}], r[{r}]);")
+                for j in range(fn["params"]):
+                    lines.append(f"    mpz_swap(r[{j}], r[{scratch+j}]);")
+                lines.append("    goto L0;")
+            else:
+                lines.append("    " + instruction(ins, fn["types"]))
         lines.extend([f"    for (size_t j = 0; j < {n}; ++j) mpz_clear(r[j]);", "    free(r);", "}"])
     lines.append(f'int main(void) {{ f{program["entry"]}(0, NULL); return 0; }}')
     return "\n".join(lines)

@@ -1,0 +1,14 @@
+tailrec int sumTo(int n, int acc) =
+    n == 0 ? acc : sumTo(n - 1, acc + n);
+
+int iterativeSum(int n) {
+    loop (int i = 1, int total = 0) while (i <= n) {
+        continue(i + 1, total + i);
+    }
+    return total;
+}
+
+void main() {
+    println(sumTo(10000, 0));
+    println(iterativeSum(10000));
+}

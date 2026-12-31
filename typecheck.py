@@ -120,6 +120,22 @@ def has_callback(typ):
     return False
 
 
+def refine_evidence(left, right):
+    """Fill holes such as Option<?> and forget unequal inferred array lengths.
+    The later require() pass checks all original arguments against this type.
+    """
+    if left is None:
+        return right
+    if isinstance(left, Nominal) and isinstance(right, Nominal) and left.name == right.name:
+        return Nominal(left.name, tuple(map(refine_evidence, left.args, right.args)))
+    if isinstance(left, Applied) and isinstance(right, Applied) and left.name == right.name:
+        return Applied(left.name, refine_evidence(left.item, right.item),
+                       left.length if left.length == right.length else None)
+    if isinstance(left, Product) and isinstance(right, Product) and len(left.fields) == len(right.fields):
+        return Product(tuple(map(refine_evidence, left.fields, right.fields)), left.labels)
+    return left
+
+
 def callable_origins(declared, actual, *, merge=False):
     """Keep the declared type. Copy origins on binding, union them on updates."""
     def nested(d, a):
@@ -885,6 +901,31 @@ class Checker:
                 self.function(fn, env)
             elif binding := stmt.get("binding") or stmt.get("constant"):
                 self.binding(binding, env, names)
+            elif loop := stmt.get("loopStmt"):
+                states = loop.all("loopState")
+                for state in states:
+                    self.binding(state, env, names)
+                    key = state.parts[1]
+                    if key == "_":
+                        self.fail(state, "loop state must have a name")
+                    typ = env[key]
+                    if isinstance(typ, Applied) and typ.name == "array":
+                        length = getattr(typename(state.get("type")), "length", None) if state.get("type") else None
+                        env[key] = typ = Applied("array", typ.item, length)
+                    if typ is None or has_callback(typ) or "?" in str(typ):
+                        self.fail(state, "loop state requires a concrete data type")
+                    self.vm.loop_types[id(state)] = typ
+                self.condition(loop, env)
+                body = loop.get("loopBody")
+                local = env.copy()
+                if self.block(body, local, result):
+                    self.fail(body, "loop body must reach continue")
+                updates = body.all("expr")
+                if len(updates) != len(states):
+                    self.fail(body, "continue must provide every loop state")
+                for state, expr in zip(states, updates):
+                    want = env[state.parts[1]]
+                    self.require(expr, want, self.infer(expr, local, want))
             elif loop := stmt.get("foreachStmt"):
                 seq = self.infer(loop.get("expr"), env)
                 if isinstance(seq, Applied) and seq.name == "Sequence":
@@ -1053,11 +1094,13 @@ class Checker:
         return Signature(tuple(inputs), output, node)
 
     def solve_arguments(self, node, pairs, variables, mapping):
-        # Bind T from ordinary arguments before asking new(...) to fill any gaps.
+        # Gather independent evidence for each inferred variable. Explicit
+        # arguments, including fixed lengths, remain binding throughout.
+        inferred = set(variables) - mapping.keys()
         for pattern, actual in sorted(pairs, key=lambda pair: isinstance(pair[1], PendingNew)):
-            self.solve(node, pattern, actual, variables, mapping)
+            self.solve(node, pattern, actual, variables, mapping, inferred)
 
-    def solve(self, node, pattern, actual, variables, mapping):
+    def solve(self, node, pattern, actual, variables, mapping, inferred=()):
         if isinstance(actual, PendingNew):
             # A formal Box<T> supplies the class even when T is not yet known.
             unknown = {k: None for k in variables if k not in mapping}
@@ -1069,6 +1112,8 @@ class Checker:
             return
         if pattern in variables:
             if pattern in mapping:
+                if pattern in inferred:
+                    mapping[pattern] = refine_evidence(mapping[pattern], actual)
                 mapping[pattern] = callable_origins(mapping[pattern], actual, merge=True)
             else:
                 mapping[pattern] = actual
@@ -1076,16 +1121,16 @@ class Checker:
             projected = self.as_base(actual, pattern.name)
             if isinstance(projected, Nominal):
                 for a, b in zip(pattern.args, projected.args):
-                    self.solve(node, a, b, variables, mapping)
+                    self.solve(node, a, b, variables, mapping, inferred)
         elif isinstance(pattern, Applied) and isinstance(actual, Applied):
-            self.solve(node, pattern.item, actual.item, variables, mapping)
+            self.solve(node, pattern.item, actual.item, variables, mapping, inferred)
         elif isinstance(pattern, Product) and isinstance(actual, Product):
             for a, b in zip(pattern.fields, actual.fields):
-                self.solve(node, a, b, variables, mapping)
+                self.solve(node, a, b, variables, mapping, inferred)
         elif isinstance(pattern, Signature) and isinstance(actual, Signature):
             for a, b in zip(pattern.inputs, actual.inputs):
-                self.solve(node, a, b, variables, mapping)
-            self.solve(node, pattern.output, actual.output, variables, mapping)
+                self.solve(node, a, b, variables, mapping, inferred)
+            self.solve(node, pattern.output, actual.output, variables, mapping, inferred)
 
     def specialize(self, node, fn, args, env, explicit, outer=None):
         tp = fn.get("typeParams")
@@ -2143,3 +2188,53 @@ class Checker:
                         self.overflow_checks.add(id(node))
             return left
         return None
+
+
+def mark_tail_calls(checker, root):
+    """Only direct self calls with no outstanding conversion, handler or postcondition."""
+    vm = checker.vm
+
+    def walk(node):
+        yield node
+        for child in node.parts:
+            if isinstance(child, Node):
+                yield from walk(child)
+
+    def tail(node):
+        if node is None:
+            return
+        if id(node) in vm.coercions and vm.coercions[id(node)] != checker.expr_types.get(id(node)):
+            return
+        if node.kind == "conditional" and len(node.parts) > 1:
+            for branch in node.all("expr"):
+                yield from tail(branch)
+        elif node.kind == "matchExpr":
+            for arm in node.all("arm"):
+                yield from tail(arm.get("expr"))
+        elif node.kind == "group" and len(node.all("expr")) == 1:
+            yield from tail(node.get("expr"))
+        elif node.kind == "postfix" and len(node.parts) == 2 and node.get("arguments"):
+            yield node.get("arguments")
+        elif node.kind == "genericCall":
+            yield node
+        elif len(node.parts) == 1 and isinstance(node.parts[0], Node):
+            yield from tail(node.parts[0])
+
+    for decl in root.parts:
+        fn = decl.get("function")
+        if not fn:
+            continue
+        required = "tailrec" in decl.parts
+        post = any("return" in c.words() for c in fn.get("contracts").all("contract"))
+        direct = {id(site) for site in walk(fn) if checker.calls.get(id(site), (None,))[0] is fn}
+        sites = set()
+        if direct and not post:
+            block = fn.get("block")
+            results = [s.get("expr") for s in block.all("statement") if s.parts[0] == "return"] if block else [fn.get("expr")]
+            for result in results:
+                for site in tail(result):
+                    if id(site) in direct and all(expr for _, (expr, _) in checker.calls[id(site)][1]):
+                        sites.add(id(site))
+        if required and (not sites or direct != sites):
+            checker.fail(fn, "tailrec requires direct tail calls without pending work")
+        vm.tail_sites.update(dict.fromkeys(sites, fn))

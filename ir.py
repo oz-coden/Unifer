@@ -508,6 +508,8 @@ class Block:
                 env[stmt.name] = fn
             elif stmt.op == "bind":
                 vm.bind(stmt.data, env)
+            elif stmt.op == "loop":
+                vm.loop(stmt.data, env)
             elif stmt.op == "foreach":
                 typ, body = stmt.data
                 for item in vm.iterate(stmt.expr.execute(vm, env)):
@@ -562,6 +564,8 @@ def lower_block(node, scope, plans, vm, delegations, summaries):
             else:
                 name = binding.parts[binding.parts.index("=")-1]
                 code.append(Statement("let", at, name, plans[id(binding.get("expr"))]))
+        elif loop := stmt.get("loopStmt"):
+            code.append(Statement("loop", at, data=loop))
         elif loop := stmt.get("foreachStmt"):
             typ = typename(loop.get("type")) if loop.get("type") else None
             code.append(Statement("foreach", at, loop.parts[3], plans[id(loop.get("expr"))],
@@ -605,7 +609,7 @@ def compile_program(checker, root, entry=None):
                 children(bridge, scope)
         else:
             children(node, scope)
-            if node.kind == "block":
+            if node.kind in ("block", "loopBody"):
                 pending_blocks.append((node, scope))
 
     def children(node, scope):

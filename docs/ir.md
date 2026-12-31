@@ -159,10 +159,16 @@ cc -std=c99 -O2 scalar.c -lgmp -o scalar
 
 ### 対応範囲
 
-- int と bool の引数、ローカル変数、戻り値、void 関数、引数なしの void main。直接呼び出しと再帰、println、三項演算子、短絡評価、連鎖比較に対応します。
+- int と bool の引数、ローカル変数、戻り値、void 関数、引数なしの void main。直接呼び出しと再帰、loop、println、三項演算子、短絡評価、連鎖比較に対応します。
 - 整数の符号、加減乗算、ユークリッド除法と剰余、比較、真偽値の否定と等価比較に対応します。整数は GMP の多倍長表現を使い、負の除数でも余りを非負に保ちます。
 - 分数を返す除算、実数、文字列、クラス、コレクション、高階関数、契約、汎用型、foreach、try などを含む命令列は出力できません。型や命令が未対応の場合は変換をエラーで終了します。
-- 呼び出し引数は最大128個、main からの呼び出しの深さは最大512です。ゼロ除算と深さの超過は実行時に標準エラーへ報告して異常終了します。現段階ではソース位置を含む実行時診断や例外捕捉には対応していません。
+- 呼び出し引数は最大128個、main からの呼び出しの深さは最大512です。直接の末尾再帰で再利用するフレームは深さに加算しません。ゼロ除算と深さの超過は実行時に標準エラーへ報告して異常終了します。現段階ではソース位置を含む実行時診断や例外捕捉には対応していません。
+
+### 反復への変換
+
+loop は条件判定、終了先への前方分岐、本体、状態の同時更新、条件判定への `loop_back` で表します。後方移動先で初期化済みと見なすレジスタは、戻る時点でもすべて初期化されている必要があります。Web 変換ではループ中に遅延評価の参照が残る場合に制限があります。
+
+自己呼び出しからコピーと無条件の前方分岐だけを経て同じ結果を返す場合、C99 と Web の生成器は次の引数を確定してから関数先頭へ戻ります。C99 では一時レジスタを経由して GMP の値を交換します。事後条件の検査など、呼び出し後に処理が残る場合は通常の呼び出しを使います。
 
 ### JSON 形式
 
@@ -172,12 +178,13 @@ cc -std=c99 -O2 scalar.c -lgmp -o scalar
 |---|---|
 | `["const", 1, "42"]` | レジスタ1に整数42を設定。整数は10進文字列、真偽値は "0" または "1" |
 | `["+", 2, 0, 1]` | レジスタ0と1の和をレジスタ2へ格納 |
+| `["loop_back", 2]` | 反復のため、現在位置より前の命令2へ移動 |
 | `["if_false", 8, 3]` | レジスタ3が偽なら命令8へ移動 |
 | `["call", 4, 1, 2]` | レジスタ2を引数に関数1を呼び、結果をレジスタ4へ格納 |
 | `["print", 4]` | レジスタ4を改行付きで出力 |
 | `["return", null]` | void 関数から戻る。値を返す場合は null の位置にレジスタ番号を指定 |
 
-出力時と C への変換時に、形式、命令、型、呼び出し先、前方分岐、全経路でのレジスタ初期化を検査します。生成する C の識別子は数値から構築します。検査はプログラムの実行時間や消費メモリの上限を保証しません。
+出力時と C への変換時に、形式、命令、型、呼び出し先、前方分岐と反復先、全経路でのレジスタ初期化を検査します。生成する C の識別子は数値から構築します。検査はプログラムの実行時間や消費メモリの上限を保証しません。
 
 ## Web 向けの変換
 
@@ -254,12 +261,21 @@ u.last("猫🐾");                  // "🐾"
 
 - 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、replaceFirst、replaceRange、padStart、padEnd、repeat、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
 - [入力と配列の例](../examples/web_inputs.uf)では Option の map、flatMap、filter、isSome、isNone、orElse と toIntOrNone を使えます。Web IR では型が確定した Option のコールバックを検査し、Some のときだけ実行します。
-- 基本要素型の配列には get、first、last、zip、unzip、chunked、windowed を使えます。toString と整数の gcd、lcm、factorial、floor、ceil、round にも対応します。Result、Json、Random、有理数変換、average、print、readLine、readInt はインタプリタで使用してください。
+- 基本要素型の配列には get、first、last、zip、unzip、chunked、windowed を使えます。toString と整数の gcd、lcm、factorial、floor、ceil、round にも対応します。Random、有理数変換、average、print、readLine、readInt はインタプリタで使用してください。
 - [配列の基本操作](values.md#配列の基本操作)は Web IR で `array.updatedAll` などの命令になります。分岐の結果の要素型が確定していれば、空の配列リテラル `[]` もその型で変換します。
 - 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
 - [並べ替え、重複除去、集計](values.md#並べ替え重複除去集計)に対応します。Web の数値集計は int を使います。Map のキー、groupBy の要素とキーは int、bool、String が対象です。Map の値と Option の中身にはこれらの型の配列も使えます。グループ一覧などの2次元配列は `Array<Array<int>>`、`Array<Array<bool>>`、`Array<Array<String>>` に対応します。
 - Range の JavaScript 表現は `{start, stop, step}` です。各値は bigint で、stop は範囲に含まず、step は 0 以外です。生成 HTML の入力欄では Unifer の範囲式に合わせ、終点を含む `[始点, 終点, 歩幅]` を指定します。
-- 固定長の配列引数、実数は Web 変換の対象外です。クラス宣言を含まないプログラムの契約付き関数も現時点では変換できません。
+- クラスの配列、入れ子のクラス配列、Option に入ったインスタンスは、モジュールが保持する型情報を使って検査します。たとえば `Array<Box<int>>` には同じモジュールが生成した該当型の値を渡してください。同じフィールドを持つ JavaScript のオブジェクトは拒否されます。
+- foreach は基本型の配列、Range、有限の Sequence で使えます。Web では本体に単純な束縛、式文、値の破棄を記述できます。
+- 固定長の配列引数、実数は Web 変換の対象外です。トップレベルの事前条件と事後条件は、変換可能な式ならクラス宣言がなくても検査します。
+
+### Web での JSON と Result
+
+[得点の例](../examples/web_scores.uf)で parseJson、toJson、Result の分岐を試せます。生成モジュールは JSON の整数を bigint として読み、整数と小数を区別します。重複キー、対応のないサロゲート、構文エラーは `Err(InvalidJson)` になります。Json は get、at、asArray、asString、asBool、asInt、isNull に対応します。小数部を持つ値を asInt で取得すると None を返します。asRat は対象外です。
+
+Result はエラー型が String で、成功型が int、bool、String、Json またはその一次元配列の場合に対応します。isOk、isErr、map、flatMap、String を返す mapError、orElse、ガードなしの Ok と Err による match が使えます。toJson はこれらの成功型、基本型の二次元配列、Web で扱える文字列キーの Map などを受け取ります。
+
 
 Web 向けの直接変換と `--emit-web-ir-json` は `unifer.web/1` を使用します。スカラー IR と命令の検証を共有し、Web 固有の型、メソッドの引数、コールバックの署名も検査します。functions の先頭 public 個が公開関数です。後続の関数にはラムダ本体を格納し、外側のスコープから参照する値を通常の引数に続けて渡します。C99 向けには従来どおり `--emit-ir-json` で `unifer.scalar/1` を生成してください。
 
@@ -353,7 +369,7 @@ u.finalScore([42n, 75n, 95n]);  // 95n
 - 変換時に型検査で確定した型引数を使います。`wrap(value)` のような推論と `wrap<String>(value)` のような明示指定に対応します。Web IR では `@Box<int>` と `@Box<String>` に別々のフィールド型と継承関係を記録します。継承の各段階で型変数を置き換え、到達可能な実装が揃ってから呼び出し先の網羅性を検査します。
 - ジェネリック関数は必要な組み合わせごとに内部関数を生成します。引数の渡し方やコールバックが同じなら生成した関数を再利用し、ラムダが捕捉した値は毎回渡します。[generics.uf](../examples/generics.uf) の apply、twice、last と位置引数の部分適用も試せます。
 - JavaScript や TypeScript に公開する入口は、型引数のないトップレベル関数です。たとえば `Box<int> intBox(int value) = wrap(value);` を定義すると、生成先から `intBox` を呼び出せます。生成後に任意の型で `wrap<T>` を呼び出すことはできません。
-- 型引数と演算は Web IR が扱える範囲に限ります。`Box<Array<int>>` は扱えますが、クラスの配列や実数、任意の関数値を引数とする外部 API、部分適用したコンストラクタ、再帰的なコンストラクタ、例外処理は対象外です。
+- 型引数と演算は Web IR が扱える範囲に限ります。`Box<Array<int>>` は扱えますが、実数、任意の関数値を引数とする外部 API、部分適用したコンストラクタ、再帰的なコンストラクタ、例外処理は対象外です。
 
 Web IR は検査済みのプログラムを移すための形式です。外部から入手した IR や生成コードは、実行前に内容を確認してください。
 

@@ -1,0 +1,38 @@
+class Player(public String name, public int score) {}
+
+Array<Player> team(int score) =
+    [new Player("A", 10), new Player("B", score)];
+
+Array<String> ranking(Array<Player> players) =
+    players.sortedByDescending(p => p.score).map(p => p.name);
+
+int points(Json doc) =
+    doc.get("score").flatMap(v => v.asInt()).orElse(0);
+
+Result<int, String> readScore(String text) =
+    parseJson(text).map(points);
+
+String report(String text) = match (readScore(text)) {
+    Ok(n) => $"Score: {n}",
+    Err(reason) => reason
+};
+
+int sumScores(Array<int> scores) {
+    loop (auto i = 0, auto total = 0) while (i < scores.length()) {
+        continue(i + 1, total + scores[i]);
+    }
+    return total;
+}
+
+tailrec int sumTo(int n, int acc) =
+    n <= 0 ? acc : sumTo(n - 1, acc + n);
+
+void main() {
+    auto score = readScore("{\"score\": 30}").orElse(0);
+    auto players = team(score);
+    println(ranking(players));
+    println(sumScores(players.map(p => p.score)));
+    println(sumTo(10000, 0));
+    println(readScore("bad").isErr());
+    println(toJson([10, score]).orElse("[]"));
+}

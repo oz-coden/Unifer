@@ -6,6 +6,18 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 反復と Web 変換を試す
+
+```sh
+python3 unifer.py examples/loops.uf
+python3 unifer.py --run-js examples/web_scores.uf
+python3 unifer.py --emit-html examples/web_scores.uf > scores.html
+```
+
+[反復の例](examples/loops.uf)では、直接の末尾再帰と複数の状態を受け渡す loop で、1 から 10,000 までの和を計算します。どちらも 50005000 を出力します。
+
+[得点の例](examples/web_scores.uf)では、JSON を読み込み、クラスの配列を得点順に並べ替えます。生成した HTML で report を選択し、`{"score": 42}` と入力すると `Score: 42` を返します。壊れた JSON は `InvalidJson`、得点がない場合や整数でない場合は、この例で指定した既定値の 0 になります。JavaScript の直接実行には Node.js を使用します。
+
 ## 遅延列と並列処理を試す
 
 ```sh
