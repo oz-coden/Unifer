@@ -102,6 +102,42 @@ def substitute(typ, bindings):
     return bindings.get(typ, typ)
 
 
+def has_callback(typ):
+    if isinstance(typ, Signature):
+        return True
+    if isinstance(typ, Applied):
+        return has_callback(typ.item)
+    if isinstance(typ, Product):
+        return any(map(has_callback, typ.fields))
+    if isinstance(typ, Nominal):
+        return any(map(has_callback, typ.args))
+    return False
+
+
+def callable_origins(declared, actual, *, merge=False):
+    """Keep the declared type. Copy origins on binding, union them on updates."""
+    def nested(d, a):
+        return callable_origins(d, a, merge=merge)
+
+    if isinstance(declared, Signature) and isinstance(actual, Signature):
+        if not merge or (declared.target is not None and declared.target is actual.target):
+            return Signature(declared.inputs, declared.output, actual.target, actual.alternatives)
+        # An unknown arm must not disappear behind a statically known callback.
+        choices = ()
+        if declared.targets() and actual.targets():
+            choices = tuple({id(fn): fn for fn in declared.targets() + actual.targets()}.values())
+        return Signature(declared.inputs, declared.output, alternatives=choices)
+    if isinstance(declared, Applied) and isinstance(actual, Applied) and declared.name == actual.name:
+        length = declared.length if merge else actual.length
+        return Applied(declared.name, nested(declared.item, actual.item), length)
+    if isinstance(declared, Product) and isinstance(actual, Product):
+        if len(declared.fields) == len(actual.fields):
+            return Product(tuple(map(nested, declared.fields, actual.fields)), declared.labels)
+    if isinstance(declared, Nominal) and isinstance(actual, Nominal) and declared.name == actual.name:
+        return Nominal(declared.name, tuple(map(nested, declared.args, actual.args)))
+    return declared
+
+
 def signature(fn):
     params = fn.get("parameters").all("parameter")
     return Signature(tuple(typename(p.get("type")) for p in params), typename(fn.get("type")), fn)
@@ -320,11 +356,8 @@ class Checker:
         else:
             self.fail(node, f"incompatible branches: {left} and {right}")
         # Structural equality of function types does not prove identical effects.
-        if isinstance(common, Signature) and not (left.target and left.target is right.target):
-            choices = ()
-            if left.targets() and right.targets():
-                choices = tuple({id(fn): fn for fn in left.targets() + right.targets()}.values())
-            return Signature(common.inputs, common.output, alternatives=choices)
+        if isinstance(common, Signature):
+            return callable_origins(common, right if common is left else left, merge=True)
         if isinstance(common, Nominal):
             left = self.as_base(left, common.name)
             right = self.as_base(right, common.name)
@@ -409,6 +442,16 @@ class Checker:
         for decl in root.parts:
             if c := decl.get("constant") or decl.get("binding"):
                 self.binding(c, self.globals, names)
+        for name, alias in self.vm.aliases.items():
+            seen = {name}
+            typ = typename(alias.get("type"))
+            current = typ
+            while current in self.vm.aliases:
+                if current in seen:
+                    self.fail(alias, f"cyclic distinct type {name}")
+                seen.add(current)
+                current = typename(self.vm.aliases[current].get("type"))
+            self.conditions(alias, {**self.globals, "value": typ})
         for group in self.vm.groups.values():
             for fn in group:
                 self.function(fn, self.globals)
@@ -623,11 +666,7 @@ class Checker:
                 if isinstance(typ, Signature) and unwrap(expr).kind == "lambda":
                     got = self.lambda_type(unwrap(expr), env, typ.inputs)
                 self.require(expr, typ, got)
-                if isinstance(typ, Signature) and isinstance(got, Signature):
-                    typ = Signature(typ.inputs, typ.output, got.target, got.alternatives)
-                if isinstance(typ, Applied) and typ.name == "array" and isinstance(got, Applied):
-                    typ = Applied("array", typ.item, got.length)
-                got = typ
+                got = callable_origins(typ, got)
             items = [got]
         for key, typ in zip(keys, items):
             if key == "_":
@@ -854,7 +893,10 @@ class Checker:
         if actual is None:
             return
         if pattern in variables:
-            mapping.setdefault(pattern, actual)
+            if pattern in mapping:
+                mapping[pattern] = callable_origins(mapping[pattern], actual, merge=True)
+            else:
+                mapping[pattern] = actual
         elif isinstance(pattern, Nominal):
             projected = self.as_base(actual, pattern.name)
             if isinstance(projected, Nominal):
@@ -1088,6 +1130,11 @@ class Checker:
         method = native_methods(receiver).get(key)
         if method:
             self.native_call(node, key, args, method[0])
+            if key in ("put", "add") and has_callback(receiver):
+                incoming = Nominal(receiver.name, tuple(pair[1] for _, pair in args))
+                return callable_origins(receiver, incoming, merge=True)
+            if key == "union" and has_callback(receiver):
+                return callable_origins(receiver, args[0][1][1], merge=True)
             return method[1]
         outer = {}
         if base(receiver) in self.classes and key in self.classes[base(receiver)].methods:
@@ -1110,6 +1157,19 @@ class Checker:
                 if method is fn:
                     self.package_access(node, origin, visibility)
             self.remember(self.vm.objects.selected_methods, node, fn)
+            if isinstance(receiver, Nominal) and has_callback(receiver):
+                # A method may return an argument in place of a stored callback.
+                mapping = self.bindings(receiver)
+                symbolic = self.instance(receiver.name, {v: v for v in mapping})
+                declared = self.owner_bindings(symbolic, owner)
+                params = fn.get("parameters").all("parameter")
+                supplied = self.vm.bind_args(key, [p.parts[1] for p in params], args)
+                for param in params:
+                    if param.parts[1] in supplied:
+                        pattern = substitute(typename(param.get("type")), declared)
+                        actual = supplied[param.parts[1]][1]
+                        self.solve(node, pattern, actual, tuple(mapping), mapping)
+                receiver = self.instance(receiver.name, mapping)
             outer = self.owner_bindings(receiver, owner)
         elif len(self.vm.groups.get(key, ())) > 1:
             if receiver is not None:
@@ -1256,7 +1316,14 @@ class Checker:
                                 self.observe_member(update, value)
                             typ = self.field(update, value, update.parts[0])
                             expr = update.get("expr")
-                            self.require(expr, typ, self.infer(expr, env, typ))
+                            actual = self.infer(expr, env, typ)
+                            self.require(expr, typ, actual)
+                            if isinstance(value, Nominal) and has_callback(value):
+                                mapping = self.bindings(value)
+                                symbolic = self.instance(value.name, {v: v for v in mapping})
+                                pattern = self.field(update, symbolic, update.parts[0])
+                                self.solve(update, pattern, actual, tuple(mapping), mapping)
+                                value = self.instance(value.name, mapping)
                 else:
                     if member.get("genericCall"):
                         self.fail(member, "explicit type arguments require a free function call")

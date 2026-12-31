@@ -154,6 +154,8 @@ def bind(project, root, vm):
             if parent != "pattern" or len(p) > 1 or "::" in p[0]:
                 p[0] = resolve(p[0], n, ())
                 project.require(p[0], n.offset)
+        elif k == "alias" and p[0] == "distinct":
+            local = local.union({"value"})
         elif k == "classDecl":
             keys = set()
             if primary := n.get("primary"):

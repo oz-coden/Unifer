@@ -13,7 +13,7 @@ from packages import PackageError, command
 from modules import Project, ModuleError, SYNTAX
 from grammar.parser import Node, check, location
 
-from typecheck import ARRAY_OPS, Checker, Product, StaticError, typename
+from typecheck import ARRAY_OPS, NUMERIC, Checker, Product, StaticError, typename
 from effects import Effects
 from declarations import expand_aliases, prepare_constants
 from overloads import groups, normalize
@@ -22,6 +22,19 @@ from objects import Fault, Instance, Method, Objects, Super, Unsupported
 
 class Returned(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Distinct:
+    """A checked value and its fully qualified Unifer type name."""
+    name: str
+    value: object
+
+
+def underlying(value):
+    while isinstance(value, Distinct):
+        value = value.value
+    return value
 
 
 @dataclass
@@ -69,6 +82,7 @@ HOLE = object()
 
 
 def display(x):
+    x = underlying(x)
     if isinstance(x, Collection):
         def show(v):
             return repr(v) if isinstance(v, str) else display(v)
@@ -127,6 +141,11 @@ def boolean(x):
 
 
 def equal(a, b, strict=False):
+    if isinstance(a, Distinct) or isinstance(b, Distinct):
+        if not strict:
+            return equal(underlying(a), underlying(b))
+        return (isinstance(a, Distinct) and isinstance(b, Distinct)
+                and a.name == b.name and equal(a.value, b.value, True))
     # Python bool is an int subclass. Keep it distinct at every nesting level.
     if type(a) is not type(b):
         return not strict and type(a) in (int, Fraction) and type(b) in (int, Fraction) and a == b
@@ -252,11 +271,17 @@ class Machine:
             elif item.kind == "enumDecl":
                 self.declare_enum(item)
             elif item.kind == "alias" and item.parts[0] == "distinct":
-                self.aliases[item.parts[2]] = item
+                name = item.parts[2]
+                if name in self.aliases or name in NUMERIC | {"bool", "String", "Array", "Task", "Running", "Failure", "Self"}:
+                    raise StaticError(f"conflicting distinct type {name}")
+                self.aliases[name] = item
             elif item.kind not in ("binding", "constant", "alias"):
                 raise Unsupported(item.kind)
         self.groups = groups(functions, self.objects.decls)
         self.functions = {name: group[0] for name, group in self.groups.items()}
+        duplicates = self.aliases.keys() & (self.functions.keys() | self.enums.keys() | self.objects.decls.keys())
+        if duplicates:
+            raise StaticError(f"conflicting distinct type {min(duplicates)}")
         collisions = self.tags.keys() & (self.functions.keys() | self.aliases.keys())
         if collisions:
             raise Unsupported(f"conflicting enum case: {min(collisions)}")
@@ -486,8 +511,10 @@ class Machine:
         if name in self.aliases:
             if len(values) != 1:
                 raise Unsupported(f"{name} requires one argument")
-            self.conditions(self.aliases[name], dict(self.globals, value=values[0]))
-            return values[0]
+            alias = self.aliases[name]
+            value = self.label_tuple(values[0], typename(alias.get("type")))
+            self.conditions(alias, dict(self.globals, value=value))
+            return Distinct(name, value)
         if name in FILES:
             if self.constant or self.native.get(id(site)) != name:
                 raise Unsupported("file operations require a direct runtime call")
@@ -503,6 +530,8 @@ class Machine:
             return None
         builtins = {"String.format": format_string, "abs": abs, "int": int, "min": min, "max": max}
         if name in builtins:
+            if name == "int":
+                values[0] = underlying(values[0])
             if name != "String.format" and any(type(v) is bool for v in values):
                 raise Unsupported("bool cannot be used as a number")
             if name in ("min", "max") and len(values) == 1:
