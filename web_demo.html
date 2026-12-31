@@ -226,7 +226,7 @@ function renderArgs(index, args, prefix) {
         "Array<String>": data.worker ? (i ? '["Java", "Rust"]' : '["Unifer", "Java", "Unifer"]') : '["Hello", "Unifer", "猫"]'
       };
       const shape = data.shapes?.[type];
-      const defaultNumber = {hp:"100", amount:"12", armor:"4", score:"80", bonus:"15"};
+      const defaultNumber = {hp:"100", amount:"12", armor:"4", score:"80", bonus:"15", index:"-1", count:"2", start:"1", end:"3"};
       input.value = (type === "int" && Object.prototype.hasOwnProperty.call(defaultNumber, name) ? defaultNumber[name] : examples[type]) ?? (wide ? JSON.stringify(example(shape)) : i ? "5" : "12");
       if (wide && !examples[type]) {
         const hint = document.createElement("small");

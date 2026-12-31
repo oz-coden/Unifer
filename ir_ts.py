@@ -84,10 +84,16 @@ def statement(ins, pc, types, web):
             # The verifier restricts names, arity and element types. Copy even
             # for non-mutating methods so host code never receives our arrays.
             method, *regs = args
-            values = ", ".join(f"Array.from(r{r})" for r in regs)
-            result = next(t for t in web_ops.ARRAYS if TYPES[t] == types[dst])
-            shape = string(web_ops.schema(result))
-            return f"r{dst} = checked(lodash.{method}({values}), {shape});"
+            import npm_bridge
+            params = npm_bridge.parameters(method, len(regs))
+            values = ", ".join(f"Array.from(r{r})" if k == "array" else f"npmIndex(r{r})"
+                               for k, r in zip(params, regs))
+            array = next(t for t in web_ops.ARRAYS if TYPES[t] == types[regs[0]])
+            shape = web_ops.schema(array)
+            call = f"lodash.{method}({values})"
+            if npm_bridge.METHODS[method]["result"] == "option":
+                return f"r{dst} = npmOption({call}, {string(shape[1])});"
+            return f"r{dst} = checked({call}, {string(shape)});"
         if op in web_ops.CLASS_OPS:
             return class_statement(op, dst, args)
         if web_ops.handles(op) or op in COMPARE:
@@ -151,6 +157,7 @@ def emit(program, *, typed=True):
     if "npm" in ops:
         from npm_bridge import IMPORT
         lines.insert(0, IMPORT)
+        lines.insert(1, web_runtime.npm_helpers(typed))
     big = ann("bigint")
     if ops.intersection(("//", "%")):
         lines.extend([f"  function remainder(a{big}, b{big}){big} {{",

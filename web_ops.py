@@ -80,11 +80,14 @@ def handles(op):
 
 def check(op, args, read, funcs):
     if op == "npm":
-        require(args and isinstance(args[0], str) and args[0] in npm_bridge.ARITY, "npm operation")
-        require(len(args) == 1 + npm_bridge.ARITY[args[0]], "npm arity")
-        t = read(args[1])
-        require(t in ARRAYS and all(read(r) == t for r in args[2:]), "npm array types")
-        return t
+        require(args and isinstance(args[0], str) and args[0] in npm_bridge.METHODS, "npm operation")
+        name, *regs = args
+        params = npm_bridge.parameters(name, len(regs))
+        require(params is not None, "npm arity")
+        t = read(regs[0])
+        require(t in ARRAYS and all(read(r) == (t if kind == "array" else "int")
+                                    for kind, r in zip(params, regs)), "npm argument types")
+        return "Option" + t[5:] if npm_bridge.METHODS[name]["result"] == "option" else t
     if op == "none":
         require(not args, "none")
         return "None"

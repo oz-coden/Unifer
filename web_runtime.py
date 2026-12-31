@@ -222,6 +222,20 @@ CLASS_DISPLAY = """
   }"""
 
 
+def npm_helpers(typed):
+    source = r"""
+function npmIndex(n/*: bigint*/) {
+  const index = Number(n);
+  if (!Number.isSafeInteger(index)) throw new RangeError("Overflow");
+  return index;
+}
+function npmOption/*<T>*/(value/*: T | undefined*/, shape/*: Shape*/)/*: Option<T>*/ {
+  return value === undefined ? none() : some(checked(value, shape));
+}
+"""
+    return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
+
+
 def helpers(typed, classes=False):
     source = (CLASS_HELPERS if classes else "") + HELPERS
     source = source.replace("/*CLASS_EQUALITY*/", CLASS_EQUALITY.strip() if classes else "")

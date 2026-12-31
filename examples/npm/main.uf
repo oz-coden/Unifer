@@ -1,14 +1,16 @@
 import npm::lodash as lodash;
 use lodash.{intersection, difference};
 
-Array<int> unique(Array<int> xs) where {Npm} = lodash.uniq(xs);
+Array<T> distinctItems<T>(Array<T> xs) where {Npm} = lodash.uniq(xs);
+
+Array<int> unique(Array<int> xs) = distinctItems(xs);
 
 Array<String> shared(Array<String> left, Array<String> right) {
     return intersection(left, right);
 }
 
 Array<String> missing(Array<String> wish, Array<String> owned) {
-    return lodash.uniq(difference(wish, owned));
+    return distinctItems(difference(wish, owned));
 }
 
 String mirror(Array<int> xs) {
@@ -21,9 +23,22 @@ Array<String> exclusive(Array<String> left, Array<String> right) = lodash.xor(le
 Array<int> skipFirst(Array<int> xs) = lodash.tail(xs);
 Array<int> skipLast(Array<int> xs) = lodash.initial(xs);
 
+String firstLabel(Array<String> labels) = lodash.head(labels).orElse("—");
+Option<int> at(Array<int> xs, int index) = lodash.nth(xs, index);
+Option<int> lastScore(Array<int> xs) = lodash.last(xs);
+Array<int> windowOf(Array<int> xs, int start, int end) = lodash.slice(xs, start, end);
+Array<int> top(Array<int> xs, int count) = lodash.take(xs, count);
+Array<int> recent(Array<int> xs, int count) = lodash.takeRight(xs, count);
+Array<int> skip(Array<int> xs, int count) = lodash.drop(xs, count);
+Array<int> trimEnd(Array<int> xs, int count) = lodash.dropRight(xs, count);
+Array<int> dedupSorted(Array<int> xs) = lodash.sortedUniq(xs);
+
 void main() {
     println(unique([1, 2, 2, 3, 3]));
     println(shared(["Java", "Unifer", "Java"], ["Unifer", "Java"]));
-    println(missing(["map", "filter", "map", "uniq"], ["filter"]));
     println(mirror([1, 2, 3]));
+    println(firstLabel([]));
+    println(at([10, 20, 30], -1));
+    println(at([10, 20, 30], 5));
+    println(windowOf([10, 20, 30, 40], 1, 3));
 }

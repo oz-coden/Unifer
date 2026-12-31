@@ -152,7 +152,7 @@ class NpmBackend(unittest.TestCase):
     def test_npm_binding_and_effects(self):
         vm = Machine.from_file(EXAMPLES / "npm/main.uf")
         vm.run(check_only=True)
-        self.assertEqual(set(vm.effects["main"]), {"Console", "Npm"})
+        self.assertEqual(set(vm.effects["main"]), {"Console", "Npm", "Overflow"})
         js = ir_ts.emit(scalar_ir.export(vm, web=True), typed=False)
         self.assertEqual(js.count('import lodash from "lodash";'), 1)
         self.assertIn("lodash.reverse(Array.from(", js)
@@ -163,6 +163,29 @@ class NpmBackend(unittest.TestCase):
                    'Array<int> f(Array<int> xs) where {Npm} = ' + call + ';\nvoid main() {}')
             self.assertIn("lodash.uniq(", ir_ts.emit(self.compile(src)))
         self.assertNotIn("lodash", ir_ts.emit(self.compile('import npm::lodash;\nvoid main() {}')))
+
+    def test_npm_options_and_indices(self):
+        src = """import npm::lodash;
+Array<T> clean<T>(Array<T> xs) = lodash.uniq(xs);
+Option<int> at(Array<int> xs, int n) = lodash.nth(clean(xs), n);
+Array<bool> front(Array<bool> xs) where {Npm} = lodash.take(xs);
+Array<String> middle(Array<String> xs) = lodash.slice(xs, 1, 3);
+void main() {}
+"""
+        data = self.compile(src)
+        self.assertEqual(data["functions"][0]["returns"], "Option<int>")
+        js = ir_ts.emit(data, typed=False)
+        self.assertIn("npmOption(lodash.nth(", js)
+        self.assertIn("npmIndex(", js)
+        instr = next(i for f in data["functions"] for i in f["code"] if i[0:1] == ["npm"] and i[2] == "nth")
+        instr[-1] = instr[3]
+        with self.assertRaisesRegex(ValueError, "npm argument types"):
+            ir_ts.emit(data)
+        with self.assertRaisesRegex(Unsupported, "Overflow"):
+            self.compile("import npm::lodash;\nArray<int> bad(Array<int> xs) where {Npm} = lodash.drop(xs, 2);\nvoid main() {}")
+        for expr in ("take([1], true)", 'slice([1], 0, "2")', "head([1], 2)", "nth([1], 1.5)", "drop([1], 1, 2)"):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                self.compile("import npm::lodash;\nvoid main() {\nprintln(lodash." + expr + ");\n}")
 
     def test_npm_rejections(self):
         from modules import ModuleError
@@ -201,6 +224,7 @@ Array<int> source(Array<int> xs) {
     return xs;
 }
 Array<int> unique(Array<int> xs) = lodash.uniq(xs);
+Option<int> at(Array<int> xs, int n) = lodash.nth(xs, n);
 void main() {}
 """
         # Deliberately mutate the argument, retain the returned array and
@@ -211,6 +235,7 @@ void main() {}
             pkg.mkdir(parents=True)
             (pkg / "index.js").write_text("""
 exports.reverse = xs => xs.reverse();
+exports.nth = (xs, n) => n === 0 ? null : xs[n];
 exports.uniq = xs => xs.length ? (globalThis.saved = xs) : ["invalid"];
 """, encoding="utf-8")
             js = ir_ts.emit(self.compile(src), typed=False) + """
@@ -223,6 +248,12 @@ assert.ok(Object.isFrozen(result));
 assert.deepEqual(result, [7n]);
 assert.throws(() => p.unique([]), TypeError);
 assert.throws(() => p.unique([1]), TypeError);
+assert.deepEqual(p.at([1n, 0n], 1n), {tag:"Some", value:0n});
+assert.deepEqual(p.at([], 1n), {tag:"None"});
+assert.throws(() => p.at([], 0n), TypeError);
+assert.throws(() => p.at([], 9007199254740992n), /Overflow/);
+assert.throws(() => p.at([], -9007199254740992n), /Overflow/);
+assert.deepEqual(p.at([], 9007199254740991n), {tag:"None"});
 """
             (root / "demo.mjs").write_text(js, encoding="utf-8")
             subprocess.run(["node", "demo.mjs"], cwd=root, check=True, timeout=10)

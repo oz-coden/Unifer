@@ -88,7 +88,21 @@ python3 unifer.py --emit-html examples/npm/main.uf > lodash.html
 
 生成した lodash.html はオフラインで使えます。mirror を選ぶと、逆順にした後も元の配列が変化していないことを確認できます。
 
-現在の npm 連携は Lodash の配列操作8種類が対象です。[対応関数・型と実行環境](docs/ir.md#npm-連携)を参照してください。
+現在の npm 連携は Lodash の配列操作18種類が対象です。型検査には TypeScript の宣言ファイルから生成した[型情報](npm_lodash.json)を使います。
+
+```unifer
+Option<int> at(Array<int> xs, int index) = lodash.nth(xs, index);
+String firstLabel(Array<String> labels) = lodash.head(labels).orElse("—");
+```
+
+`at([10, 20, 30], -1)` は `Some(30)`、`at([], 0)` は `None` です。型情報を再検証したり、別の宣言ファイルから変換候補を調べたりできます。
+
+```sh
+node examples/npm/bindings.js --check npm_lodash.json
+node examples/npm/bindings.js --inspect ./example.d.ts
+```
+
+[対応関数・型と実行環境](docs/ir.md#npm-連携)を参照してください。
 
 ## ネイティブ実行を試す
 

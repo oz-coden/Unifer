@@ -204,7 +204,7 @@ run(line => console.log(line));
 
 - インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
-- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py、npm_lodash.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
 
 ### 文字列と配列
 
@@ -349,19 +349,58 @@ void main() {
 }
 ```
 
-`ld.uniq(xs)`、`ld::uniq(xs)`、`uniq(ld, xs)`、上記の `unique(xs)` は同じ呼び出しに解決されます。各関数は位置引数を取り、要素型を保った配列を返します。要素型は int、String、bool のいずれかです。2引数の場合は要素型を揃えてください。
+`ld.uniq(xs)`、`ld::uniq(xs)`、`uniq(ld, xs)`、上記の `unique(xs)` は同じ呼び出しに解決されます。各関数は位置引数を取ります。配列の要素型は int、String、bool のいずれかです。配列を2つ渡す場合は要素型を揃えてください。表中の角括弧は省略できる引数を表します。
 
 | 関数 | 引数 | 結果 |
 | --- | --- | --- |
 | uniq | xs | 最初の出現順に重複を除去 |
+| sortedUniq | xs | 整列済み配列の隣り合う重複を除去 |
 | reverse | xs | 順序を反転 |
+| head、first、last | xs | 先頭または末尾の要素を Option で返す |
+| nth | xs, [n] | n 番目の要素を Option で返す。既定値は 0、負数は末尾から数える |
+| take、takeRight | xs, [n] | 先頭または末尾から n 個を取得。既定値は 1 |
+| drop、dropRight | xs, [n] | 先頭または末尾から n 個を除去。既定値は 1 |
+| slice | xs, [start], [end] | start 以上 end 未満の範囲を取得 |
 | tail、initial | xs | 先頭または末尾を1つ除いた配列 |
 | union | xs, ys | 両方を合わせ、重複を除去 |
 | intersection | xs, ys | 両方にある要素を重複なく列挙 |
 | difference | xs, ys | ys に含まれない xs の要素。xs 内の重複は保持 |
 | xor | xs, ys | 片方にだけある要素を重複なく列挙 |
 
-型検査と Web IR の検証は [npm_bridge.py](../npm_bridge.py) の定義を参照します。任意のパッケージの読み込みや TypeScript 宣言ファイルからの自動推論には未対応です。呼び出しには SideEffect に属する Npm エフェクトが付きます。純粋性を要求する `where {}` では使用できません。JavaScript にはコピーを渡し、戻り値は要素の型を検査してから別の凍結済み配列に取り込みます。int は bigint のまま渡します。
+型検査と Web IR の検証には [npm_lodash.json](../npm_lodash.json) を使用します。関数の呼び出しには SideEffect に属する Npm エフェクトが付きます。純粋性を要求する `where {}` では使用できません。JavaScript に渡す配列はコピーします。戻り値の配列も要素を検査した後にコピーして凍結します。要素が int のときは bigint のまま扱います。
+
+- TypeScript の戻り値が `T | undefined` の場合、undefined を None に、型の合う値を Some に変換します。0、false、空文字列も Some です。null は拒否します。
+- 添字と個数に限り int を JavaScript の number に変換します。この引数を指定した呼び出しには Overflow も推論されます。安全な整数範囲（絶対値が 9,007,199,254,740,991 以下）を超えた場合は、外部関数を呼ぶ前に例外を送出します。
+
+#### 宣言ファイルからの型生成
+
+[bindings.js](../examples/npm/bindings.js) は TypeScript Compiler API を使い、参照先を含めて宣言を解析します。対象ライブラリの JavaScript は実行しません。リポジトリ直下で次のコマンドを実行します。
+
+```sh
+npm ci --prefix examples/npm --ignore-scripts
+node examples/npm/bindings.test.js
+node examples/npm/bindings.js --check npm_lodash.json
+node examples/npm/bindings.js > candidate.json
+```
+
+引数なしで実行すると、インストール済みの @types/lodash から対応する関数の型を生成します。公開する名前は明示的に選択しています。互換性のある宣言を解決できない場合や、対応可能なオーバーロードの変換結果が複数に分かれる場合は生成に失敗します。更新する場合は candidate.json と既存の型情報の差を確認してから差し替えてください。通常の型検査やエディタ補完は同梱データを参照します。
+
+別のライブラリを調べる場合、たとえば次の内容を example.d.ts に保存します。
+
+```typescript
+export declare function uniq<T>(array: readonly T[]): T[];
+export declare function element<T>(xs: T[], index?: number): T | undefined;
+```
+
+`node examples/npm/bindings.js --inspect example.d.ts` は宣言候補と対応できなかった関数の理由を JSON で出力します。上の例の宣言候補は次の3つです。
+
+```unifer
+Array<T> uniq<T>(Array<T> a0) where {Npm};
+Option<T> element<T>(Array<T> a0) where {Npm};
+Option<T> element<T>(Array<T> a0, int a1) where {Npm, Overflow};
+```
+
+候補は型を確認するための表示です。実行可能なトップレベル定義や自動インストールの指定にはなりません。変換対象は、型変数1つを共有する配列と省略可能な数値引数を取り、同型の配列または省略可能な要素を返す関数です。配列の可変長引数は2配列に限定し、数値引数は整数として使用できるという仮定で表示します。任意の数値やコールバック、複雑な条件型には一般対応していません。Lodash の reverse には書き込み可能な配列の制約を扱う専用処理があります。候補の抽出だけでは実行可能な npm パッケージは増えません。
 
 #### 実行と配布
 

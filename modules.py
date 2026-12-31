@@ -172,7 +172,7 @@ class Project:
                 target = npm_bridge.NAMESPACE
                 self.imports[path].add(target)
                 self.aliases[path][alias] = target
-                self.exports.setdefault(target, {k: (path, "public", "function") for k in npm_bridge.ARITY})
+                self.exports.setdefault(target, {k: (path, "public", "function") for k in npm_bridge.METHODS})
                 self.headers[path] = i+1
                 lines[i] = line.replace("import", ";mport", 1)
                 continue

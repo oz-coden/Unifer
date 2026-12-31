@@ -1,0 +1,127 @@
+{
+  "format": "unifer.npm/1",
+  "package": "lodash",
+  "declarations": "@types/lodash@4.17.28",
+  "compiler": "5.9.3",
+  "methods": {
+    "difference": {
+      "params": [
+        "array",
+        "array"
+      ],
+      "result": "array"
+    },
+    "drop": {
+      "params": [
+        "array",
+        "index?"
+      ],
+      "result": "array"
+    },
+    "dropRight": {
+      "params": [
+        "array",
+        "index?"
+      ],
+      "result": "array"
+    },
+    "first": {
+      "params": [
+        "array"
+      ],
+      "result": "option"
+    },
+    "head": {
+      "params": [
+        "array"
+      ],
+      "result": "option"
+    },
+    "initial": {
+      "params": [
+        "array"
+      ],
+      "result": "array"
+    },
+    "intersection": {
+      "params": [
+        "array",
+        "array"
+      ],
+      "result": "array"
+    },
+    "last": {
+      "params": [
+        "array"
+      ],
+      "result": "option"
+    },
+    "nth": {
+      "params": [
+        "array",
+        "index?"
+      ],
+      "result": "option"
+    },
+    "reverse": {
+      "params": [
+        "array"
+      ],
+      "result": "array"
+    },
+    "slice": {
+      "params": [
+        "array",
+        "index?",
+        "index?"
+      ],
+      "result": "array"
+    },
+    "sortedUniq": {
+      "params": [
+        "array"
+      ],
+      "result": "array"
+    },
+    "tail": {
+      "params": [
+        "array"
+      ],
+      "result": "array"
+    },
+    "take": {
+      "params": [
+        "array",
+        "index?"
+      ],
+      "result": "array"
+    },
+    "takeRight": {
+      "params": [
+        "array",
+        "index?"
+      ],
+      "result": "array"
+    },
+    "union": {
+      "params": [
+        "array",
+        "array"
+      ],
+      "result": "array"
+    },
+    "uniq": {
+      "params": [
+        "array"
+      ],
+      "result": "array"
+    },
+    "xor": {
+      "params": [
+        "array",
+        "array"
+      ],
+      "result": "array"
+    }
+  }
+}

@@ -1228,16 +1228,23 @@ class Checker:
         if key in npm_bridge.CALLS and receiver is None:
             if not self.vm.project or not self.vm.project.allowed(key, node.offset):
                 self.fail(node, "npm call requires an import in this file")
-            count = npm_bridge.ARITY[npm_bridge.CALLS[key]]
-            if len(args) != count or partial or any(k for k, _ in args):
-                self.fail(node, f"{key} requires {count} positional array argument(s)")
+            name = npm_bridge.CALLS[key]
+            params = npm_bridge.parameters(name, len(args))
+            if params is None or partial or any(k for k, _ in args):
+                self.fail(node, f"expected positional arguments for {npm_bridge.signature(name)}")
             item = None
-            for _, (expr, typ) in args:
-                if not isinstance(typ, Applied) or typ.name != "array" or typ.item not in ("int", "String", "bool"):
+            for kind, (_, (expr, typ)) in zip(params, args):
+                if kind == "index?":
+                    self.require(expr, "int", typ)
+                    continue
+                if (not isinstance(typ, Applied) or typ.name != "array" or
+                        (typ.item not in ("int", "String", "bool") and typ.item not in self.generic)):
                     self.fail(expr, f"{key} requires Array<int>, Array<String> or Array<bool>")
                 if item is not None and item != typ.item:
                     self.fail(expr, f"{key} requires arrays of the same element type")
                 item = typ.item
+            if npm_bridge.METHODS[name]["result"] == "option":
+                return Nominal("Option", (item,))
             return Applied("array", item)
         if key in FILES and receiver is None:
             self.native_call(node, key, args, ("String",) if key == "readText" else ("String", "String"))
