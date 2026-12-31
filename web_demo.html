@@ -59,10 +59,12 @@ select,input,textarea{width:100%;min-width:0;font-family:var(--mono);color:#1733
 const data = /*PROGRAM_DATA*/;
 const byId = id => document.getElementById(id);
 if (data.worker) {
-  document.title = "Unifer × Lodash · Web Runner";
-  document.querySelector("h1").textContent = "Unifer × Lodash";
-  document.querySelector("main > p").textContent =
-    "Lodash 4.18.1 を同梱しています。関数を選んで配列を編集し、結果を比べてみましょう。";
+  const packages = Object.entries(data.packages);
+  const title = ["Unifer", ...packages.map(([name]) => name)].join(" × ");
+  document.title = title + " · Web Runner";
+  document.querySelector("h1").textContent = title;
+  document.querySelector("main > p").textContent = packages.map(([name, v]) => name + " " + v).join(" と ") +
+    " を同梱しています。関数を選んで引数を変えてみましょう。";
 }
 const functions = data.ir.functions.slice(0, data.ir.public ?? data.ir.functions.length);
 const formats = [
@@ -220,10 +222,11 @@ function renderArgs(index, args, prefix) {
     if (type === "bool") input.append(new Option("true"), new Option("false"));
     else {
       const examples = {
-        String: name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
+        String: name === "email" ? "hello@example.org" : name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
         "Array<int>": data.worker ? "[1, 2, 2, 3, 3]" : "[4, 3, -2, 6]",
         "Array<bool>": "[true, false, true]",
-        "Array<String>": data.worker ? (i ? '["Java", "Rust"]' : '["Unifer", "Java", "Unifer"]') : '["Hello", "Unifer", "猫"]'
+        "Array<String>": fn.name === "recipients" ? '[" a@example.org ", "invalid", "a@example.org", "b@example.org"]' :
+          data.worker ? (i ? '["Java", "Rust"]' : '["Unifer", "Java", "Unifer"]') : '["Hello", "Unifer", "猫"]'
       };
       const shape = data.shapes?.[type];
       const defaultNumber = {hp:"100", amount:"12", armor:"4", score:"80", bonus:"15", index:"-1", count:"2", start:"1", end:"3"};

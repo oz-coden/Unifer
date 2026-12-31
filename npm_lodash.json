@@ -1,6 +1,7 @@
 {
   "format": "unifer.npm/1",
   "package": "lodash",
+  "style": "default",
   "declarations": "@types/lodash@4.17.28",
   "compiler": "5.9.3",
   "methods": {

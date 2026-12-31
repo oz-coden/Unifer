@@ -263,8 +263,8 @@ class Effects:
                 if op in FILES:
                     return {FILES[op]}
                 return {"IndexOutOfBounds"} if op == "substring" else set()
-            if isinstance(target, str) and target in npm_bridge.CALLS:
-                kinds = npm_bridge.parameters(npm_bridge.CALLS[target], len(args))
+            if isinstance(target, str) and target in npm_bridge.for_vm(self.vm).calls:
+                kinds = npm_bridge.for_vm(self.vm).calls[target].parameters(len(args))
                 return {"Npm", "Overflow"} if "index?" in kinds else {"Npm"}
             if target == "println":
                 return {"Console"}

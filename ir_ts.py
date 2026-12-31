@@ -63,7 +63,7 @@ def class_statement(op, dst, args):
     return (f"r{dst} = " if dst is not None else "") + value + ";"
 
 
-def statement(ins, pc, types, web):
+def statement(ins, pc, types, web, npm=None):
     op, dst, *args = ins
     if op == "return":
         return "return;" if dst is None else f"return r{dst};"
@@ -83,15 +83,22 @@ def statement(ins, pc, types, web):
         if op == "npm":
             # The verifier restricts names, arity and element types. Copy even
             # for non-mutating methods so host code never receives our arrays.
-            method, *regs = args
+            name, *regs = args
             import npm_bridge
-            params = npm_bridge.parameters(method, len(regs))
-            values = ", ".join(f"Array.from(r{r})" if k == "array" else f"npmIndex(r{r})"
-                               for k, r in zip(params, regs))
+            method = npm.resolve(name)
+            params = method.parameters(len(regs))
+            def argument(kind, reg):
+                if kind in ("array", "Array<String>"):
+                    return f"Array.from(r{reg})"
+                return f"npmIndex(r{reg})" if kind == "index?" else f"r{reg}"
+            values = ", ".join(argument(k, r) for k, r in zip(params, regs))
+            local = npm_bridge.identifier(method.package)
+            call = f"{local}.{method.name}({values})"
+            if params[0] != "array":
+                return f"r{dst} = checked({call}, {string(web_ops.schema(method.result))});"
             array = next(t for t in web_ops.ARRAYS if TYPES[t] == types[regs[0]])
             shape = web_ops.schema(array)
-            call = f"lodash.{method}({values})"
-            if npm_bridge.METHODS[method]["result"] == "option":
+            if method.result == "option":
                 return f"r{dst} = npmOption({call}, {string(shape[1])});"
             return f"r{dst} = checked({call}, {string(shape)});"
         if op in web_ops.CLASS_OPS:
@@ -118,12 +125,14 @@ def statement(ins, pc, types, web):
     return (f"r{dst} = " if dst is not None else "") + value + ";"
 
 
-def emit(program, *, typed=True):
+def emit(program, *, typed=True, npm=None):
     web = isinstance(program, dict) and program.get("format") == "unifer.web/1"
     if web:
         import web_ops
         import web_runtime
-        dialect = web_ops.dialect(program)
+        import npm_bridge
+        npm = npm or npm_bridge.DEFAULT
+        dialect = web_ops.dialect(program, npm)
         validate(program, extension=dialect)
     else:
         validate(program)
@@ -155,8 +164,7 @@ def emit(program, *, typed=True):
              f"export function createProgram(write{write} = line => console.log(line)) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
     if "npm" in ops:
-        from npm_bridge import IMPORT
-        lines.insert(0, IMPORT)
+        lines.insert(0, npm.imports(npm.dependencies(funcs)))
         lines.insert(1, web_runtime.npm_helpers(typed))
     big = ann("bigint")
     if ops.intersection(("//", "%")):
@@ -190,7 +198,7 @@ def emit(program, *, typed=True):
             if len(spans) > 1:
                 lines.append(f"        case {start}:")
             for pc in range(start, stop):
-                lines.append(indent + statement(code[pc], pc, types, web))
+                lines.append(indent + statement(code[pc], pc, types, web, npm))
             if code[stop-1][0] not in (*BRANCHES, "return"):
                 lines.append(indent + f"pc = {stop}; continue;")
         if len(spans) > 1:
@@ -231,16 +239,20 @@ def emit(program, *, typed=True):
     return "\n".join(lines)
 
 
-def html(program, source=None, params=None, *, npm_root=None):
-    js = emit(program, typed=False)
-    payload = dict(js=js, ts=emit(program), source=source, ir=program, params=params)
+def html(program, source=None, params=None, *, npm_root=None, npm=None):
+    js = emit(program, typed=False, npm=npm)
+    payload = dict(js=js, ts=emit(program, npm=npm), source=source, ir=program, params=params)
     if program["format"] == "unifer.web/1":
         import web_ops
         import npm_bridge
-        if js.startswith(npm_bridge.IMPORT):
+        npm = npm or npm_bridge.DEFAULT
+        deps = npm.dependencies(program["functions"])
+        if deps:
             if npm_root is None:
                 raise ValueError("npm project directory required to build offline HTML")
-            payload["worker"] = npm_bridge.browser_bundle(npm_root) + js.removeprefix(npm_bridge.IMPORT)
+            runtime = "".join(npm_bridge.browser_bundle(npm_root, pkg) for pkg in deps)
+            payload["worker"] = runtime + js.removeprefix(npm.imports(deps))
+            payload["packages"] = {pkg: npm_bridge.BUNDLES[pkg][1] for pkg in deps}
         payload["shapes"] = {t: web_ops.schema(t) for fn in program["functions"][:program["public"]]
                              for t in fn["types"][:fn["params"]] if t not in program.get("classes", {})}
     template = Path(__file__).with_name("web_demo.html").read_text(encoding="utf-8")
@@ -251,10 +263,16 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("input", type=Path)
     cli.add_argument("--target", choices=("ts", "js", "html"), default="ts")
+    cli.add_argument("--npm-bindings", action="append", type=Path, default=[])
     args = cli.parse_args()
     try:
         data = json.loads(args.input.read_text(encoding="utf-8-sig"))
-        output = html(data, npm_root=args.input.parent) if args.target == "html" else emit(data, typed=args.target == "ts")
+        npm = None
+        if args.npm_bindings:
+            import npm_bridge
+            npm = npm_bridge.Registry(args.npm_bindings)
+        output = (html(data, npm_root=args.input.parent, npm=npm) if args.target == "html"
+                  else emit(data, typed=args.target == "ts", npm=npm))
         sys.stdout.buffer.write((output + "\n").encode("utf-8"))
     except (ValueError, OSError, RecursionError) as exc:
         sys.exit(str(exc))

@@ -1,4 +1,5 @@
 import npm::lodash as lodash;
+import npm::validator as check;
 use lodash.{intersection, difference};
 
 Array<T> distinctItems<T>(Array<T> xs) where {Npm} = lodash.uniq(xs);
@@ -33,7 +34,15 @@ Array<int> skip(Array<int> xs, int count) = lodash.drop(xs, count);
 Array<int> trimEnd(Array<int> xs, int count) = lodash.dropRight(xs, count);
 Array<int> dedupSorted(Array<int> xs) = lodash.sortedUniq(xs);
 
+Array<String> recipients(Array<String> entries) {
+    auto cleaned = entries.map(s => check.trim(s));
+    return lodash.uniq(cleaned.filter(s => check.isEmail(s)));
+}
+
+bool validEmail(String email) = check.isEmail(check.trim(email));
+
 void main() {
+    println(recipients([" a@example.org ", "invalid", "a@example.org", "b@example.org"]));
     println(unique([1, 2, 2, 3, 3]));
     println(shared(["Java", "Unifer", "Java"], ["Unifer", "Java"]));
     println(mirror([1, 2, 3]));

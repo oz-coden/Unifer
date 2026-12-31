@@ -139,8 +139,8 @@ class Lower:
             self.code.append([callee, dest, idx, *args, *closed])
         elif any(type(a) is not int for a in args):
             self.reject("function argument")
-        elif self.web and callee in npm_bridge.CALLS:
-            self.code.append(["npm", dest, npm_bridge.CALLS[callee], *args])
+        elif self.web and callee in npm_bridge.for_vm(self.vm).calls:
+            self.code.append(["npm", dest, callee, *args])
         elif self.web and callee == "Some" and callee not in self.ids:
             self.code.append(["some", dest, *args])
         elif callee == "println":
@@ -200,7 +200,7 @@ class Lower:
                 continue
             if op == "load" and data not in self.locals:
                 if (data not in self.ids and data != "println" and
-                        not (self.web and data in (*web_ops.CALLBACKS, *npm_bridge.CALLS, "String", "Some"))):
+                        not (self.web and data in (*web_ops.CALLBACKS, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
                     self.reject(f"global {data}")
                 callees[dst] = data
                 continue
@@ -351,7 +351,7 @@ def export(vm, *, web=False):
                        functions=functions + extra)
         if classes is not None:
             program["classes"] = classes
-        validate(program, extension=web_ops.dialect(program))
+        validate(program, extension=web_ops.dialect(program, npm_bridge.for_vm(vm)))
         return program
     program = dict(format=FORMAT, entry=ids["main"], functions=functions)
     validate(program)

@@ -1225,13 +1225,19 @@ class Checker:
         partial = any(x is None for _, (x, _) in args)
         if receiver is None and self.owner and key in self.classes[self.owner].methods:
             receiver = env["this"]
-        if key in npm_bridge.CALLS and receiver is None:
+        if key in npm_bridge.for_vm(self.vm).calls and receiver is None:
             if not self.vm.project or not self.vm.project.allowed(key, node.offset):
                 self.fail(node, "npm call requires an import in this file")
-            name = npm_bridge.CALLS[key]
-            params = npm_bridge.parameters(name, len(args))
+            method = npm_bridge.for_vm(self.vm).calls[key]
+            params = method.parameters(len(args))
             if params is None or partial or any(k for k, _ in args):
-                self.fail(node, f"expected positional arguments for {npm_bridge.signature(name)}")
+                self.fail(node, f"expected positional arguments for {method.signature()}")
+            if params[0] != "array":
+                def concrete(kind):
+                    return Applied("array", "String") if kind == "Array<String>" else kind
+                for kind, (_, (expr, typ)) in zip(params, args):
+                    self.require(expr, concrete(kind), typ)
+                return concrete(method.result)
             item = None
             for kind, (_, (expr, typ)) in zip(params, args):
                 if kind == "index?":
@@ -1243,7 +1249,7 @@ class Checker:
                 if item is not None and item != typ.item:
                     self.fail(expr, f"{key} requires arrays of the same element type")
                 item = typ.item
-            if npm_bridge.METHODS[name]["result"] == "option":
+            if method.result == "option":
                 return Nominal("Option", (item,))
             return Applied("array", item)
         if key in FILES and receiver is None:
@@ -1385,7 +1391,7 @@ class Checker:
         return receiver if result == "Self" else result
 
     def call_only(self, key):
-        return (key in npm_bridge.CALLS or key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
+        return (key in npm_bridge.for_vm(self.vm).calls or key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
                 or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
                 or any(key in layout.methods for layout in self.classes.values()))
 

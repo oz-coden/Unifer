@@ -78,16 +78,20 @@ def handles(op):
         "text", "format", "join", "concat", "display", "array", "index", "in")
 
 
-def check(op, args, read, funcs):
+def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
     if op == "npm":
-        require(args and isinstance(args[0], str) and args[0] in npm_bridge.METHODS, "npm operation")
-        name, *regs = args
-        params = npm_bridge.parameters(name, len(regs))
+        method = npm.resolve(args[0]) if args else None
+        require(method is not None, "npm operation")
+        regs = args[1:]
+        params = method.parameters(len(regs))
         require(params is not None, "npm arity")
+        if params[0] != "array":
+            require(tuple(map(read, regs)) == params, "npm argument types")
+            return method.result
         t = read(regs[0])
         require(t in ARRAYS and all(read(r) == (t if kind == "array" else "int")
                                     for kind, r in zip(params, regs)), "npm argument types")
-        return "Option" + t[5:] if npm_bridge.METHODS[name]["result"] == "option" else t
+        return "Option" + t[5:] if method.result == "option" else t
     if op == "none":
         require(not args, "none")
         return "None"
@@ -213,7 +217,8 @@ class ClassDialect:
     """Verify nominal references and the complete set of dispatch targets per call."""
     FORMAT = FORMAT
 
-    def __init__(self, classes):
+    def __init__(self, classes, npm=npm_bridge.DEFAULT):
+        self.npm = npm
         self.classes = classes
         require(isinstance(classes, dict), "class table")
         for name, info in classes.items():
@@ -247,7 +252,7 @@ class ClassDialect:
             return want == got or self.accepts(want, got)
 
         if op not in CLASS_OPS:
-            return check(op, args, read, funcs)
+            return check(op, args, read, funcs, self.npm)
         if op == "guard":
             require(len(args) == 2 and read(args[0]) == "bool" and args[1] in FAULTS, "condition")
             return "void"
@@ -287,8 +292,8 @@ class ClassDialect:
         return result
 
 
-def dialect(program):
-    if "classes" in program:
-        return ClassDialect(program["classes"])
+def dialect(program, npm=npm_bridge.DEFAULT):
+    if "classes" in program or npm is not npm_bridge.DEFAULT:
+        return ClassDialect(program.get("classes", {}), npm)
     import sys
     return sys.modules[__name__]

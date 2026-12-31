@@ -1,0 +1,27 @@
+{
+  "format": "unifer.npm/1",
+  "package": "change-case",
+  "style": "namespace",
+  "declarations": "index.d.ts",
+  "compiler": "5.9.3",
+  "methods": {
+    "camelCase": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    },
+    "kebabCase": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    },
+    "split": {
+      "params": [
+        "String"
+      ],
+      "result": "Array<String>"
+    }
+  }
+}

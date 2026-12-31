@@ -63,46 +63,44 @@ String badge(int score, String prefix) {
 
 boxes.html で badge に 95 と Score を渡すと、`Score 95` が返ります。map に渡した関数は整数を文字列に変換するので、label の型は `Box<String>` になります。[型引数の決定と公開範囲](docs/ir.md#ジェネリクスのweb変換)も参照してください。
 
-## npm の Lodash を使う
+## npm パッケージを組み合わせる
 
-[配列操作の例](examples/npm/main.uf)では、Lodash で配列の重複を取り除いたり、2つの配列の共通要素を求めたりできます。
+[サンプル](examples/npm/main.uf) は validator でメールアドレス前後の空白を取り、形式に合う項目を残してから Lodash で重複を除きます。メールの送信やアドレスの実在確認は行いません。
 
 ```unifer
-import npm::lodash as lodash;
+import npm::lodash;
+import npm::validator as check;
 
-Array<int> unique(Array<int> xs) where {Npm} = lodash.uniq(xs);
+Array<String> recipients(Array<String> entries) {
+    auto cleaned = entries.map(s => check.trim(s));
+    return lodash.uniq(cleaned.filter(s => check.isEmail(s)));
+}
 
 void main() {
-    println(unique([1, 2, 2, 3, 3])); [1, 2, 3]
+    println(recipients([" a@example.org ", "invalid", "a@example.org"]));
 }
 ```
 
-リポジトリ直下で次のコマンドを実行します。型検査は npm のインストール前でも実行できます。依存関係は [package-lock.json](examples/npm/package-lock.json) に固定しています。
+出力は `['a@example.org']` です。リポジトリ直下で次のコマンドを実行してください。型検査は依存パッケージをインストールする前でも実行できます。
 
 ```sh
 python3 unifer.py --check examples/npm/main.uf
 npm ci --prefix examples/npm --ignore-scripts
 python3 unifer.py --run-js examples/npm/main.uf
-python3 unifer.py --emit-html examples/npm/main.uf > lodash.html
+python3 unifer.py --emit-html examples/npm/main.uf > demo.html
 ```
 
-生成した lodash.html はオフラインで使えます。mirror を選ぶと、逆順にした後も元の配列が変化していないことを確認できます。
+生成した demo.html はオフラインで使えます。組み込みの型情報は Lodash の18関数と validator の15関数に対応します。
 
-現在の npm 連携は Lodash の配列操作18種類が対象です。型検査には TypeScript の宣言ファイルから生成した[型情報](npm_lodash.json)を使います。
-
-```unifer
-Option<int> at(Array<int> xs, int index) = lodash.nth(xs, index);
-String firstLabel(Array<String> labels) = lodash.head(labels).orElse("—");
-```
-
-`at([10, 20, 30], -1)` は `Some(30)`、`at([], 0)` は `None` です。型情報を再検証したり、別の宣言ファイルから変換候補を調べたりできます。
+別のパッケージを使う場合は、TypeScript の宣言ファイルから必要な関数だけを選びます。次の例では上記の npm ci でインストールした change-case の型情報を生成します。case.json を確認してから [3パッケージを併用する例](examples/npm/custom.uf) を実行してください。
 
 ```sh
-node examples/npm/bindings.js --check npm_lodash.json
-node examples/npm/bindings.js --inspect ./example.d.ts
+node examples/npm/bindings.js --package change-case examples/npm/node_modules/change-case/dist/index.d.ts camelCase kebabCase split > case.json
+python3 unifer.py --npm-bindings case.json --check examples/npm/custom.uf
+python3 unifer.py --npm-bindings case.json --run-js examples/npm/custom.uf
 ```
 
-[対応関数・型と実行環境](docs/ir.md#npm-連携)を参照してください。
+追加の型情報はコマンド単位で有効です。対応する型、宣言ファイルの扱い、実行時の注意点は [npm 連携](docs/ir.md#npm-連携)を参照してください。
 
 ## ネイティブ実行を試す
 

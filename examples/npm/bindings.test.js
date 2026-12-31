@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const {extract, generate, declarations} = require('./bindings');
+const {extract, generate, declarations, profile: buildProfile} = require('./bindings');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'unifer-types-'));
 try {
@@ -35,7 +35,19 @@ try {
   assert.equal(profile.methods.last.result, 'option');
   assert.deepEqual(profile.methods.slice.params, ['array', 'index?', 'index?']);
   assert.equal(profile.methods.compact, undefined);
-  console.log(Object.keys(profile.methods).length, 'Lodash bindings checked');
+  const validator = generate('validator');
+  assert.deepEqual(validator.methods.isEmail, {params:['String'], result:'bool'});
+  assert.deepEqual(validator.methods.equals, {params:['String','String'], result:'bool'});
+  const custom = buildProfile('change-case', path.join(__dirname, 'node_modules/change-case/dist/index.d.ts'),
+                              ['kebabCase', 'split'], 'index.d.ts');
+  assert.equal(custom.style, 'namespace');
+  assert.deepEqual(custom.methods.split, {params:['String'],result:'Array<String>'});
+  assert.equal(custom.methods.camelCase, undefined);
+  const fixture = require('./change-case.json');
+  assert.deepEqual(buildProfile('change-case', path.join(__dirname, 'node_modules/change-case/dist/index.d.ts'),
+                                Object.keys(fixture.methods), 'index.d.ts'), fixture);
+  assert.throws(() => buildProfile('node:fs', file, ['uniq']), /package name/);
+  console.log('Lodash, validator and change-case bindings checked');
 } finally {
   fs.rmSync(dir, {recursive:true, force:true});
 }

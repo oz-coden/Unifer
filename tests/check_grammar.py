@@ -5,6 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from grammar.parser import ROOT, RULES, check
 from modules import Project
+from npm_bridge import DEFAULT, Registry
 
 
 def regression():
@@ -116,7 +117,10 @@ if __name__ == "__main__":
     paths = list(map(Path, sys.argv[1:])) or sorted((ROOT / "examples").rglob("*.uf")) + sorted((ROOT / "stdlib").glob("*.uf"))
     for path in paths:
         try:
-            print(path.name, check(Project(path).source), "tokens")
+            npm = DEFAULT
+            if path.resolve() == ROOT / "examples/npm/custom.uf":
+                npm = Registry([path.with_name("change-case.json")])
+            print(path.name, check(Project(path, npm=npm).source), "tokens")
         except (SyntaxError, ValueError) as exc:
             raise SystemExit(f"{path}: {exc}") from exc
     if not sys.argv[1:]:

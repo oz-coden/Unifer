@@ -1,59 +1,129 @@
-"""Typed npm imports. Only audited array signatures are exposed to Web IR."""
+"""Explicit npm package profiles shared by the checker, IR and Web targets."""
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 
-NAMESPACE = "npm::lodash"
-
-
-def _load():
-    # Trusted compiler data only. A project or an IR file cannot supply methods.
-    path = Path(__file__).with_name("npm_lodash.json")
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if data["format"] != "unifer.npm/1" or data["package"] != "lodash":
-        raise ValueError("invalid bundled npm declarations")
-    for name, spec in data["methods"].items():
-        if (not name.isidentifier() or name.startswith("_") or name == "constructor"
-                or spec["params"] not in (["array"], ["array", "array"], ["array", "index?"],
-                                          ["array", "index?", "index?"])
-                or spec["result"] not in ("array", "option")):
-            raise ValueError(f"unsupported npm declaration: {name}")
-    return data["methods"]
+# Only pinned, reviewed distributions are eligible for offline embedding.
+# Global name, version, JS digest, license digest.
+BUNDLES = {
+    "lodash": ("_", "4.18.1",
+               "a8d7e6291ad80256f976ace90824a71018d2f706992c9107b20bdced97bee27b",
+               "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc"),
+    "validator": ("validator", "13.15.35",
+                  "ec77eead710c43af48a4de7cb032833daf05569b165a00146d7e3f25934c6877",
+                  "683b3c34623e01daad41cb2a3d0a93578c590f8d0206cbd8b0b579fb7def2603"),
+}
+PACKAGE = re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*")
+VALUES = ("String", "bool", "Array<String>")
 
 
-METHODS = _load()
-CALLS = {NAMESPACE + "::" + name: name for name in METHODS}
+@dataclass(frozen=True)
+class Method:
+    package: str
+    name: str
+    params: tuple
+    result: str
+
+    def parameters(self, count):
+        if count > len(self.params) or any(not p.endswith("?") for p in self.params[count:]):
+            return None
+        return self.params[:count]
+
+    def signature(self):
+        labels = {"array": "Array<T>", "index?": "[int]", "option": "Option<T>"}
+        args = ", ".join(labels.get(k, k) for k in self.params)
+        generic = "<T>" if self.params[0] == "array" else ""
+        return f"{self.name}{generic}({args}) → {labels.get(self.result, self.result)}"
 
 
-def parameters(name, count):
-    params = METHODS[name]["params"]
-    if count > len(params) or any(not p.endswith("?") for p in params[count:]):
-        return None
-    return params[:count]
+def _object(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate npm binding key")
+    return data
 
 
-def signature(name):
-    spec = METHODS[name]
-    args = ["Array<T>" if k == "array" else "[int]" for k in spec["params"]]
-    result = "Array<T>" if spec["result"] == "array" else "Option<T>"
-    return f"{name}<T>({', '.join(args)}) → {result}"
+class Registry:
+    def __init__(self, profiles=()):
+        self.packages = {}
+        self.calls = {}
+        self.styles = {}
+        for package in BUNDLES:
+            self._load(Path(__file__).with_name(f"npm_{package}.json"), package)
+        for path in profiles:
+            self._load(Path(path))
+
+    def _load(self, path, expected=None):
+        if not path.is_file() or path.stat().st_size > 1_000_000:
+            raise ValueError(f"missing or oversized npm profile: {path}")
+        data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_object)
+        if not isinstance(data, dict) or data.get("format") != "unifer.npm/1":
+            raise ValueError("invalid npm profile")
+        package, methods = data.get("package"), data.get("methods")
+        if (not isinstance(package, str) or not PACKAGE.fullmatch(package) or len(package) > 214
+                or (expected and package != expected) or package in self.packages
+                or data.get("style") not in ("default", "namespace")
+                or not isinstance(methods, dict) or not methods):
+            raise ValueError(f"invalid or duplicate npm package in {path}")
+        self.styles[package] = data["style"]
+        self.packages[package] = tuple(methods)
+        for name, spec in methods.items():
+            if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name)
+                    or name in ("constructor", "prototype", "default") or not isinstance(spec, dict)):
+                raise ValueError(f"invalid npm export: {name}")
+            params, result = spec.get("params"), spec.get("result")
+            generic = (params in (["array"], ["array", "array"], ["array", "index?"],
+                                  ["array", "index?", "index?"]) and result in ("array", "option"))
+            if not generic and not (isinstance(params, list) and 1 <= len(params) <= 8
+                                    and all(k in VALUES for k in params) and result in VALUES):
+                raise ValueError(f"invalid npm signature: {package}.{name}")
+            self.calls[f"npm::{package}::{name}"] = Method(package, name, tuple(params), result)
+
+    def resolve(self, key):
+        # Web IR written through 0.21 used bare Lodash method names.
+        if isinstance(key, str):
+            return self.calls.get(key if "::" in key else "npm::lodash::" + key)
+
+    def dependencies(self, functions):
+        return sorted({self.resolve(i[2]).package for fn in functions for i in fn["code"] if i[0] == "npm"})
+
+    def imports(self, packages):
+        lines = []
+        for pkg in packages:
+            local = identifier(pkg)
+            target = local if self.styles[pkg] == "default" else "* as " + local
+            lines.append(f"import {target} from {json.dumps(pkg)};")
+        return "\n".join(lines)
 
 
-IMPORT = 'import lodash from "lodash";'
+DEFAULT = Registry()
 
 
-def browser_bundle(root):
-    """Embed the locked browser distribution and its notice without running npm."""
-    package = Path(root) / "node_modules" / "lodash"
+def for_vm(vm):
+    return vm.project.npm if vm.project else DEFAULT
+
+
+def identifier(package):
+    return package if package in BUNDLES else "npm_" + package.encode("ascii").hex()
+
+
+def browser_bundle(root, package):
+    """Use only known distributions. Profiles cannot provide local paths or JS."""
+    if package not in BUNDLES:
+        raise ValueError(f"offline HTML does not support {package}, use --emit-js or --emit-ts")
+    global_name, version, js_hash, license_hash = BUNDLES[package]
+    directory = Path(root) / "node_modules" / package
 
     def verified(file, digest):
-        path = package / file
+        path = directory / file
         if path.is_file() and path.stat().st_size <= 1_000_000:
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() == digest:
                 return data.decode("utf-8")
-        raise ValueError(f"expected lodash@4.18.1 in {package} for offline HTML (missing or changed {file})")
+        raise ValueError(f"expected {package}@{version} in {directory} for offline HTML (missing or changed {file})")
 
-    notice = verified("LICENSE", "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc")
-    library = verified("lodash.min.js", "a8d7e6291ad80256f976ace90824a71018d2f706992c9107b20bdced97bee27b")
-    return "/*!\n" + notice + "\n*/\n" + library + "\nconst lodash = self._;\n"
+    notice = verified("LICENSE", license_hash)
+    library = verified(package + ".min.js", js_hash)
+    return f"/*!\n{notice}\n*/\n{library}\nconst {identifier(package)} = self[{json.dumps(global_name)}];\n"

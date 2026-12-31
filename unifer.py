@@ -14,6 +14,7 @@ from pathlib import Path
 
 from packages import PackageError, command
 from modules import Project, ModuleError, SYNTAX
+import npm_bridge
 from grammar.parser import Node, check, location
 
 from typecheck import ARRAY_OPS, MATH_CALLS, NUMERIC, Applied, Checker, Product, StaticError, typename
@@ -329,8 +330,8 @@ class Machine:
 
     @classmethod
     def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None,
-                  precision=numeric.DEFAULT_PRECISION, engine="ir", optimize=True):
-        project = Project(path, buffers, packages)
+                  precision=numeric.DEFAULT_PRECISION, engine="ir", optimize=True, npm=npm_bridge.DEFAULT):
+        project = Project(path, buffers, packages, npm=npm)
         vm = cls(project.source, debug, fetch_text=fetch_text, precision=precision, engine=engine, optimize=optimize)
         vm.project = project
         return vm
@@ -983,6 +984,8 @@ if __name__ == "__main__":
         sys.exit(0)
     cli = argparse.ArgumentParser(description=__doc__, epilog="Package management: unifer.py pkg --help")
     cli.add_argument("--precision", type=int, default=numeric.DEFAULT_PRECISION, help="real significant digits (1..10000, default 34)")
+    cli.add_argument("--npm-bindings", action="append", type=Path, default=[], metavar="FILE",
+                     help="enable an explicitly trusted npm profile for this file (repeatable)")
     cli.add_argument("--locked", action="store_true", help="require matching unifer.lock.json")
     cli.add_argument("file", type=Path, nargs="?", help="Unifer file (default: interactive session)")
     cli.add_argument("--repl", action="store_true", help="start an interactive session")
@@ -1010,6 +1013,12 @@ if __name__ == "__main__":
     args = cli.parse_args()
     if not 1 <= args.precision <= 10000:
         cli.error("--precision must be between 1 and 10000")
+    if args.npm_bindings and not args.file:
+        cli.error("--npm-bindings requires a file")
+    try:
+        npm = npm_bridge.Registry(args.npm_bindings) if args.npm_bindings else npm_bridge.DEFAULT
+    except (OSError, ValueError, RecursionError) as exc:
+        cli.error(str(exc))
     if args.repl and args.file:
         cli.error("--repl does not take a file")
     if args.target == "run-js" and args.check:
@@ -1034,7 +1043,7 @@ if __name__ == "__main__":
         from functools import partial
         sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine, optimize=not args.no_opt), display, args.debug, host))
     try:
-        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine, optimize=not args.no_opt)
+        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine, optimize=not args.no_opt, npm=npm)
         if args.locked:
             if not machine.project.packages:
                 cli.error("--locked requires a package")
@@ -1056,15 +1065,15 @@ if __name__ == "__main__":
                     params = [[p.parts[1] for p in f.get("parameters").all("parameter")]
                               for f in machine.functions.values() if not f.get("typeParams")]
                     output = ir_ts.html(program, machine.project.original[machine.project.entry], params,
-                                        npm_root=machine.project.entry.parent)
+                                        npm_root=machine.project.entry.parent, npm=npm)
                 elif args.target == "run-js":
                     import subprocess
-                    source = ir_ts.emit(program, typed=False) + "\nrun();\n"
+                    source = ir_ts.emit(program, typed=False, npm=npm) + "\nrun();\n"
                     proc = subprocess.run(["node", "--input-type=module"], cwd=machine.project.entry.parent,
                                           input=source.encode("utf-8"))
                     sys.exit(proc.returncode)
                 else:
-                    output = ir_ts.emit(program, typed=args.target == "ts")
+                    output = ir_ts.emit(program, typed=args.target == "ts", npm=npm)
             sys.stdout.buffer.write((output + "\n").encode("utf-8"))
         if args.emit_ir:
             for line in machine.ir_listing():

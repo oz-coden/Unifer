@@ -5,12 +5,15 @@ const path = require('node:path');
 const ts = require('typescript');
 
 // A compatible signature alone does not establish an API's runtime behavior.
-// Only these methods may cross the Lodash boundary.
-const approved = [
+// Keep method selection separate from the extracted signatures.
+const bundled = {lodash: [
   'difference', 'drop', 'dropRight', 'first', 'head', 'initial', 'intersection',
   'last', 'nth', 'reverse', 'slice', 'sortedUniq', 'tail', 'take', 'takeRight',
   'union', 'uniq', 'xor'
-];
+], validator: [
+  'equals', 'escape', 'isAscii', 'isEmail', 'isEmpty', 'isHexColor', 'isInt',
+  'isJSON', 'isLowercase', 'isUUID', 'isUppercase', 'ltrim', 'rtrim', 'trim', 'unescape'
+]};
 
 function extract(file, lodash = false) {
   file = path.resolve(file);
@@ -40,7 +43,28 @@ function extract(file, lodash = false) {
     return (checker.isArrayType(t) || isList) && t.typeArguments?.[0] === item;
   }
 
+  function primitive(t) {
+    if (t.flags === ts.TypeFlags.String) return 'String';
+    if (t.flags & ts.TypeFlags.Boolean) return 'bool';
+    if (checker.isArrayType(t) && t.typeArguments[0].flags === ts.TypeFlags.String)
+      return 'Array<String>';
+  }
+
   function convert(sig) {
+    // Project only the required prefix. In particular, optional options
+    // objects use the library defaults and do not cross the boundary.
+    if (!sig.typeParameters && !sig.thisParameter) {
+      const params = [];
+      for (const p of sig.parameters) {
+        if (p.valueDeclaration.questionToken || p.valueDeclaration.dotDotDotToken) break;
+        const kind = primitive(type(p));
+        if (!kind) return;
+        params.push(kind);
+      }
+      const result = primitive(sig.getReturnType());
+      if (result && params.length && params.length <= 8) return {params, result};
+      return;
+    }
     if (sig.typeParameters?.length !== 1 || sig.thisParameter || !sig.parameters.length) return;
     const [item] = sig.typeParameters;
     const result = sig.getReturnType();
@@ -85,19 +109,29 @@ function extract(file, lodash = false) {
     if (variants.size === 1) methods[name] = JSON.parse([...variants][0]);
     else skipped[name] = variants.size ? 'ambiguous overloads' : 'unsupported signature';
   }
-  return {methods, skipped};
+  return {methods, skipped, style: assignment ? "default" : "namespace", module: !!mod};
 }
 
-function generate() {
-  const {methods} = extract(require.resolve('@types/lodash/index.d.ts'), true);
-  const selected = {};
-  for (const name of approved) {
-    if (!methods[name]) throw Error('Missing or incompatible declaration for lodash.' + name);
-    selected[name] = methods[name];
+function profile(name, file, names, declarations, builtin = false) {
+  if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name) ||
+      require('node:module').isBuiltin(name) || !names.length)
+    throw Error('Expected an npm package name and an explicit list of exports');
+  const {methods, style, module} = extract(file, builtin && name === 'lodash');
+  if (!module) throw Error('Expected a module declaration file');
+  const selected = Object.create(null);
+  for (const key of names) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key) || ['constructor','prototype','default'].includes(key) ||
+        !methods[key] || selected[key]) throw Error('Missing, unsupported or repeated export: ' + key);
+    selected[key] = methods[key];
   }
-  const version = require('@types/lodash/package.json').version;
-  return {format: 'unifer.npm/1', package: 'lodash', declarations: '@types/lodash@' + version,
-          compiler: ts.version, methods: selected};
+  return {format: 'unifer.npm/1', package: name, style, declarations, compiler: ts.version, methods: {...selected}};
+}
+
+function generate(name = 'lodash') {
+  if (!Object.hasOwn(bundled, name)) throw Error('Unknown bundled package');
+  const pkg = '@types/' + name;
+  const file = require.resolve(pkg + '/index.d.ts');
+  return profile(name, file, bundled[name], pkg + '@' + require(pkg + '/package.json').version, true);
 }
 
 function declarations(methods) {
@@ -105,10 +139,10 @@ function declarations(methods) {
   for (const [name, {params, result}] of Object.entries(methods)) {
     const required = params.filter(k => !k.endsWith('?')).length;
     for (let n = required; n <= params.length; n++) {
-      const args = params.slice(0, n).map((k, i) => (k === 'array' ? 'Array<T>' : 'int') + ' a' + i);
+      const args = params.slice(0, n).map((k, i) => (k === 'array' ? 'Array<T>' : k === 'index?' ? 'int' : k) + ' a' + i);
       const effects = params.slice(0, n).includes('index?') ? 'Npm, Overflow' : 'Npm';
-      lines.push((result === 'option' ? 'Option<T>' : 'Array<T>') +
-        ' ' + name + '<T>(' + args.join(', ') + ') where {' + effects + '};');
+      lines.push((result === 'option' ? 'Option<T>' : result === 'array' ? 'Array<T>' : result) +
+        ' ' + name + (params[0] === 'array' ? '<T>(' : '(') + args.join(', ') + ') where {' + effects + '};');
     }
   }
   return lines;
@@ -117,19 +151,22 @@ function declarations(methods) {
 if (require.main === module) {
   try {
     const [mode, file, ...extra] = process.argv.slice(2);
-    if (extra.length) throw Error('Too many arguments');
-    if (mode === '--inspect' && file) {
+    if (mode === '--package' && file && extra.length > 1) {
+      const [types, ...names] = extra;
+      console.log(JSON.stringify(profile(file, types, names, path.basename(types)), null, 2));
+    } else if (extra.length) throw Error('Too many arguments');
+    else if (mode === '--inspect' && file) {
       const {methods, skipped} = extract(file);
       console.log(JSON.stringify({declarations: declarations(methods), skipped}, null, 2));
     } else if (mode === '--check' && file) {
       const actual = JSON.parse(fs.readFileSync(file, 'utf8'));
-      require('node:assert/strict').deepEqual(actual, generate());
-      console.log('Lodash declarations match the bundled bindings.');
-    } else if (!mode) console.log(JSON.stringify(generate(), null, 2));
-    else throw Error('Usage: node bindings.js [--inspect FILE.d.ts | --check BINDINGS.json]');
+      require('node:assert/strict').deepEqual(actual, generate(actual.package));
+      console.log(actual.package + ' declarations match the bundled bindings.');
+    } else if (!mode || (mode === '--bundled' && file)) console.log(JSON.stringify(generate(file), null, 2));
+    else throw Error('Usage: node bindings.js [--inspect FILE.d.ts | --check BINDINGS.json | --bundled NAME | --package NAME FILE.d.ts EXPORT...]');
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
   }
 }
-module.exports = {extract, generate, declarations};
+module.exports = {extract, profile, generate, declarations};

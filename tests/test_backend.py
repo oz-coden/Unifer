@@ -177,7 +177,7 @@ void main() {}
         js = ir_ts.emit(data, typed=False)
         self.assertIn("npmOption(lodash.nth(", js)
         self.assertIn("npmIndex(", js)
-        instr = next(i for f in data["functions"] for i in f["code"] if i[0:1] == ["npm"] and i[2] == "nth")
+        instr = next(i for f in data["functions"] for i in f["code"] if i[0:1] == ["npm"] and i[2] == "npm::lodash::nth")
         instr[-1] = instr[3]
         with self.assertRaisesRegex(ValueError, "npm argument types"):
             ir_ts.emit(data)
@@ -186,6 +186,91 @@ void main() {}
         for expr in ("take([1], true)", 'slice([1], 0, "2")', "head([1], 2)", "nth([1], 1.5)", "drop([1], 1, 2)"):
             with self.subTest(expr=expr), self.assertRaises(Unsupported):
                 self.compile("import npm::lodash;\nvoid main() {\nprintln(lodash." + expr + ");\n}")
+
+    def test_multiple_npm_packages(self):
+        source = """import npm::lodash as ld;
+import npm::validator as v;
+use v.{trim as clean, isEmail};
+bool valid(String s) = isEmail(clean(s));
+void main() {
+    println(ld.uniq(["cat", "cat"]));
+}
+"""
+        data = self.compile(source)
+        js = ir_ts.emit(data, typed=False)
+        self.assertEqual(js.count('from "validator"'), 1)
+        self.assertEqual(js.count('from "lodash"'), 1)
+        self.assertIn("validator.isEmail(", js)
+        # Previous Web IR files carry the unqualified Lodash method name.
+        op = next(i for f in data["functions"] for i in f["code"] if i[0] == "npm" and i[2].endswith("::uniq"))
+        op[2] = "uniq"
+        self.assertIn("lodash.uniq(", ir_ts.emit(data))
+        for bad in ("npm::validator::uniq", "npm::validator::trim", "npm::unknown::uniq"):
+            op[2] = bad
+            with self.assertRaisesRegex(ValueError, "npm"):
+                ir_ts.emit(data)
+        for expr in ("isEmail(5)", "equals(1, 2)", "trim(false)", "uniq([1])"):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                self.compile("import npm::validator;\nvoid main() {\nprintln(validator." + expr + ");\n}")
+
+    def test_profile_isolation(self):
+        import npm_bridge
+        from modules import ModuleError
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "bindings.json"
+            spec = {"format":"unifer.npm/1", "package":"@example/my-words", "style":"namespace",
+                    "methods":{"trim":{"params":["String"],"result":"bool"}}}
+            config.write_text(json.dumps(spec), encoding="utf-8")
+            registry = npm_bridge.Registry([config])
+            source = root / "main.uf"
+            source.write_text("""import "npm:@example/my-words" as words;
+import npm::validator as v;
+bool test(String text) = words.trim(v.trim(text));
+void main() {}
+""", encoding="utf-8")
+            with self.assertRaises(ModuleError):
+                Machine.from_file(source)
+            vm = Machine.from_file(source, npm=registry)
+            vm.run(check_only=True)
+            program = scalar_ir.export(vm, web=True)
+            with self.assertRaisesRegex(ValueError, "npm operation"):
+                ir_ts.emit(program)
+            text = ir_ts.emit(program, npm=registry)
+            self.assertIn('from "@example/my-words"', text)
+            self.assertIn("validator.trim(", text)
+            with self.assertRaisesRegex(ValueError, "offline HTML"):
+                ir_ts.html(program, npm_root=root, npm=registry)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                npm_bridge.Registry([config, config])
+            for key, value in (("package", "../foo"), ("package", "node:fs"), ("package", "lodash"),
+                               ("style", "invalid"), ("methods", {"constructor":{}}),
+                               ("methods", {"x":{"params":["String"],"result":"any"}})):
+                config.write_text(json.dumps({**spec, key:value}), encoding="utf-8")
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    npm_bridge.Registry([config])
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_checked_npm_primitives(self):
+        data = self.compile("""import npm::validator as v;
+bool valid(String s) = v.isEmail(s);
+String clean(String s) = v.trim(s);
+void main() {}
+""")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / "node_modules/validator"
+            package.mkdir(parents=True)
+            (package / "index.js").write_text("exports.isEmail = s => s; exports.trim = s => s.trim();",
+                                              encoding="utf-8")
+            js = ir_ts.emit(data, typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram();
+assert.equal(p.clean("  cat  "), "cat");
+assert.throws(() => p.valid("false"), TypeError);
+"""
+            (root / "demo.mjs").write_text(js, encoding="utf-8")
+            subprocess.run(["node", "demo.mjs"], cwd=tmp, check=True, timeout=10)
 
     def test_npm_rejections(self):
         from modules import ModuleError

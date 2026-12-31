@@ -33,7 +33,8 @@ class Project:
         path = Path("untitled.uf").absolute()
         return cls(path, {path: source}, memory=True)
 
-    def __init__(self, entry, buffers=None, packages=None, *, memory=False):
+    def __init__(self, entry, buffers=None, packages=None, *, memory=False, npm=npm_bridge.DEFAULT):
+        self.npm = npm
         self.memory = memory
         self.entry = entry if memory else Path(entry).resolve()
         self.packages = packages
@@ -164,15 +165,15 @@ class Project:
             m = IMPORT.fullmatch(line)
             if npm or (m and m[1].startswith("npm:")):
                 name, alias = (npm[1], npm[2]) if npm else (m[1][4:], m[2])
-                if name != "lodash":
+                if name not in self.npm.packages:
                     raise ModuleError(path, i+1, f"unsupported npm package {name}")
                 alias = alias or name
-                if alias in self.aliases[path] or alias in LITERALS:
+                if not re.fullmatch(IDENT, alias) or alias in self.aliases[path] or alias in LITERALS:
                     raise ModuleError(path, i+1, f"invalid or duplicate npm alias {alias}")
-                target = npm_bridge.NAMESPACE
+                target = "npm::" + name
                 self.imports[path].add(target)
                 self.aliases[path][alias] = target
-                self.exports.setdefault(target, {k: (path, "public", "function") for k in npm_bridge.METHODS})
+                self.exports.setdefault(target, {k: (path, "public", "function") for k in self.npm.packages[name]})
                 self.headers[path] = i+1
                 lines[i] = line.replace("import", ";mport", 1)
                 continue
@@ -247,8 +248,8 @@ class Project:
         return f"{path}:{location(self.sources[path],local)}"
 
     def allowed(self, name, offset):
-        if name in npm_bridge.CALLS:
-            return npm_bridge.NAMESPACE in self.imports[self.origin(offset)[0]]
+        if name in self.npm.calls:
+            return name.rsplit("::", 1)[0] in self.imports[self.origin(offset)[0]]
         if name not in self.symbols:
             return True
         path, mode = self.symbols[name]

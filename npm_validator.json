@@ -1,0 +1,100 @@
+{
+  "format": "unifer.npm/1",
+  "package": "validator",
+  "style": "default",
+  "declarations": "@types/validator@13.15.11",
+  "compiler": "5.9.3",
+  "methods": {
+    "equals": {
+      "params": [
+        "String",
+        "String"
+      ],
+      "result": "bool"
+    },
+    "escape": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    },
+    "isAscii": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isEmail": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isEmpty": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isHexColor": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isInt": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isJSON": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isLowercase": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isUUID": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "isUppercase": {
+      "params": [
+        "String"
+      ],
+      "result": "bool"
+    },
+    "ltrim": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    },
+    "rtrim": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    },
+    "trim": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    },
+    "unescape": {
+      "params": [
+        "String"
+      ],
+      "result": "String"
+    }
+  }
+}

@@ -204,7 +204,7 @@ run(line => console.log(line));
 
 - インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
-- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py、npm_lodash.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、npm_bridge.py、npm_lodash.json、npm_validator.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
 
 ### 文字列と配列
 
@@ -334,7 +334,7 @@ Web IR は検査済みのプログラムを移すための形式です。外部�
 
 ### npm 連携
 
-[サンプル](../examples/npm/main.uf)は Lodash 4.18.1 を使用します。`import npm::lodash as ld;` と `import "npm:lodash" as ld;` は同じ意味です。別名を省略すると lodash になります。読み込みはファイル単位です。
+[サンプル](../examples/npm/main.uf)は Lodash 4.18.1 と validator 13.15.35 を使用します。`import npm::lodash as ld;` と `import "npm:lodash" as ld;` は同じ意味です。別名を省略すると lodash になります。読み込みはファイル単位です。
 
 ```unifer
 import npm::lodash as ld;
@@ -367,7 +367,15 @@ void main() {
 | difference | xs, ys | ys に含まれない xs の要素。xs 内の重複は保持 |
 | xor | xs, ys | 片方にだけある要素を重複なく列挙 |
 
-型検査と Web IR の検証には [npm_lodash.json](../npm_lodash.json) を使用します。関数の呼び出しには SideEffect に属する Npm エフェクトが付きます。純粋性を要求する `where {}` では使用できません。JavaScript に渡す配列はコピーします。戻り値の配列も要素を検査した後にコピーして凍結します。要素が int のときは bigint のまま扱います。
+validator では以下の関数を使用できます。省略可能な設定オブジェクトや追加の引数は渡さず、ライブラリの既定値を使用します。
+
+| 引数 | 戻り値 | 関数 |
+| --- | --- | --- |
+| String | bool | isAscii、isEmail、isEmpty、isHexColor、isInt、isJSON、isLowercase、isUUID、isUppercase |
+| String, String | bool | equals |
+| String | String | escape、unescape、trim、ltrim、rtrim |
+
+型検査と Web IR の検証には [npm_lodash.json](../npm_lodash.json) と [npm_validator.json](../npm_validator.json) を使用します。関数の呼び出しには SideEffect に属する Npm エフェクトが付きます。純粋性を要求する `where {}` では使用できません。JavaScript に渡す配列はコピーします。戻り値の配列も要素を検査した後にコピーして凍結します。要素が int のときは bigint のまま扱います。
 
 - TypeScript の戻り値が `T | undefined` の場合、undefined を None に、型の合う値を Some に変換します。0、false、空文字列も Some です。null は拒否します。
 - 添字と個数に限り int を JavaScript の number に変換します。この引数を指定した呼び出しには Overflow も推論されます。安全な整数範囲（絶対値が 9,007,199,254,740,991 以下）を超えた場合は、外部関数を呼ぶ前に例外を送出します。
@@ -380,10 +388,11 @@ void main() {
 npm ci --prefix examples/npm --ignore-scripts
 node examples/npm/bindings.test.js
 node examples/npm/bindings.js --check npm_lodash.json
-node examples/npm/bindings.js > candidate.json
+node examples/npm/bindings.js --check npm_validator.json
+node examples/npm/bindings.js --bundled validator > candidate.json
 ```
 
-引数なしで実行すると、インストール済みの @types/lodash から対応する関数の型を生成します。公開する名前は明示的に選択しています。互換性のある宣言を解決できない場合や、対応可能なオーバーロードの変換結果が複数に分かれる場合は生成に失敗します。更新する場合は candidate.json と既存の型情報の差を確認してから差し替えてください。通常の型検査やエディタ補完は同梱データを参照します。
+引数なしでは @types/lodash を使用します。`--bundled` には lodash または validator を指定できます。公開する名前は明示的に選択しています。互換性のある宣言を解決できない場合や、対応可能なオーバーロードの変換結果が複数に分かれる場合は生成に失敗します。更新する場合は candidate.json と既存の型情報の差を確認してから差し替えてください。通常の型検査やエディタ補完は同梱データを参照します。
 
 別のライブラリを調べる場合、たとえば次の内容を example.d.ts に保存します。
 
@@ -400,14 +409,42 @@ Option<T> element<T>(Array<T> a0) where {Npm};
 Option<T> element<T>(Array<T> a0, int a1) where {Npm, Overflow};
 ```
 
-候補は型を確認するための表示です。実行可能なトップレベル定義や自動インストールの指定にはなりません。変換対象は、型変数1つを共有する配列と省略可能な数値引数を取り、同型の配列または省略可能な要素を返す関数です。配列の可変長引数は2配列に限定し、数値引数は整数として使用できるという仮定で表示します。任意の数値やコールバック、複雑な条件型には一般対応していません。Lodash の reverse には書き込み可能な配列の制約を扱う専用処理があります。候補の抽出だけでは実行可能な npm パッケージは増えません。
+候補は型を確認するための表示です。実行可能なトップレベル定義や自動インストールの指定にはなりません。総称関数では、型変数1つを共有する配列と省略可能な数値引数を取り、同型の配列または省略可能な要素を返す関数に対応します。配列の可変長引数は2配列に限定し、数値引数は整数として使用できるという仮定で表示します。任意の数値やコールバック、複雑な条件型には一般対応していません。Lodash の reverse には書き込み可能な配列の制約を扱う専用処理があります。候補の抽出だけでは実行可能な npm パッケージは増えません。
+
+#### 追加パッケージの選択
+
+`--package` の引数は npm パッケージ名、モジュールの宣言ファイル、公開する関数名の順です。複数の関数を指定できます。例では [package-lock.json](../examples/npm/package-lock.json) に固定した change-case 5.4.4 を使用します。ライブラリのバージョンと宣言ファイルが一致することを確認してください。
+
+```sh
+node examples/npm/bindings.js --package change-case examples/npm/node_modules/change-case/dist/index.d.ts camelCase kebabCase split > case.json
+python3 unifer.py --npm-bindings case.json --check examples/npm/custom.uf
+python3 unifer.py --npm-bindings case.json --run-js examples/npm/custom.uf
+```
+
+```unifer
+import "npm:change-case" as words;
+import npm::lodash;
+import npm::validator as check;
+
+String slug(String text) = words.kebabCase(check.trim(text));
+Array<String> keywords(String text) = lodash.uniq(words.split(text));
+```
+
+この例では生成済みの [change-case.json](../examples/npm/change-case.json) も同梱しています。上記のコマンドの case.json の代わりに examples/npm/change-case.json を指定すると、型検査だけなら npm ci の前でも実行できます。
+
+パッケージ名にハイフンやスコープが含まれる場合は、引用符と識別子の別名を使用します。呼び出しは import を記述したファイル内だけで解決します。Web IR にはパッケージ名を含む関数名を記録します。0.21 以前の IR の修飾のない npm 命令は従来どおり Lodash に解決します。
+
+- 非総称関数は String、bool、Array&lt;String&gt; の必須引数1〜8個と、これらの型の戻り値に対応します。省略可能な引数と末尾の可変長引数は渡しません。オブジェクト引数、Promise、任意のコールバックやクラスを扱う一般的な変換には未対応です。
+- `export =` は既定インポートに、名前付きエクスポートは名前空間インポートに変換します。既定エクスポートの関数そのものを呼ぶ形式には対応していません。型情報の生成は対象パッケージの JavaScript を実行しません。実行時は戻り値が宣言型と一致することを検査します。
+- `--npm-bindings FILE` は繰り返し指定できます。同名パッケージの上書きは禁止です。指定した型情報はそのプロセスの対象プログラムだけに適用されます。IR 自体から新しいパッケージを登録することはできません。保存した IR を変換する場合も `python3 ir_ts.py input.json --npm-bindings case.json --target js` のように指定します。
+- 型情報は実行権限を制限する仕組みではありません。信頼できるパッケージ、型情報、プログラムにのみ実行を許可してください。追加パッケージは CLI の型検査、JS・TS 変換、Node.js 実行の対象です。エディタ補完とオフライン HTML は組み込みパッケージに限定しています。
 
 #### 実行と配布
 
 - `--check`、`--effects`、JavaScript・TypeScript・Web IR の生成は依存パッケージを実行しません。パッケージを自動インストールする処理もありません。
 - `--run-js` は入力ファイルのディレクトリで Node.js を起動し、生成コードの main を実行します。npm パッケージの初期化コードも Node.js の権限で実行されるため、信頼する依存関係だけを使用してください。Python インタプリタと C99 出力は npm 呼び出しに対応していません。
-- `--emit-html` は入力ファイルと同じディレクトリの node_modules/lodash から lodash.min.js と LICENSE を読み、両方の SHA-256 が想定した 4.18.1 の配布物と一致する場合だけ Web Worker 用のコードに同梱します。生成後はネットワーク不要です。
-- JS と TS の出力には `import lodash from "lodash";` が残ります。保存したファイルから lodash を解決できるようにしてください。TS では @types/lodash も使います。Unifer のロックファイルと npm の package-lock.json は別々に管理します。
+- `--emit-html` は入力ファイルと同じディレクトリの node_modules から、使用する組み込みパッケージのブラウザ用 JS と LICENSE を読みます。各ファイルの SHA-256 が固定バージョンの配布物と一致する場合だけ Web Worker 用のコードに同梱します。生成後はネットワーク不要です。
+- JS と TS の出力には使用したパッケージの import 文が残ります。保存先からパッケージを解決できるようにしてください。TS のサンプルでは @types/lodash と @types/validator を使用します。
 
 以下はリポジトリ直下で依存関係を準備し、生成した TypeScript を ES モジュールとして実行する例です。Node.js、npm と tsc が必要です。
 

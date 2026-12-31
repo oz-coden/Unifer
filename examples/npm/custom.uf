@@ -1,0 +1,12 @@
+import "npm:change-case" as words;
+import npm::lodash;
+import npm::validator as check;
+
+String slug(String text) = words.kebabCase(check.trim(text));
+Array<String> keywords(String text) = lodash.uniq(words.split(text));
+
+void main() {
+    println(slug(" Hello Unifer "));
+    println(words.camelCase("Hello Unifer"));
+    println(keywords("Hello Unifer Hello"));
+}
