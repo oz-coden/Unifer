@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Unifer · Web Runner</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f3;color:#172f30;font:15px system-ui,sans-serif}
+:root{--border:#d8dfda;--green:#08685b;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+header,nav,.row,.bar,footer{display:flex;align-items:center;gap:12px}header{height:72px;border-bottom:1px solid var(--border);background:white;padding:0 max(5vw,calc((100vw - 1280px)/2))}
+strong{font-size:23px;letter-spacing:-1px}.sub{color:#627575;font-size:14px}.space{flex:1}
+.status{font-size:12px;color:var(--green);font-weight:600;display:flex;align-items:center;gap:7px}
+.status:before{content:"";width:7px;height:7px;background:#219876;border-radius:50%}
+main{width:min(90%,1280px);margin:40px auto}h1{font-size:clamp(25px,3vw,36px);margin:0;letter-spacing:-1.2px}p{line-height:1.8;color:#506565;margin:8px 0 25px;font-size:14px}
+.grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr);gap:20px}
+section{background:white;border:1px solid var(--border);border-radius:16px;overflow:hidden;min-width:0}
+section.code{background:#15292d;border-color:#15292d;color:#daebeb;display:flex;flex-direction:column}
+nav{gap:2px;background:#1f373b;overflow:auto;padding:0 12px}button,input,select{font:inherit;min-height:43px;border-radius:9px;border:1px solid var(--border);padding:0 13px;color:inherit;background:white}
+button,select{cursor:pointer}button:hover{background:#eef5ef}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #21b497;outline-offset:-3px}
+nav button{font:14px var(--mono);padding:0 13px;background:none;border:none;border-bottom:3px solid transparent;color:#b2c9ca;border-radius:0;min-height:56px;white-space:nowrap}
+nav button:hover{background:#29474b}nav [aria-pressed=true]{color:#85f0c3;border-color:#85f0c3}
+pre{font:14px/1.72 var(--mono);margin:0;tab-size:4}
+#listing{overflow:auto;padding:18px 22px 18px 0;min-height:260px;height:clamp(380px,54vh,610px);flex:1 1 auto}
+#listing div{min-height:1.72em}#listing div:before{content:attr(data-n);width:3em;display:inline-block;text-align:right;margin-right:1.4em;color:#799697;user-select:none}
+.kw{color:#87e8c0}.num{color:#ffc388}.fn{color:#97ccff}.comment{color:#91a9aa}
+.bar{border-top:1px solid #345156;padding:10px 17px;color:#b6cece;font:13px var(--mono)}.bar button{font:13px system-ui;background:transparent;min-height:35px;border-color:#466267}.bar button:hover{background:#254449}
+form{padding:24px}h2{margin:0;font-size:17px}.control{display:grid;gap:7px;margin-top:17px}label,.label{font-size:13px;color:#506565;font-weight:600}
+select,input{width:100%;min-width:0;font-family:var(--mono);color:#173333;background:#fafbf9}
+#args{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:0 12px;max-height:265px;overflow:auto}
+#signature{font:13px/1.6 var(--mono);color:var(--green);overflow-wrap:anywhere;margin-top:14px}
+.run{display:flex;justify-content:center;align-items:center;gap:9px;margin-top:19px;width:100%;border:none;font-weight:650;color:white;background:var(--green);min-height:47px}.run:hover{background:#005143}
+.output{padding:22px 24px;border-top:1px solid var(--border)}
+#state{font-size:12px;color:var(--green);font-weight:600}#out{white-space:pre-wrap;overflow-wrap:anywhere;max-height:330px;overflow:auto;background:#edf4ef;border-radius:10px;margin-top:15px;font-size:16px;line-height:1.7;padding:16px;min-height:107px}
+#out.error{color:#9a3d26;background:#fff0eb}footer{font-size:12px;color:#657575;justify-content:space-between;margin:18px 0}
+@media(max-width:850px){.grid{grid-template-columns:1fr}.controls{grid-row:1}main{margin:23px auto}header{height:60px}.sub{display:none}form,.output{padding:18px}#listing{height:340px}nav button{font-size:12px;padding:0 9px}nav{padding:0 4px}footer{flex-wrap:wrap}.bar{padding:8px 12px}}
+</style>
+<header><svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#08685b"/><path d="M10 9v10a8 8 0 0 0 16 0V9" fill="none" stroke="#d4ffe5" stroke-width="5"/><path d="M26 9v10" fill="none" stroke="#78dfac" stroke-width="5"/></svg>
+<strong>Unifer</strong><span class="sub">/　Web Runner</span><span class="space"></span><span class="status">オフライン実行</span></header>
+<main>
+<h1>ブラウザで関数を試す</h1>
+<p>関数を選んで引数を変えると、Unifer から生成した JavaScript で計算できます。</p>
+<div class="grid">
+<section class="code"><nav id="tabs" aria-label="表示するコード"></nav>
+<pre id="listing" tabindex="0" aria-label="コード"></pre>
+<div class="bar"><span id="lines"></span><span class="space"></span><button id="copy">コピー</button><button id="save">保存 ↓</button></div></section>
+<section class="controls">
+<form id="runner"><h2>関数と引数</h2>
+<div class="control"><label for="pick">関数</label><select id="pick"></select></div>
+<div id="args"></div><div id="signature"></div>
+<button type="submit" class="run"><svg width="14" height="16" viewBox="0 0 14 16" fill="currentColor" aria-hidden="true"><path d="M1 1L13 8 1 15Z"/></svg><span id="action">実行する</span></button>
+</form>
+<div class="output"><div class="row"><h2>実行結果</h2><span class="space"></span><span id="state" role="status"></span></div><pre id="out" aria-live="polite"></pre></div>
+</section>
+</div>
+<footer><span id="meta"></span><span>ES2020　/　BigInt</span></footer>
+</main>
+<script>
+const data = /*PROGRAM_DATA*/;
+const byId = id => document.getElementById(id);
+const functions = data.ir.functions;
+const formats = [
+  ["Unifer", "uf", data.source], ["TypeScript", "ts", data.ts],
+  ["JavaScript", "mjs", data.js], ["IR", "json", JSON.stringify(data.ir, null, 2)]
+].filter(item => item[2] != null);
+let current, worker, workerURL, timer;
+function show(item) {
+  current = item;
+  const listing = byId("listing");
+  listing.replaceChildren();
+  const lines = item[2].trimEnd().split("\n");
+  const keywords = /(;{2}.*|^\/\/ .*$|\b(?:function|void|int|bool|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|continue|throw|new)\b|\b\d+n?\b|[\w$]+(?=\())/g;
+  lines.forEach((line, n) => {
+    const row = document.createElement("div");
+    row.dataset.n = n + 1;
+    for (const [i, part] of line.split(keywords).entries()) {
+      if (i % 2 === 0) row.append(part);
+      else {
+        const span = document.createElement("span");
+        span.className = /^;;|^\/\//.test(part) ? "comment" : /^\d/.test(part) ? "num" :
+          /^(int|bool|void|function|return|const|let|export|true|false|bigint|boolean|if|else|switch|case|continue|throw|new)$/.test(part) ? "kw" : "fn";
+        span.textContent = part;
+        row.append(span);
+      }
+    }
+    listing.append(row);
+  });
+  listing.scrollTo(0, 0);
+  byId("lines").textContent = lines.length + " lines";
+  [...byId("tabs").children].forEach((b,i) => b.setAttribute("aria-pressed", String(formats[i] === item)));
+}
+for (const item of formats) {
+  const button = document.createElement("button");
+  button.textContent = item[0];
+  button.onclick = () => show(item);
+  byId("tabs").append(button);
+}
+byId("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([current[2]], {type:"text/plain;charset=utf-8"}));
+  a.download = "program." + current[1];
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+};
+byId("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(current[2]);
+    byId("copy").textContent = "コピー済み";
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(byId("listing"));
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    byId("copy").textContent = "選択済み";
+  }
+  setTimeout(() => byId("copy").textContent = "コピー", 1700);
+};
+const pick = byId("pick");
+functions.forEach((fn,i) => pick.add(new Option(fn.name, String(i))));
+byId("meta").textContent = data.ir.format + "　/　" + functions.length + " functions";
+function stop() {
+  if (worker) worker.terminate();
+  worker = null;
+  if (workerURL) URL.revokeObjectURL(workerURL);
+  workerURL = null;
+  clearTimeout(timer);
+  byId("action").textContent = "実行する";
+}
+function result(text, state, failed = false) {
+  byId("out").textContent = text;
+  byId("out").classList.toggle("error", failed);
+  byId("state").textContent = state;
+}
+function selectFunction() {
+  stop();
+  const fn = functions[pick.value];
+  const types = fn.types.slice(0,fn.params);
+  byId("signature").textContent = fn.name + "(" + types.join(", ") + ") → " + fn.returns;
+  const args = byId("args");
+  args.replaceChildren();
+  types.forEach((type, i) => {
+    const box = document.createElement("div");
+    box.className = "control";
+    const label = document.createElement("label");
+    label.htmlFor = "arg" + i;
+    label.textContent = (data.params?.[pick.value]?.[i] ?? "arg" + (i+1)) + " · " + type;
+    const input = document.createElement(type === "bool" ? "select" : "input");
+    input.id = label.htmlFor;
+    if (type === "bool") input.append(new Option("true"), new Option("false"));
+    else {
+      input.value = i === 0 ? "12" : "5";
+      input.maxLength = 4096;
+      input.autocomplete = "off";
+      input.spellcheck = false;
+    }
+    box.append(label, input);
+    args.append(box);
+  });
+  result("実行すると結果が表示されます。", "待機中");
+}
+const harness = '\nself.onmessage = ({data}) => {\n' +
+  '  try {\n' +
+  '    const output = []; let size = 0;\n' +
+  '    const program = createProgram(s => { if ((size += s.length + 1) > 100000) throw new Error("OutputLimit"); output.push(s); });\n' +
+  '    const v = program[data.name](...data.args);\n' +
+  '    if (v !== undefined) output.push(String(v));\n' +
+  '    const text = output.join("\\n"); if (text.length > 100000) throw new Error("OutputLimit");\n' +
+  '    self.postMessage({text});\n' +
+  '  } catch(e) { self.postMessage({error:e.message}); }\n' +
+  '};';
+function execute() {
+  if (worker) { stop(); result("実行を中断しました。", "中断"); return; }
+  const fn = functions[pick.value];
+  try {
+    const args = Array.from(byId("args").children, (box,i) => {
+      const v = box.lastElementChild.value.trim();
+      if (fn.types[i] === "bool") return v === "true";
+      if (!/^-?[0-9]+$/.test(v)) throw new Error("整数を入力してください。");
+      return BigInt(v);
+    });
+    // Classic workers also work in browsers that restrict module workers on file: URLs.
+    const script = data.js.replace(/^export function /gm, "function ");
+    workerURL = URL.createObjectURL(new Blob(['"use strict";\n', script, harness], {type:"text/javascript"}));
+    worker = new Worker(workerURL);
+    const active = worker;
+    function finish(text, error) {
+      if (worker !== active) return;
+      stop();
+      result(error || text || "出力はありません。", error ? "エラー" : "完了", Boolean(error));
+    }
+    worker.onmessage = e => finish(e.data.text, e.data.error);
+    worker.onerror = () => finish(null, "この環境で Web Worker を開始できません。");
+    timer = setTimeout(() => finish(null, "実行時間の上限（3秒）を超えました。"), 3000);
+    byId("action").textContent = "停止する";
+    result("計算中…", "実行中");
+    worker.postMessage({name:fn.name, args});
+  } catch(e) { stop(); result(e.message, "エラー", true); }
+}
+pick.onchange = selectFunction;
+byId("args").oninput = () => { stop(); result("実行して新しい値を確認できます。", "入力変更"); };
+byId("runner").onsubmit = event => { event.preventDefault(); execute(); };
+show(formats[0]);
+pick.value = String(data.ir.entry);
+selectFunction();
+execute();
+</script>
+</html>

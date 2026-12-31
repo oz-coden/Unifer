@@ -178,3 +178,36 @@ cc -std=c99 -O2 scalar.c -lgmp -o scalar
 | `["return", null]` | void 関数から戻る。値を返す場合は null の位置にレジスタ番号を指定 |
 
 出力時と C への変換時に、形式、命令、型、呼び出し先、前方分岐、全経路でのレジスタ初期化を検査します。生成する C の識別子は数値から構築します。検査はプログラムの実行時間や消費メモリの上限を保証しません。
+
+## Web 向けの変換
+
+[ir_ts.py](../ir_ts.py) は C99 と同じスカラー IR と検証処理を使います。上記の型と命令の範囲で、ES2020 向けの TypeScript または JavaScript のモジュールを生成します。変換には Python 標準ライブラリだけを使用し、main は実行しません。
+
+```sh
+python3 unifer.py --emit-ts examples/web.uf > web.ts
+python3 unifer.py --emit-js examples/web.uf > web.mjs
+python3 unifer.py --emit-html examples/web.uf > web.html
+```
+
+TypeScript コンパイラがあれば `tsc --strict --target ES2020 --module ES2020 web.ts` で web.js を生成できます。web.mjs は直接読み込めます。次の例を同じディレクトリに test.mjs として保存し、`node test.mjs` で実行します。
+
+```js
+import { createProgram, run } from "./web.mjs";
+
+const program = createProgram();
+console.log(program.damage(100n, 27n));  // 73n
+console.log(program.enabled(true, 73n)); // true
+console.log(program.quotient(-12n, -5n));  // 3n
+console.log(program.remainder(-12n, -5n)); // 3n
+run(line => console.log(line));
+```
+
+- インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は各関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
+- int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに ir_c.py が必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+
+### HTML の共有と実行
+
+HTML は生成済みの JavaScript を Web Worker で実行します。BigInt と Blob URL を使った Worker に対応するブラウザで開いてください。関数と引数を変更でき、ソース表示欄から各形式のファイルを保存できます。ブラウザ上で Unifer の再コンパイルはできません。
+
+実行は手動で中断できます。HTML 版には1回3秒、出力約10万文字の上限があります。メモリ使用量の制限はありません。配布時には、エントリーファイルのコメントも含むソースと、変換したすべての関数が埋め込まれる点に注意してください。

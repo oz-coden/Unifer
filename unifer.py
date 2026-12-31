@@ -986,7 +986,13 @@ if __name__ == "__main__":
     cli.add_argument("--engine", choices=("ir", "ast"), default="ir",
                      help="execute checked expression IR (default) or use the tree walker")
     cli.add_argument("--no-opt", action="store_true", help="disable expression IR optimizations")
-    cli.add_argument("--emit-ir-json", action="store_true", help="export standalone int/bool IR as JSON")
+    exports = cli.add_mutually_exclusive_group()
+    exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
+                         help="export standalone int/bool IR as JSON")
+    for target, description in (("ts", "TypeScript module"), ("js", "ES2020 module"),
+                                ("html", "offline browser runner including entry source")):
+        exports.add_argument("--emit-" + target, dest="target", action="store_const", const=target,
+                             help="export scalar program as " + description)
     cli.add_argument("--emit-ir", action="store_true", help="list checked expression IR without running main")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
@@ -1001,8 +1007,8 @@ if __name__ == "__main__":
         cli.error("--precision must be between 1 and 10000")
     if args.repl and args.file:
         cli.error("--repl does not take a file")
-    if args.emit_ir_json and (args.emit_ir or args.effects or args.engine != "ir" or not args.file):
-        cli.error("--emit-ir-json requires a file, the ir engine and no other listing")
+    if args.target and (args.emit_ir or args.effects or args.engine != "ir" or not args.file):
+        cli.error("code export requires a file, the ir engine and no other listing")
     if args.emit_ir and (not args.file or args.engine != "ir"):
         cli.error("--emit-ir requires a file and the ir engine")
     if not args.file and (args.check or args.effects):
@@ -1030,11 +1036,22 @@ if __name__ == "__main__":
             machine.text_files = TextFiles(args.allow_read, args.allow_write)
         except ValueError as exc:
             cli.error(str(exc))
-        machine.run(args.check or args.effects or args.emit_ir or args.emit_ir_json)
-        if args.emit_ir_json:
+        machine.run(args.check or args.effects or args.emit_ir or args.target is not None)
+        if args.target:
             import json
             import scalar_ir
-            print(json.dumps(scalar_ir.export(machine), indent=2))
+            program = scalar_ir.export(machine)
+            if args.target == "json":
+                output = json.dumps(program, indent=2)
+            else:
+                import ir_ts
+                if args.target == "html":
+                    params = [[p.parts[1] for p in f.get("parameters").all("parameter")]
+                              for f in machine.functions.values()]
+                    output = ir_ts.html(program, machine.project.sources[machine.project.entry], params)
+                else:
+                    output = ir_ts.emit(program, typed=args.target == "ts")
+            sys.stdout.buffer.write((output + "\n").encode("utf-8"))
         if args.emit_ir:
             for line in machine.ir_listing():
                 print(line)

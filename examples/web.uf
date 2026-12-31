@@ -1,0 +1,19 @@
+int damage(int hp, int amount) =
+    hp <= amount ? 0 : hp - amount;
+
+int factorial(int n) =
+    n <= 1 ? 1 : n * factorial(n - 1);
+
+int quotient(int a, int b) = a // b;
+int remainder(int a, int b) = a % b;
+
+bool inRange(int n) = 0 <= n <= 100;
+bool enabled(bool active, int hp) = active && hp > 0;
+
+void main() {
+    println(damage(100, 27));
+    println(factorial(50));
+    println(quotient(-12, -5));
+    println(remainder(-12, -5));
+    println(enabled(true, 73));
+}

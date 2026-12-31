@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "extension/runtime" if (ROOT / "extension").exists() else ROOT
 sys.path.insert(0, str(RUNTIME))
 import ir_c
+import ir_ts
 import scalar_ir
 from objects import Unsupported
 from ownership import Transfer
@@ -195,3 +196,53 @@ class ScalarBackend(unittest.TestCase):
             result = subprocess.run([exe], text=True, capture_output=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("DivisionByZero", result.stderr)
+
+    def test_web_validation_and_embedding(self):
+        data = self.export(SAMPLE)
+        data["functions"][0]["name"] = "</script><script>unexpected()"
+        page = ir_ts.html(data, "</script><img>")
+        self.assertEqual(page.lower().count("</script>"), 1)
+        self.assertNotIn("<img>", page)
+        data["functions"][1]["name"] = data["functions"][0]["name"]
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            ir_ts.emit(data)
+        data["functions"][0]["code"][0] = ["jump", 0]
+        with self.assertRaisesRegex(ValueError, "branch target"):
+            ir_ts.emit(data, typed=False)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_javascript(self):
+        for opt in (False, True):
+            data = self.export(SAMPLE, opt)
+            data["functions"][0]["name"] = "__proto__"
+            script = ir_ts.emit(data, typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram();
+assert.equal(p.__proto__(5n), 120n);
+assert.equal(p.fits(0n), true);
+assert.equal(p.div(-9007199254740993n, 2n), -4503599627370497n);
+assert.throws(() => p.div(1n, 0n), /DivisionByZero/);
+assert.throws(() => p.fits(1), TypeError);
+assert.throws(() => p.div(true, 2n), TypeError);
+assert.throws(() => p.fits(), TypeError);
+assert.throws(() => p.__proto__(600n), /CallDepthExceeded/);
+run();
+"""
+            out = subprocess.check_output(["node", "--input-type=module"], input=script,
+                                          text=True, timeout=15)
+            self.assertEqual(out, run(SAMPLE, "ast")[1])
+
+    @unittest.skipUnless(shutil.which("tsc") and shutil.which("node"), "requires tsc and Node.js")
+    def test_typescript(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "sample.mts"
+            source.write_text(ir_ts.emit(self.export(SAMPLE)) + """
+const x: bigint = createProgram().fact(5n);
+const ok: boolean = createProgram().fits(x);
+if (ok || x !== 120n) throw new Error("unexpected value");
+run();
+""", encoding="utf-8")
+            subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                            source.name], cwd=temp, check=True, timeout=45)
+            output = subprocess.check_output(["node", "sample.mjs"], cwd=temp, text=True, timeout=10)
+            self.assertEqual(output, run(SAMPLE, "ast")[1])
