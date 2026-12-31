@@ -1073,7 +1073,11 @@ class Checker:
             for p in node.all("lambdaArg")]
         if len({key for key, _ in params}) != len(params):
             self.fail(node, "duplicate lambda parameter")
-        local = self.lambda_scopes.setdefault(id(node), env.copy()).copy()
+        # A nested lambda can first be visited while outer parameter types are pending.
+        # Refresh its lexical snapshot only at the definition, never at a call site.
+        if not expected or id(node) not in self.lambda_scopes:
+            self.lambda_scopes[id(node)] = env.copy()
+        local = self.lambda_scopes[id(node)].copy()
         inputs = []
         for i, (key, declared) in enumerate(params):
             inferred = expected[i] if i < len(expected) else None
@@ -1353,7 +1357,7 @@ class Checker:
                 return Applied("array", seq.item)
             return "int" if key == "count" else "bool"
         if seeded:
-            self.require(expr, inputs[0], sig.output)
+            self.require(node, inputs[0], sig.output)
             if key == "scan":
                 length = None if seq.length is None else seq.length + 1
                 return Applied("array", inputs[0], length)

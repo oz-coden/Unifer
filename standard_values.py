@@ -3,7 +3,6 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import PurePosixPath
 import re
 
-from objects import Fault, Unsupported
 
 CONSTRUCTORS = {
     "Date": ("int", "int", "int"), "Time": ("int", "int", "int"),
@@ -36,6 +35,7 @@ EFFECTS = {
 
 
 def construct(kind, args):
+    from objects import Fault
     try:
         if kind == "Duration":
             return timedelta(seconds=args[0])
@@ -51,6 +51,7 @@ def utc_now():
 
 
 def invoke(vm, value, op, args, case):
+    from objects import Fault, Unsupported
     if op in ("exists", "list"):
         if vm.constant:
             raise Unsupported("file operations require a direct runtime call")
@@ -80,6 +81,7 @@ def invoke(vm, value, op, args, case):
 
 
 def text(s, op, args):
+    from objects import Fault
     if op in REGEX:
         try:
             pattern = re.compile(args[0])

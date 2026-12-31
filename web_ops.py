@@ -2,6 +2,7 @@
 from ir_c import index, require
 import npm_bridge
 import web_numeric
+import web_std
 import re
 
 FORMAT = "unifer.web/1"
@@ -37,7 +38,7 @@ def product(t):
         return False
     slots = fields(t)
     return len(slots) >= 2 and ", ".join(slots) == t[1:-1] and all(
-        x in ITEMS + ARRAYS + OPTIONS or class_item(x) or
+        x in ITEMS + ARRAYS + OPTIONS + NUMBERS + web_std.VALUES + ("Array<rat>", "Option<rat>") or class_item(x) or
         x.startswith("Option<") and x.endswith(">") and class_item(x[7:-1]) for x in slots)
 
 
@@ -71,7 +72,7 @@ NUMBERS = web_numeric.KINDS
 
 
 def result_item(t):
-    return t in RESULT_ITEMS + NUMBERS or class_item(t) or product(t)
+    return t in RESULT_ITEMS + NUMBERS + web_std.VALUES or class_item(t) or product(t)
 
 
 def is_result(t):
@@ -88,12 +89,12 @@ def error_type(t):
 
 
 def array(t):
-    return t == "Array<Json>" or t in ARRAYS + GROUPS or (isinstance(t, str) and t.startswith("Array<") and t.endswith(">")
+    return t in ("Array<Json>", "Array<rat>", "Array<Array<rat>>") or t in ARRAYS + GROUPS or (isinstance(t, str) and t.startswith("Array<") and t.endswith(">")
                            and (product(t[6:-1]) or class_item(t[6:-1])))
 
 
 def option(t):
-    return t in OPTIONS + ("Option<Json>", "Option<Array<Json>>") or (isinstance(t, str) and t.startswith("Option<") and t.endswith(">")
+    return t in OPTIONS + ("Option<Json>", "Option<Array<Json>>", "Option<Array<rat>>") or (isinstance(t, str) and t.startswith("Option<") and t.endswith(">")
                             and (t[7:-1] in NUMBERS or product(t[7:-1]) or class_item(t[7:-1])))
 
 
@@ -107,7 +108,7 @@ def memo(t):
 
 
 def valid(t):
-    return isinstance(t, str) and "@" not in t and (is_result(t) or t in NUMBERS or t in ("None", "Range", "Json", "Failure") or t in ITEMS + SETS + MAPS or product(t) or array(t)
+    return isinstance(t, str) and "@" not in t and (is_result(t) or t in NUMBERS + web_std.VALUES + web_std.TASKS or t in ("None", "Range", "Json", "Failure") or t in ITEMS + SETS + MAPS or product(t) or array(t)
             or option(t) or lazy(t) or memo(t))
 
 
@@ -119,6 +120,10 @@ def schema(t, kinds=None):
         return "Memo"
     if t == "Range":
         return "IntRange"
+    if t in web_std.VALUES:
+        return "U" + t
+    if t in web_std.TASKS:
+        return "UTask" if t.startswith("Task") else "URunning"
     if t in ("None", "Json", "Failure") + NUMBERS:
         return t
     if t in ITEMS:
@@ -171,7 +176,7 @@ JSON_OPS = {
 }
 RESULT_CALLBACKS = ("result.map", "result.flatMap", "result.mapError")
 RESULT_OPS = ("result.okValue", "result.errValue", "result.orElse", "result.isOk", "result.isErr")
-STANDARD = (*NUMBERS, "sqrt", "approxEqual", "abs", "parseJson", "toJson", "gcd", "lcm", "factorial", "floor", "ceil", "round", "toIntOrNone", "toString")
+STANDARD = (*web_std.GLOBALS, *NUMBERS, "sqrt", "approxEqual", "abs", "parseJson", "toJson", "gcd", "lcm", "factorial", "floor", "ceil", "round", "toIntOrNone", "toString")
 OPTION_CALLBACKS = ("option.map", "option.flatMap", "option.filter")
 LAZY_CALLBACKS = ("generate", "unfold", "lazy.map", "lazy.flatMap", "lazy.filter", "lazy.takeWhile", "lazy.each")
 LAZY_OPS = ("lazy", "lazy.take", "lazy.drop", "lazy.first", "lazy.toArray")
@@ -208,7 +213,7 @@ ARRAY_METHODS = {
 
 
 def handles(op):
-    if op in web_numeric.OPS or op == "attempt" or op in JSON_OPS or op in RESULT_OPS + LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
+    if op in web_std.OPS or op in web_numeric.OPS or op == "attempt" or op in JSON_OPS or op in RESULT_OPS + LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
         return True
     return op in ("array.zip", "array.unzip", "array.chunked", "array.windowed", "isNone") or op in STANDARD or op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
@@ -276,6 +281,8 @@ def check_memo(op, args, read, funcs):
 
 
 def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
+    if op in web_std.OPS:
+        return web_std.check(op, list(map(read, args)))
     if op in web_numeric.OPS:
         return web_numeric.check(op, args, read)
     if op == "attempt":
@@ -438,6 +445,8 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
             return f"Option<{seq[6:-1]}>" if op == "find" else f"({seq}, {seq})"
         return {"any": "bool", "all": "bool", "count": "int"}.get(op, seq)
     types = [read(r) for r in args]
+    if op in ("round", "floor", "ceil") and len(types) == 1 and types[0] in NUMBERS:
+        return "int"
     if op in ("abs", "gcd", "lcm", "factorial", "floor", "ceil", "round"):
         require(types == ["int"] * (2 if op in ("gcd", "lcm") else 1), "integer math")
         return "int"
@@ -445,7 +454,7 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         require(len(types) == 1, "toString")
         return "String"
     if op == "array.zip":
-        require(len(types) == 2 and all(t in ARRAYS for t in types), "zip")
+        require(len(types) == 2 and all(t in ARRAYS + ("Array<rat>",) for t in types), "zip")
         return f"Array<({types[0][6:-1]}, {types[1][6:-1]})>"
     if op == "array.unzip":
         require(len(types) == 1 and array(types[0]) and product(types[0][6:-1]), "unzip")
@@ -466,6 +475,8 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         params, out = ARRAY_METHODS[op]
         require(types[1:] == [bindings.get(p, p) for p in params], "array method arguments")
         item = bindings["T"]
+        if item == "rat" and op in ("array.sorted", "array.sortedDescending", "array.sum", "array.product"):
+            return types[0] if op.startswith("array.sorted") else "rat"
         if op in ("array.sorted", "array.sortedDescending", "array.minOrNone", "array.maxOrNone"):
             require(item in ("int", "String"), "ordered elements")
         if op in ("array.sum", "array.product"):
@@ -633,7 +644,9 @@ def async_functions(funcs, npm):
     pending, synchronous = set(), set()
     for i, fn in enumerate(funcs):
         for op, _, *args in fn["code"]:
-            if op in ("call", "attempt"):
+            if op == "await":
+                pending.add(i)
+            elif op in ("call", "attempt"):
                 callers[args[0]].add(i)
             elif op == "dispatch":
                 for target in args[2].values():

@@ -6,6 +6,31 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## ソースを整形する
+
+```sh
+python3 unifer.py fmt examples/web/draw.uf
+python3 unifer.py fmt --check examples/web/draw.uf
+python3 unifer.py fmt --write --indent 4 examples/web/draw.uf
+```
+
+既定では整形結果を標準出力に書きます。標準入力にはファイル名の代わりに `-` を指定します。
+`--check` は差分のあるパスを表示し、差分なしで 0、差分ありで 1、構文や入出力のエラーで 2 を返します。
+`--write` は指定したファイルをすべて構文検査してから、差分のあるファイルを順に更新します。
+複数ファイルは `--check` と `--write` で指定できます。インデントの幅は 1〜16、既定は 4 です。
+
+整形は行を結合・分割しません。モジュールの宣言、文字列、補間の内部、セミコロン以降のコメント、改行コードと UTF-8 BOM を維持します。依存先の解決と型検査は `python3 unifer.py --check ファイル名` で別途行います。
+
+## ブラウザでカードを引く
+
+[draw.uf](examples/web/draw.uf) は 1〜9 のカードから重複なしで 4 枚を引き、平均を有理数で計算します。
+
+```sh
+python3 unifer.py --emit-html examples/web/draw.uf > draw.html
+```
+
+生成した HTML を開き、score のシードを 42 にすると `[8, 1, 2, 9]` が出て平均は 5 になります。nextDay では日付の繰り上がり、fraction では分数の変換を試せます。[Web でのファイルと通信の扱い](docs/ir.md#web-の標準値とホスト機能)も参照してください。
+
 ## ブラウザで勝敗と得点を計算する
 
 [scoreboard.uf](examples/web/scoreboard.uf) は、リバーシの黒石と白石の数を受け取ります。勝敗を enum と match で表し、64 マスを超える入力を where で検出します。占有率と黒石の割合には rat を使います。

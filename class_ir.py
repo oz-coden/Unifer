@@ -350,6 +350,14 @@ class ClassLower(Lower):
                 self.reject("expected a value argument")
         return callbacks, values
 
+    def free_names(self, plan):
+        names = super().free_names(plan)
+        if "this" in self.locals and self.kind in self.ctx.raw:
+            layout = self.obj.layouts[self.ctx.raw[self.kind]]
+            if any(n not in self.locals and (n in layout.fields or n in layout.methods) for n in names) or any(i.op == "super" for i in plan.code):
+                names.add("this")
+        return names
+
     def lambda_scope(self):
         child = ClassLower(self.ctx, self.owner, self.kind)
         child.generic = self.generic
@@ -686,6 +694,8 @@ class ClassLower(Lower):
             else:
                 labels = data[1]
                 if target[0] == "free":
+                    if not values:
+                        self.reject("method requires a receiver")
                     src, key, selected, parent = values.pop(0), target[1], None, None
                     labels = labels[1:]
                 else:

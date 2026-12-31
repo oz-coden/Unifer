@@ -136,6 +136,11 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
         import web_ops
         import web_runtime
         import web_numeric
+        import web_std
+        if args and (op in web_std.OPS or op in ("round", "floor", "ceil", "array.sorted", "array.sortedDescending", "array.sum", "array.product")):
+            expr = web_std.expression(op, args, raw)
+            if expr is not None:
+                return ("" if dst is None else f"r{dst} = ") + expr + ";"
         if op in web_ops.LAZY_OPS + web_ops.LAZY_CALLBACKS + ("memo.new", "memo.call"):
             return pipeline_statement(op, dst, args, raw, funcs, typed)
         if op in web_ops.PARALLEL:
@@ -282,9 +287,11 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         return ": " + typ if typed else ""
 
     write = ann("(line: string) => void")
+    host = f", host{ann('WebHost')} = {{}}" if web else ""
+    host_arg = ", host" if web else ""
     lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
              *([web_runtime.helpers(typed, bool(classes), public=_worker is None, precision=program.get("precision", 34))] if web else []),
-             ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line)) {{"]
+             ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line){host}) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
     targets = {}
     if web and _worker is None and "npm" not in ops and ops.intersection(web_ops.PARALLEL):
@@ -404,8 +411,8 @@ def emit(program, *, typed=True, npm=None, _worker=None):
     wait = "await " if async_entry else ""
     run = "async function" if async_entry else "function"
     lines.extend(["", "  return Object.freeze({", *exports, "  });", "}", "",
-                  f"export {run} run(write{optional}){run_type} {{",
-                  f"  {wait}createProgram(write)[{entry}]();", "}"])
+                  f"export {run} run(write{optional}{host}){run_type} {{",
+                  f"  {wait}createProgram(write{host_arg})[{entry}]();", "}"])
     return "\n".join(lines)
 
 

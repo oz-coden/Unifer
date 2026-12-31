@@ -211,7 +211,7 @@ run(line => console.log(line));
 
 - インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のない、オーバーロードしていないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
-- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、web_numeric.py、npm_bridge.py、npm_lodash.json、npm_validator.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py、web_runtime.py、web_numeric.py、web_std.py、standard_values.py、npm_bridge.py、npm_lodash.json、npm_validator.json も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
 
 ### Web の数値と関数呼び出し
 
@@ -230,10 +230,48 @@ console.log(formatValue(game.percent(makeNumber("rat", 1n, 8n)))); // 12.5
 
 - int は bigint です。rat、real、f32、f64 は型を保持した不変値です。JavaScript から渡す値は同じ生成モジュールの makeNumber に型名、分子、必要なら分母を指定して作ります。分母を省略すると 1 になります。通常の number やフィールドを模倣したオブジェクトは公開関数の引数検査で拒否されます。
 - 算術演算は分子と分母を多倍長整数で処理します。rat は約分し、real は指定された十進精度（既定 34 桁）、f32 と f64 は各形式の有効桁数で丸めます。等距離なら偶数側を採用します。数値同士の == は値、=== は型と値を比較します。pi は変換時の精度で埋め込み、sqrt と approxEqual は生成先で評価します。
-- Web の数値対応はスカラー中心です。実数や有理数の配列、任意の数値型と標準ライブラリの全組み合わせには対応していません。極端な指数、負のゼロ、指数表示の末尾のゼロについて、インタプリタと同じ表現は保証しません。大きなべき乗には実行環境のメモリと BigInt の上限が適用されます。
+- Web の数値対応はスカラー中心です。実数の配列、任意の数値型と標準ライブラリの全組み合わせには対応していません。極端な指数、負のゼロ、指数表示の末尾のゼロについて、インタプリタと同じ表現は保証しません。大きなべき乗には実行環境のメモリと BigInt の上限が適用されます。
 - Unifer の呼び出しでは型検査で選ばれたオーバーロードを使い、明示された引数を記述順に一度ずつ評価します。省略された引数の既定値は宣言順に評価します。JavaScript の公開関数は全引数を位置順に取ります。オーバーロードや既定値を JavaScript から使う場合は、呼び出しを包む一意な名前の関数を定義してください。
 - 対応する型の範囲で、型を文脈で決める new、透過的な型エイリアス、スカラー定数、int を基底とする distinct type、固定長が分かる配列の引数展開を使えます。ローカル関数やブロック形式のラムダは捕捉した値を内部関数の引数に変換します。再帰するローカル関数、ジェネリックなローカル関数、ローカル関数の既定引数や契約には制限があります。
 - 独自 enum の値は各ケースのフィールド型を保持します。ガードのない match でフィールドを取り出せます。JavaScript からは生成モジュール内の関数が返した値を渡します。ケース名が同じ構造のオブジェクトを渡しても型検査は通りません。
+
+### Web の標準値とホスト機能
+
+- [線形代数と統計](../examples/linear_stats.uf)では `Array<rat>` とその二次元配列を使用します。整数配列から変換した値も分子と分母を保持します。average は空なら None を返します。round の中間値は偶数側に丸めます。
+- [標準操作の例](../examples/library.uf)の `new Random(seed)` はインタプリタと同じ SplitMix64 を使います。nextInt、shuffle、choice は結果と次の状態の組を返します。
+- [日時・パスの例](../examples/toolkit.uf)の Date、Time、DateTime は UTC の暦と秒単位の演算を使用します。Path は POSIX 形式の文字列を操作します。matches、findAll、replaceRegex は JavaScript の Unicode 正規表現を使用するため、文字クラスや名前付きグループなどは Python と挙動が異なる場合があります。置換後の文字列はリテラルです。
+- 生成モジュールの `run(write, host)` と `createProgram(write, host)` は、第 2 引数でホスト機能を受け取ります。省略時はファイル操作に Err("PermissionDenied") を返し、通信タスクは待機時に PermissionDenied で失敗します。HTML にローカルのファイルや応答データは埋め込まれません。
+
+```sh
+python3 unifer.py --emit-js examples/wordcount.uf > wordcount.mjs
+python3 unifer.py --emit-js examples/tasks.uf > tasks.mjs
+python3 unifer.py --run-js --responses examples/responses.json examples/tasks.uf
+```
+
+次のコードを同じディレクトリの `demo.mjs` に保存して `node demo.mjs` で実行できます。
+
+```js
+import {run as count} from "./wordcount.mjs";
+import {run as request} from "./tasks.mjs";
+
+const files = new Map([["words.txt", "A a\n猫"]]);
+count(console.log, {
+  readText(name) { return files.get(name); },
+  writeText(name, text) { files.set(name, text); }
+});
+console.log(files.get("counts.txt"));
+
+await request(console.log, {
+  async fetchText(url) {
+    if (url !== "https://example.org/message") throw new Error("Unknown URL");
+    return "Hello from Unifer!";
+  }
+});
+```
+
+readText と writeText は同期関数です。読み込みは文字列を返し、書き込みは失敗時に例外を投げます。上限は UTF-8 で 4 MiB です。ホスト側でアクセス先や上書きの可否を制限してください。`--run-js` は応答ファイルを使用でき、実ファイルの許可や HTTPS の許可はインタプリタ実行専用です。
+
+fetchText は文字列またはその Promise を受け取る遅延タスクを作ります。spawn または最初の await で一度だけ開始し、ホストの失敗は NetworkError になります。Web では未待機のタスクの終了や失敗の検査を行わないため、結果を必要とするタスクには必ず await を使用してください。
 
 ### 遅延列と並列処理
 
@@ -286,7 +324,7 @@ u.last("猫🐾");                  // "🐾"
 - 基本要素型の配列には get、first、last、zip、unzip、chunked、windowed を使えます。toString と整数の gcd、lcm、factorial、floor、ceil、round にも対応します。Random、有理数変換、average、print、readLine、readInt はインタプリタで使用してください。
 - [配列の基本操作](values.md#配列の基本操作)は Web IR で `array.updatedAll` などの命令になります。分岐の結果の要素型が確定していれば、空の配列リテラル `[]` もその型で変換します。
 - 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
-- [並べ替え、重複除去、集計](values.md#並べ替え重複除去集計)に対応します。Web の数値集計は int を使います。Map のキー、groupBy の要素とキーは int、bool、String が対象です。Map の値と Option の中身にはこれらの型の配列も使えます。グループ一覧などの2次元配列は `Array<Array<int>>`、`Array<Array<bool>>`、`Array<Array<String>>` に対応します。
+- [並べ替え、重複除去、集計](values.md#並べ替え重複除去集計)に対応します。Web の数値集計は int を基本とし、sum、product、average は有理数の配列にも対応します。Map のキー、groupBy の要素とキーは int、bool、String が対象です。Map の値と Option の中身にはこれらの型の配列も使えます。グループ一覧などの2次元配列は `Array<Array<int>>`、`Array<Array<bool>>`、`Array<Array<String>>` に対応します。
 - Range の JavaScript 表現は `{start, stop, step}` です。各値は bigint で、stop は範囲に含まず、step は 0 以外です。生成 HTML の入力欄では Unifer の範囲式に合わせ、終点を含む `[始点, 終点, 歩幅]` を指定します。
 - クラスの配列、入れ子のクラス配列、Option に入ったインスタンスは、モジュールが保持する型情報を使って検査します。たとえば `Array<Box<int>>` には同じモジュールが生成した該当型の値を渡してください。同じフィールドを持つ JavaScript のオブジェクトは拒否されます。
 - foreach は基本型の配列、Range、有限の Sequence で使えます。Web では本体に単純な束縛、式文、値の破棄を記述できます。

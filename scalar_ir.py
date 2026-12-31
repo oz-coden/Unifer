@@ -5,6 +5,7 @@ from ir_c import FORMAT, validate
 from objects import Unsupported
 from typecheck import Applied, Nominal, Product, Signature, typename
 import web_ops
+import web_std
 import npm_bridge
 
 SCALARS = ("int", "bool")
@@ -44,6 +45,8 @@ class Lower:
 
     def normalize(self, typ):
         if self.web:
+            if str(typ) in web_std.VALUES + web_std.TASKS:
+                return str(typ)
             if isinstance(typ, Applied) and typ.name in ("Stream", "Sequence"):
                 return f"{typ.name}<{self.normalize(typ.item)}>"
             if isinstance(typ, Applied) and typ.name == "range":
@@ -262,6 +265,8 @@ class Lower:
             self.code.append(["some", dest, *args])
         elif self.web and callee in web_ops.NUMBERS and callee not in self.ids:
             self.code.append(["convertNumber", dest, callee, *args])
+        elif self.web and callee in web_std.OPS and callee not in self.ids:
+            self.code.append([callee, dest, *args])
         elif self.web and callee in web_ops.STANDARD and callee not in self.ids:
             self.code.append(["display" if callee == "toString" else callee, dest, *args])
         elif callee == "println":
@@ -333,6 +338,9 @@ class Lower:
             op, data, dst = ins.op, ins.data, ins.dest
             if self.class_step and self.class_step(ins, plan, regs, callees):
                 continue
+            if self.web and op == "constructor" and data[0] in web_std.VALUES:
+                callees[dst] = "new" + data[0]
+                continue
             if self.web and op == "constructor" and data[0] in ("Map", "Set"):
                 callees[dst] = ("constructor", "new" + data[0])
                 continue
@@ -367,6 +375,8 @@ class Lower:
                     callees[dst] = ("member", key, [regs[r]], True)
                 elif callees.get(r) == "String" and key == "format":
                     callees[dst] = ("member", "format", [], True)
+                elif r in regs and self.types[regs[r]] + "." + key in web_std.OPS:
+                    callees[dst] = ("member", self.types[regs[r]] + "." + key, [regs[r]], True)
                 elif r in regs:
                     callees[dst] = ("member", key, [regs[r]], self.vm.native.get(id(member)) == key)
                 else:
@@ -419,6 +429,8 @@ class Lower:
                         (self.web and callees[inputs[0]] == "approxEqual" and data[1] == (None, None, "tolerance"))):
                     self.reject("indirect call, named or spread argument")
                 self.invoke(callees[inputs[0]], [regs.get(r, callees.get(r)) for r in inputs[1:]], target)
+            elif self.web and op in ("spawn", "await"):
+                self.code.append([op, target, regs[inputs[0]]])
             elif self.web and op == "try":
                 idx, closed = self.callback(("closure", ((), data)), [])
                 self.code.append(["attempt", target, idx, *closed])
@@ -435,6 +447,8 @@ class Lower:
             elif self.web and op == "array":
                 self.code.append(["array", target, self.types[target][6:-1],
                                   *[[flag, regs[r]] for flag, r in zip(data, inputs)]])
+            elif self.web and op == "coerce" and self.types[target] in ("Array<rat>", "Array<Array<rat>>") and self.types[regs[inputs[0]]] != self.types[target]:
+                self.code.append(["ratArray" if self.types[target] == "Array<rat>" else "ratRows", target, regs[inputs[0]]])
             elif self.web and op == "coerce" and self.types[target] in web_ops.NUMBERS:
                 self.code.append(["convertNumber", target, self.types[target], regs[inputs[0]]])
             elif self.web and op in ("index", "join", "display", "spread", "coerce"):

@@ -1150,13 +1150,16 @@ class Machine:
 if __name__ == "__main__":
     if sys.argv[1:2] in (["add"], ["remove"], ["install"]):
         sys.argv.insert(1, "pkg")
+    if sys.argv[1:2] == ["fmt"]:
+        from formatter import command as format_command
+        sys.exit(format_command(sys.argv[2:]))
     if sys.argv[1:2] == ["pkg"]:
         try:
             command(sys.argv[2:], Machine)
         except (PackageError, OSError, ValueError, SyntaxError, Unsupported, RuntimeError) as exc:
             sys.exit(str(exc))
         sys.exit(0)
-    cli = argparse.ArgumentParser(description=__doc__, epilog="Package management: unifer.py pkg --help")
+    cli = argparse.ArgumentParser(description=__doc__, epilog="Packages: unifer.py pkg --help. Formatting: unifer.py fmt --help")
     cli.add_argument("--precision", type=int, default=numeric.DEFAULT_PRECISION, help="real significant digits (1..10000, default 34)")
     cli.add_argument("--npm-bindings", action="append", type=Path, default=[], metavar="FILE",
                      help="enable an explicitly trusted npm profile for this file (repeatable)")
@@ -1230,6 +1233,13 @@ if __name__ == "__main__":
         from functools import partial
         sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine, optimize=not args.no_opt), display, args.debug, host))
     try:
+        if args.target in ("js", "ts", "html", "run-js", "web-ir-json"):
+            if args.target == "run-js" and (args.allow_url or args.allow_read or args.allow_write or args.allow_list):
+                cli.error("--run-js supports --responses and explicit JS hosts only")
+            # Compilation checks types without granting ambient host authority.
+            if host is None:
+                def host(url):
+                    raise Fault("PermissionDenied")
         machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine, optimize=not args.no_opt, npm=npm)
         machine.use_processes = args.parallel_processes
         npm = machine.project.npm
@@ -1268,7 +1278,13 @@ if __name__ == "__main__":
                                         npm_root=npm_root, npm=npm)
                 elif args.target == "run-js":
                     import subprocess
-                    source = ir_ts.emit(program, typed=False, npm=npm) + "\nawait run();\n"
+                    source = ir_ts.emit(program, typed=False, npm=npm)
+                    if args.responses:
+                        fixture = json.dumps(args.responses.read_text(encoding="utf-8"))
+                        source += f"\nconst responses = JSON.parse({fixture});\n"
+                        source += "await run(undefined,{fetchText: url => responses[url]});\n"
+                    else:
+                        source += "\nawait run();\n"
                     proc = subprocess.run(["node", "--input-type=module"], cwd=npm_root,
                                           input=source.encode("utf-8"))
                     sys.exit(proc.returncode)

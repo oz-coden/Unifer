@@ -129,7 +129,7 @@ function quoteText(s/*: string*/) {
 }
 /*type Failure = string;*/
 const faultNames = new Set(["PreconditionViolation", "PostconditionViolation", "InvariantViolation",
-    "ConstraintViolation", "DivisionByZero", "Overflow", "IndexOutOfBounds", "DomainError", "FormatError"]);
+    "ConstraintViolation", "DivisionByZero", "Overflow", "IndexOutOfBounds", "DomainError", "FormatError", "PermissionDenied", "NetworkError", "AssertionError"]);
 function failure(e/*: unknown*/)/*: Failure*/ {
   if (e instanceof Error && faultNames.has(e.message)) return e.message;
   throw e;
@@ -444,6 +444,9 @@ function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
   if (typeof shape === "string") {
     if (shape === "IntRange" && isRange(v)) return makeRange(v.start, v.stop, v.step);
     if (isScalar(v) && v.kind === shape) return v;
+    if (isStd(v) && "U"+v.tag === shape) return v;
+    if (v && typeof v === "object" && tasks.has(v) &&
+        (shape === "UTask" || (shape === "URunning" && tasks.get(v)))) return v;
     if (shape === "Failure" && typeof v === "string" && faultNames.has(v)) return v;
     if (typeof v === shape) return v;
     if (shape === "Json" && v && typeof v === "object" && jsonParts.has(v)) return v;
@@ -481,6 +484,8 @@ function showItem(v/*: unknown*/)/*: string*/ {
 }
 export function formatValue(v/*: unknown*/)/*: string*/ {
   /*CLASS_DISPLAY*/
+  if (isStd(v)) return stdText(v);
+  if (v && typeof v === "object" && tasks.has(v)) return tasks.get(v) ? "<Running>" : "<Task>";
   if (isScalar(v)) return numberText(v);
   if (v && typeof v === "object" && jsonParts.has(v)) return jsonText(v);
   if (v && typeof v === "object" && pipelines.has(v)) return "<lazy>";
@@ -664,7 +669,8 @@ def helpers(typed, classes=False, *, public=True, precision=34):
     numbers = web_numeric.HELPERS.replace("NUMBER_PRECISION", f"{precision}n")
     if not public:
         numbers = numbers.replace("export function makeNumber", "function makeNumber")
-    source = (CLASS_HELPERS if classes else "") + numbers + HELPERS
+    import web_std
+    source = (CLASS_HELPERS if classes else "") + numbers + HELPERS + web_std.HELPERS
     if not public:
         source = source.replace("export function formatValue", "function formatValue")
     source = source.replace("/*CLASS_INPUT*/", """
