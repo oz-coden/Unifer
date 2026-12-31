@@ -9,7 +9,7 @@ import sys
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
-from valueops import Case, Collection, Distinct, FILES, TextFiles, TupleValue, text_call, underlying
+from valueops import Case, Collection, Distinct, FILES, TextFiles, TupleValue, array_call, text_call, underlying
 from pathlib import Path
 
 from packages import PackageError, command
@@ -507,6 +507,8 @@ class Machine:
                     result = receiver.invoke(key, values, equal, Case, TupleValue, owner=owner)
                     return transfer.publish(result, owner)
                 return receiver.invoke(key, values, equal, Case, TupleValue)
+            if isinstance(receiver, list) and key != "join":
+                return array_call(receiver, key, values, equal)
             return text_call(receiver, key, values)
         if isinstance(fn, Function) and id(site) in self.selected:
             fn = replace(fn, target=self.selected[id(site)])

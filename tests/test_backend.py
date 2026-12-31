@@ -17,7 +17,7 @@ sys.path.insert(0, str(RUNTIME))
 import ir_c
 import ir_ts
 import scalar_ir
-from objects import Unsupported
+from objects import Fault, Unsupported
 from ownership import Transfer
 from unifer import Machine, equal
 from valueops import Collection
@@ -557,6 +557,67 @@ run();
         vm.run(check_only=True)
         return json.loads(json.dumps(scalar_ir.export(vm, web=True)))
 
+    def test_array_methods(self):
+        vm, expected = run(ARRAY_METHODS, "ast")
+        self.assertEqual(expected.splitlines(), [
+            "[9, 2, 9]", "[1, 2, 1]", "true", "true", "false", "3", "3",
+            "[0, 1, 2]", "0", "-1", "[1, 2, 1, 0]", "[2, 1]", "[]",
+            "[1, 2, 1]", "[1, 2, 1]", "true", "1", "[1, 2, 1]", "[1, 2, 7]",
+        ])
+        self.assertEqual(set(vm.effects["change"]), {"IndexOutOfBounds"})
+        self.assertFalse(vm.effects["select"])
+        for opt in (False, True):
+            self.assertEqual(run(ARRAY_METHODS, optimize=opt)[1], expected)
+
+    def test_array_method_contracts(self):
+        for expr in ("contains(true)", "updated(false, 1)", "updatedAll([true], 1)",
+                     "updatedAll([1], false)", "append(false)", "concat([false])",
+                     "take(true)", "slice(1)", "length(1)", "join(1)"):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                run("void main() {\n    println([1, 2]." + expr + ");\n}")
+        for expr in ("updated(2, 0)", "updated(-3, 0)", "updatedAll([0, 2], 0)"):
+            for engine in ("ast", "ir"):
+                with self.subTest(expr=expr, engine=engine), self.assertRaisesRegex(Fault, "IndexOutOfBounds"):
+                    run("void main() {\n    println([1, 2]." + expr + ");\n}", engine)
+        _, out = run("""void main() {
+            Array<int, 3> a = [1].append(2).prepend(0);
+            Array<int, 4> b = a.concat([3]).reversed().indices();
+            Array<int, 4> c = b.updatedAll([-4, 3], 7);
+            println(c);
+        }""")
+        self.assertEqual(out, "[7, 1, 2, 7]\n")
+
+    def test_array_web_validation(self):
+        data = self.web(ARRAY_METHODS)
+        ins = next(i for f in data["functions"] for i in f["code"] if i[0] == "array.updatedAll")
+        ins[3] = ins[4]
+        with self.assertRaisesRegex(ValueError, "array method arguments"):
+            ir_ts.emit(data)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_array_web_execution(self):
+        expected = run(ARRAY_METHODS, "ast")[1]
+        checks = """
+const p = createProgram();
+const a = Object.freeze([4n, 5n]);
+if (p.change(a, [-2n])[0] !== 9n || a[0] !== 4n) throw Error("update");
+for (const i of [-3n, 2n, 1n << 80n]) {
+  try { p.change(a, [0n, i]); throw Error("missing bounds check"); }
+  catch (e) { if (String(e) !== "Error: IndexOutOfBounds") throw e; }
+}
+run();
+"""
+        with TemporaryDirectory() as temp:
+            for typed in (False, True):
+                source = Path(temp) / ("arrays.mts" if typed else "arrays.mjs")
+                source.write_text(ir_ts.emit(self.web(ARRAY_METHODS, typed), typed=typed) + checks,
+                                  encoding="utf-8")
+                if typed:
+                    subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                                    source.name], cwd=temp, check=True, timeout=45)
+                out = subprocess.check_output(["node", "arrays.mjs"], cwd=temp, text=True, timeout=15)
+                self.assertEqual(out, expected)
+
     def test_web_ir_validation(self):
         data = self.web(WEB_SAMPLE)
         with self.assertRaisesRegex(ValueError, "format"):
@@ -857,6 +918,33 @@ void main() {
     println(apply<String, String>(identity, "word"));
 }
 """
+ARRAY_METHODS = """Array<int> change(Array<int> xs, Array<int> positions) =
+    xs.updatedAll(positions, 9);
+Array<int> select(bool keep, Array<int> xs) = keep ? (xs.isEmpty() ? [] : xs) : [];
+void main() {
+    auto a = [1, 2, 1];
+    println(change(a, [-1, 0, 0]));
+    println(a);
+    println(select(false, a).isEmpty());
+    println(a.contains(2));
+    println(a.contains(0));
+    println(a.size());
+    println(a.length());
+    println(a.indices());
+    println(a.indexOf(1));
+    println(a.indexOf(9));
+    println(a.prepend(0).append(3).concat([4]).take(4).reversed());
+    println(a.slice(-2, 99));
+    println(a.take(-1));
+    println(a.drop(-1));
+    println(a.drop(0).take(99));
+    println([(1, "x")].contains((1, "x")));
+    println([(1, "x"), (2, "y")].indexOf((2, "y")));
+    println(a.updatedAll([], 7));
+    println(a.updated(-1, 7));
+}"""
+
+
 GENERIC_PAIR = """class Pair<A, B>(private A first, private B second) {
     public Pair<B, A> swap() = new Pair<B, A>(second, first);
     public A left() = first;

@@ -121,6 +121,8 @@ class Lower:
             if native:
                 if any(type(a) is not int for a in args):
                     self.reject("non-value method argument")
+                if self.web and receiver and web_ops.array(self.types[receiver[0]]) and callee != "join":
+                    callee = "array." + callee
                 self.code.append([callee, dest, *receiver, *args])
                 return
         if not isinstance(callee, str):
@@ -192,7 +194,15 @@ class Lower:
 
     def expression(self, plan):
         constants = {}
-        hints = {ins.inputs[0]: plan.types[ins.dest] for ins in plan.code if ins.op == "coerce"}
+        hints = {}
+        if self.web:
+            # Conditional arms copy into the same result. Propagate its known
+            # element type back through nested branches to empty literals.
+            for ins in reversed(plan.code):
+                if ins.op in ("coerce", "copy"):
+                    hint = hints.get(ins.dest, plan.types[ins.dest])
+                    if isinstance(hint, Applied) and hint.item is not None:
+                        hints[ins.inputs[0]] = hint
         # Dropping symbolic callee loads changes branch PCs. Relocate after emission.
         regs, callees, offsets, jumps = {}, {}, {}, []
         for pc, ins in enumerate(plan.code):

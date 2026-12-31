@@ -167,10 +167,18 @@ function formatText(s/*: string*/, ...args/*: unknown[]*/) {
     return formatValue(args[Number(i)]);
   });
 }
+function arrayIndex(length/*: number*/, i/*: bigint*/) {
+  const k = i < 0n ? BigInt(length) + i : i;
+  if (k < 0n || k >= BigInt(length)) throw new Error("IndexOutOfBounds");
+  return Number(k);
+}
 function element/*<T>*/(a/*: readonly T[]*/, i/*: bigint*/) {
-  const k = i < 0n ? BigInt(a.length) + i : i;
-  if (k < 0n || k >= BigInt(a.length)) throw new Error("IndexOutOfBounds");
-  return a[Number(k)];
+  return a[arrayIndex(a.length, i)];
+}
+function updatedAll/*<T>*/(a/*: readonly T[]*/, indices/*: readonly bigint[]*/, value/*: T*/) {
+  const result = a.slice();
+  for (const i of indices) result[arrayIndex(a.length, i)] = value;
+  return result;
 }
 function substring(s/*: string*/, i/*: bigint*/, j/*: bigint*/) {
   const a = [...s];
@@ -302,6 +310,36 @@ def expression(op, args, types):
         return " + ".join(regs) or '""'
     a, *rest = regs
     typ = types[args[0]]
+    if op.startswith("array."):
+        method = op[6:]
+        if method in ("length", "size"):
+            return f"BigInt({a}.length)"
+        if method == "isEmpty":
+            return f"{a}.length === 0"
+        if method == "indices":
+            return f"{a}.map((_, i) => BigInt(i))"
+        if method == "reversed":
+            return f"{a}.slice().reverse()"
+        x = rest[0]
+        if method == "contains":
+            return f"{a}.some(v => same(v, {x}))"
+        if method == "indexOf":
+            return f"BigInt({a}.findIndex(v => same(v, {x})))"
+        if method == "append":
+            return f"[...{a}, {x}]"
+        if method == "prepend":
+            return f"[{x}, ...{a}]"
+        if method == "concat":
+            return f"[...{a}, ...{x}]"
+        if method == "slice":
+            return f"{a}.slice(Number({x}), Number({rest[1]}))"
+        if method in ("take", "drop"):
+            n = f"Math.max(0, Number({x}))"
+            return f"{a}.slice(0, {n})" if method == "take" else f"{a}.slice({n})"
+        if method in ("updated", "updatedAll"):
+            indices = f"[{x}]" if method == "updated" else x
+            return f"updatedAll({a}, {indices}, {rest[1]})"
+        raise ValueError("unknown array operation")
     if op == "index":
         seq = f"[...{a}]" if typ == "string" else a
         return f"element({seq}, {rest[0]})"

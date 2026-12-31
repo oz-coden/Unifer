@@ -265,7 +265,7 @@ class Effects:
                 op = target[7:]
                 if op in FILES:
                     return {FILES[op]}
-                return {"IndexOutOfBounds"} if op == "substring" else set()
+                return {"IndexOutOfBounds"} if op in ("substring", "updated", "updatedAll") else set()
             if isinstance(target, str) and target in npm_bridge.for_vm(self.vm).calls:
                 kinds = npm_bridge.for_vm(self.vm).calls[target].parameters(len(args))
                 return {"Npm", "Overflow"} if "index?" in kinds else {"Npm"}

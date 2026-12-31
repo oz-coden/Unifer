@@ -16,6 +16,32 @@ blue: 2
 猫: 2
 ```
 
+## 配列の基本操作
+
+```unifer
+auto cells = [0, -1, -1, 1];
+auto flips = [1, 2];
+auto targets = flips.append(0);
+auto next = cells.updatedAll(targets, 1);
+```
+
+`next` は `[1, 1, 1, 1]` です。元の `cells` と `flips` はそのまま使えます。
+
+| 操作 | 戻り値と境界での動作 |
+| --- | --- |
+| `length()`、`size()`、`isEmpty()` | 最初の2つは同じ要素数。最後は空なら true |
+| `indices()` | 0 から要素数未満の添字を順に並べた配列 |
+| `contains(x)`、`indexOf(x)` | `==` で検索。存在するかどうか、または先頭からの最初の位置。見つからないときは false、−1 |
+| `prepend(x)`、`append(x)`、`concat(ys)` | 先頭に1要素を追加、末尾に1要素を追加、末尾に配列を連結 |
+| `reversed()` | 逆順の配列 |
+| `take(n)`、`drop(n)` | 先頭 n 個を取得、または除外。n は 0 から要素数の範囲に収める |
+| `slice(start, end)` | start 以上 end 未満を取得。負の位置は末尾から数え、範囲外は端に収める。開始位置が終了位置以降なら空 |
+| `updated(i, x)`、`updatedAll(indices, x)` | 指定した1か所、または全箇所を同じ値に置き換えた配列 |
+
+更新の添字は通常の添字アクセスと同様に `-1` が末尾です。1つでも範囲外なら `IndexOutOfBounds` となり、途中の結果は返りません。重複指定は1回の指定と同じで、空の添字列なら内容は変わりません。長さ n の配列で k か所を更新するとき、`updatedAll` は配列を1回コピーし、指定された位置を順に書き換えるため、計算量は O(n + k) です。
+
+`indices`、`reversed`、`updated`、`updatedAll` は既知の長さを保ちます。`prepend`、`append`、`concat` も長さが分かる入力から結果の長さを計算します。空の配列から始めるときは `Array<int> xs = [];` のように要素型を指定してください。
+
 ## 値としての Map と Set
 
 ```unifer

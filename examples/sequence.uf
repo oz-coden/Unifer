@@ -1,6 +1,17 @@
 int add(int a, int b) = a + b;
 
+Array<int> place(Array<int> cells, int player, int at, Array<int> flips) {
+    auto targets = flips.append(at);
+    return cells.updatedAll(targets, player);
+}
+
 void main() {
+    auto cells = [0, -1, -1, 1];
+    auto next = place(cells, 1, 0, [1, 2]);
+    println(cells);
+    println(next);
+    println(next.contains(0));
+
     auto changes = [4, 3, -2, 6];
     auto (gains, losses) = changes.partition(x => x > 0);
     println(gains);

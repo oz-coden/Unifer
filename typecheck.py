@@ -208,8 +208,23 @@ def native_methods(typ):
                 "startsWith": ((text,), "bool"), "endsWith": ((text,), "bool"),
                 "indexOf": ((text,), "int"), "split": ((text,), strings),
                 "replace": ((text, text), text), "substring": (("int", "int"), text)}
-    if isinstance(typ, Applied) and typ.name == "array" and typ.item == text:
-        return {"join": ((text,), text)}
+    if isinstance(typ, Applied) and typ.name == "array":
+        item = typ.item
+        seq = Applied("array", item)
+        longer = Applied("array", item, None if typ.length is None else typ.length + 1)
+        methods = {
+            "length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
+            "indices": ((), Applied("array", "int", typ.length)),
+            "contains": ((item,), "bool"), "indexOf": ((item,), "int"),
+            "append": ((item,), longer), "prepend": ((item,), longer),
+            "concat": ((seq,), seq), "reversed": ((), typ),
+            "take": (("int",), seq), "drop": (("int",), seq), "slice": (("int", "int"), seq),
+            "updated": (("int", item), typ),
+            "updatedAll": ((Applied("array", "int"), item), typ),
+        }
+        if item == text:
+            methods["join"] = ((text,), text)
+        return methods
     if not isinstance(typ, Nominal) or typ.name not in ("Map", "Set"):
         return {}
     key = typ.args[0]
@@ -1273,6 +1288,17 @@ class Checker:
         method = native_methods(receiver).get(key)
         if method:
             self.native_call(node, key, args, method[0])
+            if isinstance(receiver, Applied) and key in ("updated", "updatedAll", "append", "prepend", "concat"):
+                if receiver.item is None:
+                    self.fail(node, f"{key} needs a known array element type")
+                result = method[1]
+                incoming = args[-1][1][1]
+                if key == "concat":
+                    if isinstance(incoming, Applied) and receiver.length is not None and incoming.length is not None:
+                        result = Applied("array", receiver.item, receiver.length + incoming.length)
+                else:
+                    incoming = Applied("array", incoming)
+                return callable_origins(result, incoming, merge=True) if has_callback(receiver) else result
             if key in ("put", "add") and has_callback(receiver):
                 incoming = Nominal(receiver.name, tuple(pair[1] for _, pair in args))
                 return callable_origins(receiver, incoming, merge=True)

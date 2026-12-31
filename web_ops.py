@@ -72,8 +72,19 @@ CALLBACKS = ("find", "partition", "map", "mapIndexed", "flatMap", "filter", "fol
              "count", "takeWhile", "dropWhile")
 
 
+ARRAY_METHODS = {
+    "array.length": ((), "int"), "array.size": ((), "int"), "array.isEmpty": ((), "bool"),
+    "array.indices": ((), "Array<int>"), "array.contains": (("T",), "bool"),
+    "array.indexOf": (("T",), "int"), "array.append": (("T",), "A"),
+    "array.prepend": (("T",), "A"), "array.concat": (("A",), "A"),
+    "array.reversed": ((), "A"), "array.take": (("int",), "A"), "array.drop": (("int",), "A"),
+    "array.slice": (("int", "int"), "A"), "array.updated": (("int", "T"), "A"),
+    "array.updatedAll": (("Array<int>", "T"), "A"),
+}
+
+
 def handles(op):
-    return op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
+    return op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
         "text", "format", "join", "concat", "display", "array", "index", "in")
 
@@ -170,6 +181,12 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
             return f"Option<{seq[6:-1]}>" if op == "find" else f"({seq}, {seq})"
         return {"any": "bool", "all": "bool", "count": "int"}.get(op, seq)
     types = [read(r) for r in args]
+    if op in ARRAY_METHODS:
+        require(types and array(types[0]), "array receiver")
+        bindings = {"A": types[0], "T": types[0][6:-1]}
+        params, out = ARRAY_METHODS[op]
+        require(types[1:] == [bindings.get(p, p) for p in params], "array method arguments")
+        return bindings.get(out, out)
     if op in COLLECTIONS or op in ("contains", "isEmpty") and types and types[0] in MAPS + SETS:
         require(types and types[0] in MAPS + SETS, "collection receiver")
         return collection(op, types)

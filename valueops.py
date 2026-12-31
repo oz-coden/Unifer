@@ -272,6 +272,40 @@ class Collection:
         raise Unsupported(f"unknown collection operation {op}")
 
 
+def array_call(xs, op, args, equal):
+    if op in ("length", "size"):
+        return len(xs)
+    if op == "isEmpty":
+        return not xs
+    if op == "indices":
+        return list(range(len(xs)))
+    if op in ("contains", "indexOf"):
+        found = next((i for i, x in enumerate(xs) if equal(x, args[0])), -1)
+        return found >= 0 if op == "contains" else found
+    if op == "append":
+        return xs + args
+    if op == "prepend":
+        return args + xs
+    if op == "concat":
+        return xs + args[0]
+    if op == "reversed":
+        return xs[::-1]
+    if op == "slice":
+        return xs[args[0]:args[1]]
+    if op in ("take", "drop"):
+        n = max(0, args[0])
+        return xs[:n] if op == "take" else xs[n:]
+    if op in ("updated", "updatedAll"):
+        indices = [args[0]] if op == "updated" else args[0]
+        result = xs.copy()
+        for i in indices:
+            if type(i) is not int or not -len(xs) <= i < len(xs):
+                raise Fault("IndexOutOfBounds")
+            result[i] = args[1]
+        return result
+    raise Unsupported(f"unknown array operation {op}")
+
+
 def text_call(value, op, args):
     if op == "join":
         return args[0].join(value)

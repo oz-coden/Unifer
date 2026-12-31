@@ -32,6 +32,15 @@ Array<String> words(String text) =
         .filter(word => !word.isEmpty());
 ```
 
+[配列の基本操作](docs/values.md#配列の基本操作)を使うと、複数の位置をまとめて更新できます。たとえばリバーシの着手では、新しく置く位置を反転対象に加えて、すべてを手番の色にします。元の盤面は履歴に残せます。
+
+```unifer
+Array<int> place(Array<int> cells, int player, int at, Array<int> flips) {
+    auto targets = flips.append(at);
+    return cells.updatedAll(targets, player);
+}
+```
+
 [単語集計の例](examples/web_counts.uf)を使うと、Map、Set、Option、タプルをまとめて試せます。
 
 ```sh

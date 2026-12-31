@@ -233,6 +233,7 @@ u.last("猫🐾");                  // "🐾"
 公開関数は配列引数をコピーし、各要素の型を検査します。戻り値の配列は Object.freeze で変更を禁止します。負の添字は末尾から数え、範囲外の添字や不正な substring の区間は IndexOutOfBounds になります。配列の等価比較は要素ごとに行います。
 
 - 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
+- [配列の基本操作](values.md#配列の基本操作)は Web IR で `array.updatedAll` などの命令になります。分岐の結果の要素型が確定していれば、空の配列リテラル `[]` もその型で変換します。
 - 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
 - 配列を直接要素とする配列、固定長の配列引数、実数は Web 変換の対象外です。クラス宣言を含まないプログラムの契約付き関数も現時点では変換できません。
 
