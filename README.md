@@ -2,7 +2,7 @@
 
 Unifer は、不変な値とクラスによるカプセル化を組み合わせた静的型付き言語の設計案です。型とエフェクトを推論し、明示した制約をコンパイル時に検査することを目指します。
 
-**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。整数と真偽値を扱う一部のプログラムは、独立した JSON 形式の中間表現から C99、TypeScript、JavaScript に変換できます。
+**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。一部のプログラムは JSON 形式の中間表現を経由して C99、TypeScript、JavaScript に変換できます。Web 向けには文字列と1次元配列も使えます。
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
@@ -14,7 +14,23 @@ python3 unifer.py --emit-html examples/web.uf > web.html
 
 生成した web.html をブラウザで開くと、[サンプル](examples/web.uf)の main が実行されます。関数を damage に切り替え、hp に 100、amount に 27 を入力して実行すると、結果は 73 です。HTML には入力ソースと生成コードが含まれ、オフラインでも動作します。
 
-単独のモジュールを生成するには `--emit-ts` または `--emit-js` を使います。対応する型は int、bool、戻り値の void です。[Web 向けの変換と呼び出し方](docs/ir.md#web-向けの変換)に詳しい手順があります。
+単独のモジュールを生成するには `--emit-ts` または `--emit-js` を使います。対応する型は int、bool、String、これらを要素とする1次元の Array、戻り値の void です。[Web 向けの変換と呼び出し方](docs/ir.md#web-向けの変換)に詳しい手順があります。
+
+[文字列と配列の例](examples/web_text.uf)では、文字列を行と単語に分け、前後の空白と空の単語を取り除きます。次のコマンドで生成した words.html を開き、words を選ぶと、複数行の入力を試せます。
+
+```sh
+python3 unifer.py --emit-html examples/web_text.uf > words.html
+```
+
+```unifer
+String clean(String s) = s.trim().lower();
+
+Array<String> words(String text) =
+    text.lines()
+        .flatMap(line => line.replace("\t", " ").split(" "))
+        .map(clean)
+        .filter(word => !word.isEmpty());
+```
 
 ## ネイティブ実行を試す
 

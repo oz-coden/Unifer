@@ -1,0 +1,24 @@
+String clean(String s) = s.trim().lower();
+
+Array<String> words(String text) =
+    text.lines()
+        .flatMap(line => line.replace("\t", " ").split(" "))
+        .map(clean)
+        .filter(word => !word.isEmpty());
+
+String title(String text) = words(text).join(" / ");
+
+Array<String> tags(Array<String> names, String prefix) =
+    names.map(name => $"{prefix}{name}");
+
+int sum(Array<int> xs) = xs.fold(0, (a, b) => a + b);
+
+String last(String s) = s[-1];
+
+void main() {
+    auto names = words("  Hello    UNIFER\n猫 🐾  ");
+    println(names);
+    println(tags(names, "#").join(" "));
+    println(sum([1, 2, 3, 4]));
+    println(last("猫🐾"));
+}

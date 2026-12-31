@@ -181,7 +181,7 @@ cc -std=c99 -O2 scalar.c -lgmp -o scalar
 
 ## Web 向けの変換
 
-[ir_ts.py](../ir_ts.py) は C99 と同じスカラー IR と検証処理を使います。上記の型と命令の範囲で、ES2020 向けの TypeScript または JavaScript のモジュールを生成します。変換には Python 標準ライブラリだけを使用し、main は実行しません。
+[ir_ts.py](../ir_ts.py) はスカラー IR と Web IR の両方を読み込み、ES2020 向けの TypeScript または JavaScript のモジュールを生成します。変換には Python 標準ライブラリだけを使用し、main は実行しません。
 
 ```sh
 python3 unifer.py --emit-ts examples/web.uf > web.ts
@@ -204,9 +204,43 @@ run(line => console.log(line));
 
 - インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は各関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
-- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに ir_c.py が必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+- JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py と web_runtime.py も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
+
+### 文字列と配列
+
+```sh
+python3 unifer.py --emit-web-ir-json examples/web_text.uf > words.json
+python3 ir_ts.py words.json --target js > words.mjs
+```
+
+```js
+import { createProgram } from "./words.mjs";
+
+const u = createProgram();
+u.words("Hello   UNIFER\n猫");   // ["hello", "unifer", "猫"]
+u.tags(["猫", "犬"], "#");       // ["#猫", "#犬"]
+u.sum([4n, 3n, -2n, 6n]);       // 11n
+u.last("猫🐾");                  // "🐾"
+```
+
+| Unifer | TypeScript | 呼び出し規約 |
+|---|---|---|
+| String | string | 添字と長さは Unicode コードポイント単位 |
+| Array<int> | readonly bigint[] | 整数要素には bigint が必要 |
+| Array<bool> | readonly boolean[] | 真偽値だけを受け取る |
+| Array<String> | readonly string[] | 文字列だけを受け取る |
+
+公開関数は配列引数をコピーし、各要素の型を検査します。戻り値の配列は Object.freeze で変更を禁止します。負の添字は末尾から数え、範囲外の添字や不正な substring の区間は IndexOutOfBounds になります。配列の等価比較は要素ごとに行います。
+
+- 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
+- 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
+- 配列の入れ子、固定長の配列引数、タプル、Option、Map、Set、クラス、実数、契約付き関数は Web 変換の対象外です。
+
+Web 向けの直接変換と `--emit-web-ir-json` は `unifer.web/1` を使用します。スカラー IR と命令の検証を共有し、Web 固有の型、メソッドの引数、コールバックの署名も検査します。functions の先頭 public 個が公開関数です。後続の関数にはラムダ本体を格納し、外側のスコープから参照する値を通常の引数に続けて渡します。C99 向けには従来どおり `--emit-ir-json` で `unifer.scalar/1` を生成してください。
 
 ### HTML の共有と実行
+
+文字列は引用符を付けずに入力します。文字列配列と真偽値配列は JSON 形式で入力します。整数配列は `[9007199254740993, -2]` のように10進整数を並べます。各整数を直接 BigInt に変換して入力時の丸めを防ぎます。
 
 HTML は生成済みの JavaScript を Web Worker で実行します。BigInt と Blob URL を使った Worker に対応するブラウザで開いてください。関数と引数を変更でき、ソース表示欄から各形式のファイルを保存できます。ブラウザ上で Unifer の再コンパイルはできません。
 

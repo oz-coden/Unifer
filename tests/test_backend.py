@@ -246,3 +246,132 @@ run();
                             source.name], cwd=temp, check=True, timeout=45)
             output = subprocess.check_output(["node", "sample.mjs"], cwd=temp, text=True, timeout=10)
             self.assertEqual(output, run(SAMPLE, "ast")[1])
+
+    def web(self, source, optimize=True):
+        vm = Machine(source, optimize=optimize)
+        vm.run(check_only=True)
+        return json.loads(json.dumps(scalar_ir.export(vm, web=True)))
+
+    def test_web_ir_validation(self):
+        data = self.web(WEB_SAMPLE)
+        with self.assertRaisesRegex(ValueError, "format"):
+            ir_c.emit(data)
+        for op, field, value in (("text", 2, 1), ("array", 2, "bad"), ("filter", 2, -1),
+                                 ("scan", 2, 0), ("index", 3, -1), ("map", 3, False)):
+            corrupt = deepcopy(data)
+            ins = next(i for f in corrupt["functions"] for i in f["code"] if i[0] == op)
+            ins[field] = value
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                ir_ts.emit(corrupt)
+        data["public"] = data["entry"]
+        with self.assertRaisesRegex(ValueError, "public"):
+            ir_ts.emit(data)
+
+    def test_web_ir_limits(self):
+        for expr in ("[[1]]", "[1.2]", "1 / 3", "new Set<int>([1, 2])"):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                self.web("void main() {\nprintln(" + expr + ");\n}")
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_web_values(self):
+        for opt in (True, False):
+            program = self.web(WEB_SAMPLE, opt)
+            js = ir_ts.emit(program, typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram();
+assert.ok(!Object.keys(p).some(x => x.startsWith('@')));
+assert.throws(() => p.running([3]), TypeError);
+assert.throws(() => p.flags([1n]), TypeError);
+assert.throws(() => p.flags(Array(2)), TypeError);
+assert.throws(() => p.last(''), /IndexOutOfBounds/);
+assert.throws(() => p.part('🐾', 0n, 2n), /IndexOutOfBounds/);
+assert.throws(() => p.render('{9}'), /FormatError/);
+const a = [true, false];
+const result = p.flags(a);
+assert.deepEqual(result, [false, true]);
+assert.ok(Object.isFrozen(result));
+assert.deepEqual(a, [true, false]);
+assert.deepEqual(p.tags(['猫', 'a'], '#'), ['#猫', '#a']);
+assert.equal(p.last('a🐾'), '🐾');
+assert.equal(p.part('🐾a', 1n, 2n), 'a');
+assert.equal(p.words('Hi   WORLD').join(' '), 'hi world');
+run();
+"""
+            out = subprocess.check_output(["node", "--input-type=module"], input=js,
+                                          text=True, encoding="utf-8", timeout=15)
+            self.assertEqual(out, run(WEB_SAMPLE, "ast")[1])
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_web_cli(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "example.uf"
+            source.write_text(WEB_SAMPLE, encoding="utf-8")
+            def cli(flag):
+                return subprocess.check_output([sys.executable, "-B", str(RUNTIME / "unifer.py"),
+                                                flag, str(source)], cwd=temp, encoding="utf-8")
+            ir = json.loads(cli("--emit-web-ir-json"))
+            self.assertEqual(ir_ts.emit(ir, typed=False) + "\n", cli("--emit-js"))
+            self.assertEqual(cli("--emit-html").count("</script>"), 1)
+            ts = cli("--emit-ts") + """
+const names: readonly string[] = createProgram().tags(["hello"], "@");
+// @ts-expect-error Array<int> accepts bigint elements only.
+if (false) createProgram().running([1]);
+run();
+"""
+            source.with_suffix(".mts").write_text(ts, encoding="utf-8")
+            subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                            "example.mts"], cwd=temp, check=True, timeout=45)
+            out = subprocess.check_output(["node", "example.mjs"], cwd=temp, encoding="utf-8", timeout=15)
+            self.assertEqual(out, run(WEB_SAMPLE, "ast")[1])
+
+
+WEB_SAMPLE = r"""
+String last(String s) = s[-1];
+String part(String s, int a, int b) = s.substring(a, b);
+String render(String template) = String.format(template, 3);
+Array<String> tags(Array<String> names, String prefix) = names.map(x => $"{prefix}{x}");
+Array<String> words(String input) =
+    input.lines().flatMap(x => x.lower().split(" ")).filter(w => !w.isEmpty());
+int inc(int i) = i + 1;
+int diff(int a, int b) = a - b;
+Array<int> running(Array<int> xs) = xs.scan(0, diff);
+Array<bool> flags(Array<bool> xs) = xs.map(x => !x);
+String wrap(String a, String b) = a + b;
+String sample(String a) = String.format("{{{0}}} {1}", a, a.length());
+void main() {
+    auto s = "  猫🐾太郎\nHello\t A ";
+    println(s.lower().upper().trim().split(" "));
+    println(s.substring(2, 4));
+    println(s[-2]);
+    println(s.lines());
+    println(s.indexOf("太"));
+    println(s.chars().join("|"));
+    println(s.contains("猫") && s.startsWith(" ") && s.endsWith(" "));
+    println("太" in s);
+    println("🐾" > "Ａ");
+    println(sample(s));
+    println(tags(words("Hi   HELLO 猫"), "#"));
+    println("</script>");
+    println(wrap("a", "b"));
+    println(s.replace("", "*"));
+    Array<int> none = [];
+    auto xs = [1, ...none, 2, 3];
+    println(xs[-2]);
+    println(xs == [1, 2, 3]);
+    println(xs !== [1, 2, 3]);
+    println(1 in xs);
+    println(xs.map(inc));
+    println(xs.filter(x => xs.any(y => x < y)));
+    println(xs.mapIndexed((i,x) => i + x));
+    println(xs.filter(x => x < 2));
+    println(xs.flatMap(x => [x, x]));
+    println(xs.count(x => x > 0));
+    println(xs.takeWhile(x => x < 3));
+    println(xs.dropWhile(x => x < 3));
+    println(xs.all(x => x > 0));
+    println(xs.any(x => x == 2));
+    println(xs.fold(0, diff));
+    println(running(xs));
+    println(flags([true, false]));
+}
+"""

@@ -989,10 +989,10 @@ if __name__ == "__main__":
     exports = cli.add_mutually_exclusive_group()
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
-    for target, description in (("ts", "TypeScript module"), ("js", "ES2020 module"),
+    for target, description in (("web-ir-json", "Web IR JSON"), ("ts", "TypeScript module"), ("js", "ES2020 module"),
                                 ("html", "offline browser runner including entry source")):
         exports.add_argument("--emit-" + target, dest="target", action="store_const", const=target,
-                             help="export scalar program as " + description)
+                             help="export checked program as " + description)
     cli.add_argument("--emit-ir", action="store_true", help="list checked expression IR without running main")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
@@ -1040,8 +1040,8 @@ if __name__ == "__main__":
         if args.target:
             import json
             import scalar_ir
-            program = scalar_ir.export(machine)
-            if args.target == "json":
+            program = scalar_ir.export(machine, web=args.target != "json")
+            if args.target in ("json", "web-ir-json"):
                 output = json.dumps(program, indent=2)
             else:
                 import ir_ts

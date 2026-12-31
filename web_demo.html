@@ -15,8 +15,8 @@ main{width:min(90%,1280px);margin:40px auto}h1{font-size:clamp(25px,3vw,36px);ma
 .grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(340px,1fr);gap:20px}
 section{background:white;border:1px solid var(--border);border-radius:16px;overflow:hidden;min-width:0}
 section.code{background:#15292d;border-color:#15292d;color:#daebeb;display:flex;flex-direction:column}
-nav{gap:2px;background:#1f373b;overflow:auto;padding:0 12px}button,input,select{font:inherit;min-height:43px;border-radius:9px;border:1px solid var(--border);padding:0 13px;color:inherit;background:white}
-button,select{cursor:pointer}button:hover{background:#eef5ef}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #21b497;outline-offset:-3px}
+nav{gap:2px;background:#1f373b;overflow:auto;padding:0 12px}button,input,select,textarea{font:inherit;min-height:43px;border-radius:9px;border:1px solid var(--border);padding:0 13px;color:inherit;background:white}
+button,select{cursor:pointer}button:hover{background:#eef5ef}button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #21b497;outline-offset:-3px}
 nav button{font:14px var(--mono);padding:0 13px;background:none;border:none;border-bottom:3px solid transparent;color:#b2c9ca;border-radius:0;min-height:56px;white-space:nowrap}
 nav button:hover{background:#29474b}nav [aria-pressed=true]{color:#85f0c3;border-color:#85f0c3}
 pre{font:14px/1.72 var(--mono);margin:0;tab-size:4}
@@ -25,7 +25,8 @@ pre{font:14px/1.72 var(--mono);margin:0;tab-size:4}
 .kw{color:#87e8c0}.num{color:#ffc388}.fn{color:#97ccff}.comment{color:#91a9aa}
 .bar{border-top:1px solid #345156;padding:10px 17px;color:#b6cece;font:13px var(--mono)}.bar button{font:13px system-ui;background:transparent;min-height:35px;border-color:#466267}.bar button:hover{background:#254449}
 form{padding:24px}h2{margin:0;font-size:17px}.control{display:grid;gap:7px;margin-top:17px}label,.label{font-size:13px;color:#506565;font-weight:600}
-select,input{width:100%;min-width:0;font-family:var(--mono);color:#173333;background:#fafbf9}
+textarea{resize:vertical;padding:9px 12px;line-height:1.5} .wide{grid-column:1/-1}
+select,input,textarea{width:100%;min-width:0;font-family:var(--mono);color:#173333;background:#fafbf9}
 #args{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:0 12px;max-height:265px;overflow:auto}
 #signature{font:13px/1.6 var(--mono);color:var(--green);overflow-wrap:anywhere;margin-top:14px}
 .run{display:flex;justify-content:center;align-items:center;gap:9px;margin-top:19px;width:100%;border:none;font-weight:650;color:white;background:var(--green);min-height:47px}.run:hover{background:#005143}
@@ -57,7 +58,7 @@ select,input{width:100%;min-width:0;font-family:var(--mono);color:#173333;backgr
 <script>
 const data = /*PROGRAM_DATA*/;
 const byId = id => document.getElementById(id);
-const functions = data.ir.functions;
+const functions = data.ir.functions.slice(0, data.ir.public ?? data.ir.functions.length);
 const formats = [
   ["Unifer", "uf", data.source], ["TypeScript", "ts", data.ts],
   ["JavaScript", "mjs", data.js], ["IR", "json", JSON.stringify(data.ir, null, 2)]
@@ -144,11 +145,20 @@ function selectFunction() {
     const label = document.createElement("label");
     label.htmlFor = "arg" + i;
     label.textContent = (data.params?.[pick.value]?.[i] ?? "arg" + (i+1)) + " · " + type;
-    const input = document.createElement(type === "bool" ? "select" : "input");
+    const wide = type === "String" || type.startsWith("Array<");
+    if (wide) box.classList.add("wide");
+    const input = document.createElement(type === "bool" ? "select" : wide ? "textarea" : "input");
     input.id = label.htmlFor;
     if (type === "bool") input.append(new Option("true"), new Option("false"));
     else {
-      input.value = i === 0 ? "12" : "5";
+      const examples = {
+        String: i ? "#" : "Hello  Unifer\n猫 🐾",
+        "Array<int>": "[4, 3, -2, 6]",
+        "Array<bool>": "[true, false, true]",
+        "Array<String>": '["Hello", "Unifer", "猫"]'
+      };
+      input.value = examples[type] ?? (i === 0 ? "12" : "5");
+      if (wide) input.rows = type === "String" && !i ? 2 : 1;
       input.maxLength = 4096;
       input.autocomplete = "off";
       input.spellcheck = false;
@@ -163,21 +173,38 @@ const harness = '\nself.onmessage = ({data}) => {\n' +
   '    const output = []; let size = 0;\n' +
   '    const program = createProgram(s => { if ((size += s.length + 1) > 100000) throw new Error("OutputLimit"); output.push(s); });\n' +
   '    const v = program[data.name](...data.args);\n' +
-  '    if (v !== undefined) output.push(String(v));\n' +
+  '    if (v !== undefined) output.push(v === "" ? \'""\' : typeof formatValue === "function" ? formatValue(v) : String(v));\n' +
   '    const text = output.join("\\n"); if (text.length > 100000) throw new Error("OutputLimit");\n' +
   '    self.postMessage({text});\n' +
   '  } catch(e) { self.postMessage({error:e.message}); }\n' +
   '};';
+function parseInput(type, raw) {
+  if (type === "String") return raw;
+  const v = raw.trim();
+  if (type === "bool") return v === "true";
+  if (type === "int") {
+    if (!/^-?[0-9]+$/.test(v)) throw new Error("整数を入力してください。");
+    return BigInt(v);
+  }
+  // Parsing integers as JSON numbers would round large values before conversion.
+  if (type === "Array<int>") {
+    if (!v.startsWith("[") || !v.endsWith("]")) throw new Error("整数の配列を [1, 2] の形式で入力してください。");
+    const body = v.slice(1, -1).trim();
+    return body ? body.split(",").map(x => parseInput("int", x)) : [];
+  }
+  try {
+    const xs = JSON.parse(v);
+    const expected = type === "Array<bool>" ? "boolean" : "string";
+    if (Array.isArray(xs) && xs.every(x => typeof x === expected)) return xs;
+  } catch {}
+  throw new Error(type + " に合う JSON 配列を入力してください。");
+}
 function execute() {
   if (worker) { stop(); result("実行を中断しました。", "中断"); return; }
   const fn = functions[pick.value];
   try {
-    const args = Array.from(byId("args").children, (box,i) => {
-      const v = box.lastElementChild.value.trim();
-      if (fn.types[i] === "bool") return v === "true";
-      if (!/^-?[0-9]+$/.test(v)) throw new Error("整数を入力してください。");
-      return BigInt(v);
-    });
+    const args = Array.from(byId("args").children, (box,i) =>
+      parseInput(fn.types[i], box.lastElementChild.value));
     // Classic workers also work in browsers that restrict module workers on file: URLs.
     const script = data.js.replace(/^export function /gm, "function ");
     workerURL = URL.createObjectURL(new Blob(['"use strict";\n', script, harness], {type:"text/javascript"}));

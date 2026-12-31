@@ -20,23 +20,26 @@ def index(i, size):
     return type(i) is int and 0 <= i < size
 
 
-def validate(program):
-    require(isinstance(program, dict) and program.get("format") == FORMAT, "format")
+def validate(program, *, extension=None):
+    # The native emitter always selects the original scalar dialect.
+    dialect = extension.FORMAT if extension else FORMAT
+    allowed = extension.TYPES if extension else ("int", "bool")
+    require(isinstance(program, dict) and program.get("format") == dialect, "format")
     funcs = program.get("functions")
     require(isinstance(funcs, list) and index(program.get("entry"), len(funcs)), "entry")
     for fn in funcs:
         require(isinstance(fn, dict) and isinstance(fn.get("name"), str), "function")
         types = fn.get("types")
-        require(isinstance(types, list) and all(t in ("int", "bool") for t in types), "types")
+        require(isinstance(types, list) and all(t in allowed for t in types), "types")
         require(index(fn.get("params"), min(len(types), 128) + 1)
-                and fn.get("returns") in ("int", "bool", "void"), "signature")
+                and fn.get("returns") in (*allowed, "void"), "signature")
     main = funcs[program["entry"]]
     require(main["params"] == 0 and main["returns"] == "void", "main signature")
     for fn in funcs:
-        check_body(fn, funcs)
+        check_body(fn, funcs, extension)
 
 
-def check_body(fn, funcs):
+def check_body(fn, funcs, extension):
     code, types = fn.get("code"), fn["types"]
     require(isinstance(code, list) and code, "body")
     incoming = {0: (1 << fn["params"]) - 1}
@@ -72,18 +75,20 @@ def check_body(fn, funcs):
                 target = funcs[args[0]]
                 require([read(r) for r in args[1:]] == target["types"][:target["params"]], "arguments")
                 typ = target["returns"]
+            elif extension and extension.handles(op):
+                typ = extension.check(op, args, read, funcs)
             elif op == "const":
                 require(index(dst, len(types)) and len(args) == 1 and type(args[0]) is str
                         and re.fullmatch(r"-?[0-9]+", args[0]), "constant")
                 typ = types[dst]
-                require(typ == "int" or args[0] in ("0", "1"), "boolean")
+                require(typ == "int" or typ == "bool" and args[0] in ("0", "1"), "boolean")
             elif op in ("copy", "not", "neg"):
                 require(len(args) == 1, "unary")
                 typ = read(args[0])
                 require(op == "copy" or typ == ("bool" if op == "not" else "int"), "unary type")
             elif op in ARITH or op in COMPARE:
                 require(len(args) == 2 and read(args[0]) == read(args[1]), "binary")
-                require(read(args[0]) == "int" or op in ("==", "!=", "===", "!=="), "binary type")
+                require(read(args[0]) == "int" or (extension and read(args[0]) == "String" and op in COMPARE) or op in ("==", "!=", "===", "!=="), "binary type")
                 typ = "bool" if op in COMPARE else "int"
             else:
                 raise ValueError(f"unsupported scalar IR opcode {op}")

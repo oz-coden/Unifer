@@ -1,39 +1,129 @@
-"""Lower the checked scalar subset to self-contained, numbered instructions."""
+"""Lower the checked scalar and Web subsets to self-contained, numbered instructions."""
 from ir_c import FORMAT, validate
 from objects import Unsupported
-from typecheck import typename
+from typecheck import Applied, typename
+import web_ops
 
 SCALARS = ("int", "bool")
 
 
 class Lower:
-    def __init__(self, vm, ids, fn):
+    def __init__(self, vm, ids, fn, extra=None):
+        self.extra = extra
+        self.web = extra is not None
+        self.allowed = web_ops.TYPES if self.web else SCALARS
         self.vm = vm
         self.ids = ids
-        self.name = fn.parts[1]
+        self.name = fn.parts[1] if fn else "lambda"
         self.code = []
         self.types = []
         self.locals = {}
-        self.returns = typename(fn.get("type"))
+        if fn is None:
+            return
+        self.returns = self.normalize(typename(fn.get("type")))
         if (fn.get("typeParams") or fn.get("contracts").all("contract")
-                or self.returns not in (*SCALARS, "void")):
+                or self.returns not in (*self.allowed, "void")):
             self.reject("signature or contract")
         for p in fn.get("parameters").all("parameter"):
             if p.get("expr"):
                 self.reject("default argument")
-            self.locals[p.parts[1]] = self.reg(typename(p.get("type")))
+            typ = typename(p.get("type"))
+            if isinstance(typ, Applied) and typ.length is not None:
+                self.reject("fixed length parameter")
+            self.locals[p.parts[1]] = self.reg(typ)
         self.params = len(self.types)
 
     def reject(self, what):
-        raise Unsupported(f"scalar IR in {self.name}: {what}")
+        dialect = "Web" if self.web else "scalar"
+        raise Unsupported(f"{dialect} IR in {self.name}: {what}")
+
+    def normalize(self, typ):
+        if self.web and isinstance(typ, Applied) and typ.name == "array" and typ.item in web_ops.ITEMS:
+            return f"Array<{typ.item}>"
+        return typ
 
     def reg(self, typ):
-        if typ not in SCALARS:
+        typ = self.normalize(typ)
+        if typ not in self.allowed:
             self.reject(f"type {typ}")
         self.types.append(typ)
         return len(self.types) - 1
 
+    def free_names(self, plan):
+        names = {i.data for i in plan.code if i.op == "load"}
+        for ins in plan.code:
+            if ins.op == "closure":
+                params, body = ins.data
+                nested = self.vm.plans.get(id(body))
+                if nested:
+                    names.update(self.free_names(nested) - {name for name, _ in params})
+        return names
+
+    def callback(self, value, expected):
+        # Lift expression lambdas into private functions. Captured values follow
+        # the ordinary parameters, in declaration order.
+        if isinstance(value, str) and value in self.ids:
+            return self.ids[value], []
+        if not isinstance(value, tuple) or value[0] != "closure":
+            self.reject("expected a named function or expression lambda")
+        params, body = value[1]
+        if body.kind != "expr" or id(body) not in self.vm.plans:
+            self.reject("lambda block")
+        plan = self.vm.plans[id(body)]
+        child = Lower(self.vm, self.ids, None, self.extra)
+        names = [name for name, _ in params]
+        free = self.free_names(plan) - set(names)
+        captures = [name for name in self.locals if name in free]
+        if len(names) != len(expected):
+            self.reject("callback arity")
+        for name, typ in zip(names, expected):
+            child.locals[name] = child.reg(typ)
+        for name in captures:
+            child.locals[name] = child.reg(self.types[self.locals[name]])
+        child.params = len(child.types)
+        reg = child.expression(plan)
+        if reg is None:
+            self.reject("void callback")
+        child.code.append(["return", reg])
+        idx = len(self.ids) + len(self.extra)
+        self.extra.append(dict(name=f"@lambda{idx}", params=child.params, returns=child.types[reg],
+                               types=child.types, code=child.code))
+        return idx, [self.locals[name] for name in captures]
+
+    def invoke(self, callee, args, dest):
+        receiver = []
+        if isinstance(callee, tuple) and callee[0] == "member":
+            _, callee, receiver, native = callee
+            if native:
+                if any(type(a) is not int for a in args):
+                    self.reject("non-value method argument")
+                self.code.append([callee, dest, *receiver, *args])
+                return
+        if not isinstance(callee, str):
+            self.reject("indirect call")
+        args = receiver + args
+        if self.web and callee in web_ops.CALLBACKS and callee not in self.ids:
+            if len(args) != (3 if callee in ("fold", "scan") else 2) or any(type(a) is not int for a in args[:-1]):
+                self.reject("callback arguments")
+            callback = args.pop()
+            expected = [self.types[args[0]][6:-1]]
+            if callee == "mapIndexed":
+                expected.insert(0, "int")
+            if callee in ("fold", "scan"):
+                expected.insert(0, self.types[args[1]])
+            idx, closed = self.callback(callback, expected)
+            self.code.append([callee, dest, idx, *args, *closed])
+        elif any(type(a) is not int for a in args):
+            self.reject("function argument")
+        elif callee == "println":
+            self.code.append(["print", *args])
+        elif callee in self.ids:
+            self.code.append(["call", dest, self.ids[callee], *args])
+        else:
+            self.reject(f"callee {callee}")
+
     def expression(self, plan):
+        hints = {ins.inputs[0]: plan.types[ins.dest] for ins in plan.code if ins.op == "coerce"}
         # Dropping symbolic callee loads changes branch PCs. Relocate after emission.
         regs, callees, offsets, jumps = {}, {}, {}, []
         for pc, ins in enumerate(plan.code):
@@ -41,9 +131,23 @@ class Lower:
             offsets[pc] = len(self.code)
             op, data, dst = ins.op, ins.data, ins.dest
             if op == "load" and data not in self.locals:
-                if data not in self.ids and data != "println":
+                if (data not in self.ids and data != "println" and
+                        not (self.web and data in (*web_ops.CALLBACKS, "String"))):
                     self.reject(f"global {data}")
                 callees[dst] = data
+                continue
+            if self.web and op == "member":
+                key, member = data
+                r = ins.inputs[0]
+                if callees.get(r) == "String" and key == "format":
+                    callees[dst] = ("member", "format", [], True)
+                elif r in regs:
+                    callees[dst] = ("member", key, [regs[r]], self.vm.native.get(id(member)) == key)
+                else:
+                    self.reject("member receiver")
+                continue
+            if self.web and op == "closure":
+                callees[dst] = ("closure", data)
                 continue
             if op in ("jump", "if_true", "if_false"):
                 jumps.append((len(self.code), data))
@@ -55,6 +159,10 @@ class Lower:
                 result = regs[ins.inputs[0]]
                 break
             typ = plan.types[dst]
+            if self.web and op == "load" and typ == "?":
+                typ = self.types[self.locals[data]]
+            if self.web and isinstance(typ, Applied) and typ.item is None:
+                typ = hints.get(dst, typ)
             if dst not in regs:
                 regs[dst] = None if typ == "void" else self.reg(typ)
             target = regs[dst]
@@ -63,23 +171,32 @@ class Lower:
                 if inputs[0] not in callees or any(data[1]):
                     self.reject("indirect call, named or spread argument")
                 name = callees[inputs[0]]
-                if any(r not in regs for r in inputs[1:]):
-                    self.reject("function argument")
-                args = [regs[r] for r in inputs[1:]]
-                if name == "println" and name not in self.ids:
-                    self.code.append(["print", *args])
-                else:
-                    self.code.append(["call", target, self.ids[name], *args])
+                self.invoke(callees[inputs[0]], [regs.get(r, callees.get(r)) for r in inputs[1:]], target)
+            elif self.web and op == "array":
+                self.code.append(["array", target, self.types[target][6:-1],
+                                  *[[flag, regs[r]] for flag, r in zip(data, inputs)]])
+            elif self.web and op in ("index", "join", "display", "spread", "coerce"):
+                opcode = {"join": "concat", "spread": "copy", "coerce": "copy"}.get(op, op)
+                if any(r not in regs for r in inputs):
+                    self.reject("function operand")
+                self.code.append([opcode, target, *(regs[r] for r in inputs)])
+            elif self.web and op == "text":
+                self.code.append(["text", target, self.vm.unescape(data)])
             elif op == "load":
                 self.code.append(["copy", target, self.locals[data]])
             elif op in ("literal", "const"):
                 value = self.vm.literal(data) if op == "literal" else data
-                self.code.append(["const", target, str(int(value))])
+                if self.web and isinstance(value, str):
+                    self.code.append(["text", target, value])
+                else:
+                    self.code.append(["const", target, str(int(value))])
             elif op in ("copy", "unary", "binary"):
                 if any(r not in regs for r in inputs):
                     self.reject("function operand")
                 opcode = ({"-": "neg", "+": "copy", "!": "not"}[data] if op == "unary"
                           else data if op == "binary" else "copy")
+                if self.web and opcode == "+" and typ == "String":
+                    opcode = "concat"
                 self.code.append([opcode, target, *(regs[r] for r in inputs)])
             else:
                 self.reject(f"instruction {op}")
@@ -117,13 +234,19 @@ class Lower:
                     types=self.types, code=self.code)
 
 
-def export(vm):
+def export(vm, *, web=False):
     if ("main" not in vm.functions or vm.objects.decls or vm.aliases or vm.constants
             or set(vm.functions).intersection({"println", "abs", "min", "max", "int", "String"})
             or any(len(group) != 1 for group in vm.groups.values())):
         raise Unsupported("scalar IR requires main and simple top-level functions")
     ids = {name: i for i, name in enumerate(vm.functions)}
-    functions = [Lower(vm, ids, fn).lower(fn) for fn in vm.functions.values()]
+    extra = [] if web else None
+    functions = [Lower(vm, ids, fn, extra).lower(fn) for fn in vm.functions.values()]
+    if web:
+        program = dict(format=web_ops.FORMAT, entry=ids["main"], public=len(ids),
+                       functions=functions + extra)
+        validate(program, extension=web_ops)
+        return program
     program = dict(format=FORMAT, entry=ids["main"], functions=functions)
     validate(program)
     return program
