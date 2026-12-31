@@ -394,6 +394,77 @@ run();
             self.assertEqual(actual, run(COLLECTION_SAMPLE, "ast")[1])
 
 
+    def test_web_specializations(self):
+        data = self.web(BOXES)
+        classes = data["classes"]
+        self.assertEqual(classes["@Box<int>"]["slots"], ["int"])
+        self.assertEqual(classes["@Box<String>"]["bases"], ["@Readable<String>"])
+        self.assertEqual(classes["@Box<Array<int>>"]["slots"], ["Array<int>"])
+        public = [fn["name"] for fn in data["functions"][:data["public"]]]
+        self.assertNotIn("wrap", public)
+        self.assertEqual(public[data["entry"]], "main")
+        bad = deepcopy(data)
+        bad["classes"]["@Box<String>"]["bases"] = ["@Readable<int>"]
+        with self.assertRaisesRegex(ValueError, "dispatch coverage"):
+            ir_ts.emit(bad)
+        bad = deepcopy(data)
+        bad["classes"]["@Box<int"] = bad["classes"].pop("@Box<int>")
+        with self.assertRaisesRegex(ValueError, "class name"):
+            ir_ts.emit(bad)
+        with self.assertRaises(Unsupported):
+            self.web("T id<T>(T x) = x;\nvoid main() {\nprintln(id(0.5));\n}")
+        small = self.web("T id<T>(T x) = x;\nvoid main() {\nprintln(id(1));\nprintln(id<int>(2));\n}")
+        self.assertEqual(len(small["functions"]), 2)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_web_generic_dispatch(self):
+        examples = (BOXES, GENERIC_BASE, GENERIC_PAIR, GENERIC_CALLBACK,
+                    (EXAMPLES / "generics.uf").read_text(encoding="utf-8"))
+        for source in examples:
+            for opt in (False, True):
+                js = ir_ts.emit(self.web(source, opt), typed=False) + "\nrun();"
+                out = subprocess.check_output(["node", "--input-type=module"], input=js,
+                                              encoding="utf-8", timeout=15)
+                self.assertEqual(out, run(source, "ast")[1])
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_web_generic_boundary(self):
+        js = ir_ts.emit(self.web(BOXES), typed=False) + """
+import assert from 'node:assert/strict';
+const p = createProgram(), n = p.intBox(42n), s = p.textBox("42");
+assert.equal(p.readInt(n), 42n);
+assert.equal(p.readLabel(s), "42");
+assert.throws(() => p.readInt(s), TypeError);
+assert.throws(() => p.readLabel(n), TypeError);
+assert.equal(p.badge(42n, "猫"), "猫 42");
+assert.equal(p.upgrade(7n, -2n), "7 → 5");
+assert.equal(p.upgrade(7n, 5n), "7 → 12");
+assert.equal(p.finalScore([7n, 5n]), 5n);
+assert.throws(() => p.finalScore([]));
+assert.equal(p.wrap, undefined);
+"""
+        subprocess.run(["node", "--input-type=module"], input=js, encoding="utf-8", check=True, timeout=10)
+
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_web_generic_types(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / "boxes.mts"
+            source.write_text(ir_ts.emit(self.web(BOXES)) + """
+const p = createProgram();
+const n: bigint = p.readInt(p.intBox(5n));
+const s: string = p.readLabel(p.textBox("5"));
+if (n !== 5n || s !== "5") throw Error();
+// @ts-expect-error specialization is part of the nominal identity
+if (false) p.readInt(p.textBox("5"));
+// @ts-expect-error private specializations are not exported
+if (false) p.wrap(5n);
+run();
+""", encoding="utf-8")
+            subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                            source.name], cwd=temp, check=True, timeout=45)
+            out = subprocess.check_output(["node", "boxes.mjs"], cwd=temp, encoding="utf-8", timeout=15)
+            self.assertEqual(out, run(BOXES, "ast")[1])
+
     def test_web_class_ir(self):
         data = self.web(KNIGHT)
         self.assertEqual(data["classes"]["@Fighter"]["bases"], ["@Named"])
@@ -470,6 +541,59 @@ run();
 
 
 EXAMPLES = ROOT / "extension" if (ROOT / "extension").exists() else ROOT / "examples"
+BOXES = (EXAMPLES / "web_boxes.uf").read_text(encoding="utf-8")
+GENERIC_CALLBACK = """U apply<T,U>((T) -> U f, T x) where {effectOf(f)} = f(x);
+T identity<T>(T x) = x;
+String via(String s) = apply(identity, s);
+void main() {
+    println(apply(identity, 5));
+    println(via("hello"));
+    println([4, 5].map(identity));
+    println(apply<String, String>(identity, "word"));
+}
+"""
+GENERIC_PAIR = """class Pair<A, B>(private A first, private B second) {
+    public Pair<B, A> swap() = new Pair<B, A>(second, first);
+    public A left() = first;
+    public B right() = second;
+}
+class Box<T>(private T value) {
+    public T get() = value;
+}
+T id<T>(T x) = x;
+T again<T>(T x, int n) = n == 0 ? x : again(x, n - 1);
+void main() {
+    auto x = new Pair<int, String>(-5, "cat");
+    auto y = x.swap();
+    println(y.left());
+    println(x);
+    println(again(y.right(), 4));
+    auto nest = new Box<Box<int>>(new Box<int>(7));
+    println(nest.get().get());
+    println(id(x).left());
+}
+"""
+GENERIC_BASE = """interface View<V> {
+    V get();
+    V copy() = get();
+}
+abstract class Base<S>(protected S val) implements View<S> {
+    public override S get() = val;
+}
+class Holder<T>(T x) extends Base<T>(x) {
+    public U echo<U>(U x) = x;
+}
+int readInt(View<int> x) = x.copy();
+String readLabel(View<String> x) = x.copy();
+Holder<T> make<T>(T x) = new Holder<T>(x);
+T nested<T>(T x) = make(x).get();
+void main() {
+    println(readInt(make(17)));
+    println(readLabel(make("ok")));
+    println(nested(3));
+    println(make(1).echo("yes"));
+}
+"""
 KNIGHT = (EXAMPLES / "web_knight.uf").read_text(encoding="utf-8")
 
 WEB_SAMPLE = r"""

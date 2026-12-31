@@ -214,13 +214,13 @@ function renderArgs(index, args, prefix) {
     if (type === "bool") input.append(new Option("true"), new Option("false"));
     else {
       const examples = {
-        String: name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
+        String: name === "prefix" ? "Score" : name === "name" ? "Knight" : i ? (name === "word" ? "猫" : "#") : "Hello  Unifer\n猫 🐾 猫",
         "Array<int>": "[4, 3, -2, 6]",
         "Array<bool>": "[true, false, true]",
         "Array<String>": '["Hello", "Unifer", "猫"]'
       };
       const shape = data.shapes?.[type];
-      const defaultNumber = {hp:"100", amount:"12", armor:"4"};
+      const defaultNumber = {hp:"100", amount:"12", armor:"4", score:"80", bonus:"15"};
       input.value = (type === "int" && Object.prototype.hasOwnProperty.call(defaultNumber, name) ? defaultNumber[name] : examples[type]) ?? (wide ? JSON.stringify(example(shape)) : i ? "5" : "12");
       if (wide && !examples[type]) {
         const hint = document.createElement("small");

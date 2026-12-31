@@ -2,7 +2,7 @@
 
 Unifer は、不変な値とクラスによるカプセル化を組み合わせた静的型付き言語の設計案です。型とエフェクトを推論し、明示した制約をコンパイル時に検査することを目指します。
 
-**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。一部のプログラムは JSON 形式の中間表現を経由して C99、TypeScript、JavaScript に変換できます。Web 向けには文字列、配列、Map、Set、Option、タプルに加え、クラスの継承やインターフェースも一部使えます。
+**試作段階** — 仕様の一部を実行できる Python 製のインタプリタを収録しています。実行前に一部の型を検査します。一部のプログラムは JSON 形式の中間表現を経由して C99、TypeScript、JavaScript に変換できます。Web 向けには文字列、配列、Map、Set、Option、タプルに加え、クラスの継承、インターフェース、ジェネリクスも一部使えます。
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
@@ -47,6 +47,21 @@ python3 unifer.py --emit-html examples/web_knight.uf > knight.html
 ```
 
 knight.html で remaining を選び、player の生成関数を knight と scout で切り替えてください。HP が100で攻撃量が12の場合、騎士は防御力4で残り92、斥候は残り88です。[JavaScript からの呼び出し方と対応範囲](docs/ir.md#クラスとインターフェース)も参照してください。
+
+[ジェネリクスの例](examples/web_boxes.uf)では、同じ `Box<T>` に整数、文字列、配列を入れられます。
+
+```sh
+python3 unifer.py --emit-html examples/web_boxes.uf > boxes.html
+```
+
+```unifer
+String badge(int score, String prefix) {
+    auto label = intBox(score).map(x => $"{prefix} {x}");
+    return label.get();
+}
+```
+
+boxes.html で badge に 95 と Score を渡すと、`Score 95` が返ります。map に渡した関数は整数を文字列に変換するので、label の型は `Box<String>` になります。[型引数の決定と公開範囲](docs/ir.md#ジェネリクスのweb変換)も参照してください。
 
 ## ネイティブ実行を試す
 

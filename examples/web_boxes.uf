@@ -1,0 +1,45 @@
+interface Readable<T> {
+    T get();
+}
+
+class Box<T>(private T value) implements Readable<T> {
+    public override T get() = value;
+    public Box<U> map<U>((T) -> U f) where {effectOf(f)} = new Box<U>(f(value));
+    public Self replace(T next) = this.with(value: next);
+}
+
+U apply<T, U>((T) -> U f, T x) where {effectOf(f)} = f(x);
+Box<T> wrap<T>(T x) = new Box<T>(x);
+T unbox<T>(Box<T> box) = box.get();
+T last<T>(Array<T> items) = items[-1];
+
+Box<int> intBox(int value) = wrap(value);
+Box<String> textBox(String value) = wrap<String>(value);
+int readInt(Readable<int> box) = box.get();
+String readLabel(Readable<String> box) = box.get();
+
+String upgrade(int score, int bonus) {
+    auto original = intBox(score);
+    auto revised = original.replace(apply(x => x + bonus, unbox(original)));
+    return $"{readInt(original)} → {readInt(revised)}";
+}
+
+String badge(int score, String prefix) {
+    auto label = intBox(score).map(x => $"{prefix} {x}");
+    return label.get();
+}
+
+String rename(String name, String suffix) {
+    auto label = textBox(name);
+    return readLabel(label.replace(unbox(label) + suffix));
+}
+
+int finalScore(Array<int> scores) = last(unbox(wrap(scores)));
+
+void main() {
+    println(upgrade(80, 15));
+    println(badge(95, "Score"));
+    println(rename("Unifer", "!"));
+    println(finalScore([42, 75, 95]));
+    println(last(["start", "finish"]));
+}

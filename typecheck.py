@@ -226,6 +226,7 @@ def native_methods(typ):
 class Checker:
     def __init__(self, machine):
         self.vm = machine
+        self.type_arguments = {}
         self.classes = machine.objects.layouts
         # Call sites are keyed by syntax node identity, not by identifier spelling.
         self.calls = {}
@@ -1039,6 +1040,7 @@ class Checker:
                     if set(inner) - resolved.keys():
                         self.fail(expr, "cannot infer generic callback")
                     self.check_bounds(expr, origin, resolved)
+                    self.type_arguments[id(expr)] = resolved
                     actual = substitute(actual, resolved)
                 if isinstance(actual, Signature):
                     actual = self.resolve_builtins(expr, actual, expected)
@@ -1062,6 +1064,8 @@ class Checker:
         missing = set(variables) - mapping.keys()
         if missing:
             self.fail(node, "cannot infer type argument " + ", ".join(sorted(missing)))
+        if variables:
+            self.type_arguments[id(node)] = {k: mapping[k] for k in variables}
         result = substitute(typename(fn.get("type")), mapping)
         if holes:
             # The remaining inputs are already specialized. Retain fixed
@@ -1128,6 +1132,7 @@ class Checker:
             if set(keys) - mapping.keys():
                 self.fail(node, "cannot infer generic callback")
             self.check_bounds(node, origin, mapping)
+            self.type_arguments[id(node)] = mapping
             sig = substitute(sig, mapping)
         for want, got in zip(sig.inputs, inputs):
             self.require(node, want, got)

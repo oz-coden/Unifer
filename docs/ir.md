@@ -202,7 +202,7 @@ console.log(program.remainder(-12n, -5n)); // 3n
 run(line => console.log(line));
 ```
 
-- インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は各関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
+- インポート時に main は実行されません。`run(write)` は main を呼び、`createProgram(write)` は型引数のないトップレベル関数を元の名前で呼び出せるオブジェクトを返します。write は println の出力を改行なしで1行ずつ受け取ります。省略時は console.log に送ります。
 - int は bigint、bool は boolean です。引数の数と型を検査し、number を渡すと TypeError が発生します。ゼロ除算は DivisionByZero、深さ512を超える呼び出しは CallDepthExceeded で停止します。
 - JSON から直接生成する場合は `python3 ir_ts.py scalar.json --target js > scalar.mjs` を使います。指定できる出力形式は ts（既定）、js、html です。同じディレクトリに検証用の ir_c.py を置きます。Web IR には web_ops.py と web_runtime.py も必要です。HTML 出力には web_demo.html も必要です。JSON だけから生成した場合、元のソースと引数名は表示できません。
 
@@ -303,7 +303,34 @@ HTML の remaining では、player に渡すインスタンスを作る関数を
 - 条件違反は InvariantViolation、PreconditionViolation、PostconditionViolation として報告します。メソッドは継承元の事前・事後条件も検査します。
 - この変換では同一プログラムに含まれる具体クラスを列挙します。Web IR の classes に継承関係とフィールドの型を格納し、dispatch 命令ごとに実装の網羅性、引数、戻り値を検証します。外部 JavaScript からのクラス追加には対応していません。
 
-[dispatch.uf](../examples/dispatch.uf) のように、型引数を1通りに確定できる抽象基底クラスも一部変換できます。任意のジェネリッククラス、クラスのコレクション、部分適用したコンストラクタ、再帰的なコンストラクタ、例外処理は対象外です。Web IR は検査済みのプログラムを移すための形式です。外部から入手した IR や生成コードは、実行前に内容を確認してください。
+### ジェネリクスのWeb変換
+
+[web_boxes.uf](../examples/web_boxes.uf) は、読み出し専用の `Readable<T>` を実装する `Box<T>` と、値の型を変えられるメソッド `map<U>` の例です。
+
+```sh
+python3 unifer.py --emit-js examples/web_boxes.uf > boxes.mjs
+python3 unifer.py --emit-ts examples/web_boxes.uf > boxes.ts
+python3 unifer.py --emit-html examples/web_boxes.uf > boxes.html
+```
+
+```js
+import { createProgram } from "./boxes.mjs";
+const u = createProgram();
+u.readInt(u.intBox(95n));       // 95n
+u.readLabel(u.textBox("95"));   // "95"
+u.upgrade(80n, 15n);            // "80 → 95"
+u.badge(95n, "Score");          // "Score 95"
+u.finalScore([42n, 75n, 95n]);  // 95n
+```
+
+`readInt` は `Readable<int>` を受け取ります。`u.readInt(u.textBox("95"))` は TypeScript の型検査で拒否され、JavaScript で実行すると TypeError になります。HTML の生成関数の候補も型引数を区別します。
+
+- 変換時に型検査で確定した型引数を使います。`wrap(value)` のような推論と `wrap<String>(value)` のような明示指定に対応します。Web IR では `@Box<int>` と `@Box<String>` に別々のフィールド型と継承関係を記録します。継承の各段階で型変数を置き換え、到達可能な実装が揃ってから呼び出し先の網羅性を検査します。
+- ジェネリック関数は必要な組み合わせごとに内部関数を生成します。引数の渡し方やコールバックが同じなら生成した関数を再利用し、ラムダが捕捉した値は毎回渡します。[generics.uf](../examples/generics.uf) の apply、twice、last と位置引数の部分適用も試せます。
+- JavaScript や TypeScript に公開する入口は、型引数のないトップレベル関数です。たとえば `Box<int> intBox(int value) = wrap(value);` を定義すると、生成先から `intBox` を呼び出せます。生成後に任意の型で `wrap<T>` を呼び出すことはできません。
+- 型引数と演算は Web IR が扱える範囲に限ります。`Box<Array<int>>` は扱えますが、クラスの配列や実数、任意の関数値を引数とする外部 API、部分適用したコンストラクタ、再帰的なコンストラクタ、例外処理は対象外です。
+
+Web IR は検査済みのプログラムを移すための形式です。外部から入手した IR や生成コードは、実行前に内容を確認してください。
 
 ### HTML の共有と実行
 

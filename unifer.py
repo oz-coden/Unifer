@@ -314,6 +314,7 @@ class Machine:
         self.effects = analysis.run()
         prepare_constants(self, root, entry)
         if self.engine == "ir":
+            self.type_arguments = checker.type_arguments
             self.plans = ir.compile_program(checker, root, entry)
         return analysis
 
@@ -1047,7 +1048,7 @@ if __name__ == "__main__":
                 import ir_ts
                 if args.target == "html":
                     params = [[p.parts[1] for p in f.get("parameters").all("parameter")]
-                              for f in machine.functions.values()]
+                              for f in machine.functions.values() if not f.get("typeParams")]
                     output = ir_ts.html(program, machine.project.sources[machine.project.entry], params)
                 else:
                     output = ir_ts.emit(program, typed=args.target == "ts")

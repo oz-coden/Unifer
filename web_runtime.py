@@ -218,7 +218,7 @@ CLASS_EQUALITY = """
 CLASS_DISPLAY = """
   if (v && typeof v === "object") {
     const stored = instances.get(v);
-    if (stored) return "<" + stored.kind.slice(1) + ">";
+    if (stored) return "<" + stored.kind.slice(1).split("<", 1)[0] + ">";
   }"""
 
 

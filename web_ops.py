@@ -180,15 +180,34 @@ CLASS_OPS = ("instance", "slot", "replaceFields", "dispatch", "guard", "minInt",
 FAULTS = ("PreconditionViolation", "PostconditionViolation", "InvariantViolation")
 
 
+def class_tag(name):
+    if not name.startswith("@") or len(name) > 1024:
+        return False
+    head, sep, args = name[1:].partition("<")
+    if not head.isidentifier() or not sep:
+        return head.isidentifier()
+    depth = 1
+    for i, c in enumerate(args):
+        if c == "<":
+            depth += 1
+        elif c == ">":
+            depth -= 1
+            if depth == 0:
+                return i > 0 and i == len(args) - 1
+        elif not (c.isalnum() or c in "_ ,()"):
+            return False
+    return False
+
+
 class ClassDialect:
     """Verify nominal references and the complete set of dispatch targets per call."""
     FORMAT = FORMAT
 
     def __init__(self, classes):
         self.classes = classes
-        require(isinstance(classes, dict) and classes, "class table")
+        require(isinstance(classes, dict), "class table")
         for name, info in classes.items():
-            require(isinstance(name, str) and name.startswith("@") and name[1:].isidentifier()
+            require(isinstance(name, str) and class_tag(name)
                     and isinstance(info, dict) and type(info.get("concrete")) is bool, "class name")
             bases, slots = info.get("bases"), info.get("slots")
             require(isinstance(bases, list) and all(isinstance(b, str) and b in classes for b in bases)

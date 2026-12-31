@@ -3,8 +3,8 @@ from ir import Builder
 from objects import Unsupported
 from overloads import inputs
 from scalar_ir import Lower
-from typecheck import typename, substitute
-from web_ops import ClassDialect
+from typecheck import Nominal, Signature, base, typename, substitute
+import web_ops
 
 
 class Classes:
@@ -12,69 +12,125 @@ class Classes:
         self.vm, self.ids, self.extra = vm, ids, extra
         self.methods = {}
         self.objects = vm.objects
+        self.pending = []
+        self.raw = {}
         self.bindings = {}
         self.layouts = {}
-        # A generic base can be projected if all uses agree on one concrete
-        # specialization. Keep incompatible specializations out of the same layout.
-        for decl in self.objects.decls.values():
-            for ref in self.objects.bases(decl):
-                name = ref.parts[0]
-                tp = self.objects.decls[name].get("typeParams")
-                if tp:
-                    mapping = dict(zip(tp.parts[1:-1:2], (typename(t.get("type")) for t in ref.all("typeArg"))))
-                    if self.bindings.setdefault(name, mapping) != mapping:
-                        raise Unsupported("Web IR requires a single specialization per base")
+        self.instances = {}
         for name, decl in self.objects.decls.items():
-            if decl.get("typeParams") and (name not in self.bindings or name not in self.objects.abstract):
-                raise Unsupported("Web IR requires concrete class declarations")
-            bases = []
-            def visit(d):
-                for ref in self.objects.bases(d):
-                    key = ref.parts[0]
-                    if "@" + key not in bases:
-                        bases.append("@" + key)
-                        visit(self.objects.decls[key])
-            visit(decl)
-            slots = []
-            for key, (owner, _) in self.objects.layouts[name].fields.items():
-                source = self.objects.decls[owner]
-                field = next((f for f in inputs(source) if f.parts[1] == key), None)
-                if field is None:
-                    field = next(m.get("field") for m in source.all("member")
-                                 if m.get("field") and m.get("field").parts[1] == key)
-                slots.append(self.normalize(typename(field.get("type")), owner))
-            self.layouts["@" + name] = dict(bases=bases, slots=slots, concrete=name not in self.objects.abstract)
-        self.dialect = ClassDialect(self.layouts)
-
-    def normalize(self, typ, owner=None):
-        typ = substitute(typ, self.bindings.get(owner, {}))
-        if isinstance(typ, str) and typ in self.objects.decls:
-            return "@" + typ
-        return Lower.normalize(self, typ)
+            if not decl.get("typeParams"):
+                self.normalize(name)
 
     web = True
 
-    def method(self, kind, owner, fn, labels=()):
-        key = kind, owner, id(fn), tuple(labels)
+    def valid(self, typ):
+        return isinstance(typ, str) and (typ in self.layouts or web_ops.valid(typ))
+
+    def normalize(self, typ):
+        name = base(typ)
+        if name not in self.objects.decls:
+            return Lower.normalize(self, typ)
+        tag = "@" + str(typ)
+        if tag in self.layouts:
+            return tag
+        decl = self.objects.decls[name]
+        tp = decl.get("typeParams")
+        variables = tp.parts[1:-1:2] if tp else ()
+        args = typ.args if isinstance(typ, Nominal) else ()
+        if len(args) != len(variables) or len(tag) > 1024 or tag.count("<") > 64:
+            raise Unsupported("Web IR requires finite, concrete class arguments")
+        # Publish the identity before walking fields, which can be recursive.
+        self.raw[tag] = name
+        mapping = dict(zip(variables, args))
+        scopes = self.bindings[tag] = {name: mapping}
+        bases, slots = [], []
+        self.layouts[tag] = dict(bases=bases, slots=slots, concrete=name not in self.objects.abstract)
+        for arg in args:
+            if not self.valid(self.normalize(arg)):
+                raise Unsupported(f"unsupported Web class argument {arg}")
+        for ref in self.objects.bases(decl):
+            parent = self.normalize(substitute(typename(ref), mapping))
+            for ancestor in [parent, *self.layouts[parent]["bases"]]:
+                if ancestor not in bases:
+                    bases.append(ancestor)
+            for area, bound in self.bindings[parent].items():
+                if scopes.setdefault(area, bound) != bound:
+                    raise Unsupported("conflicting inherited type arguments")
+        for key, (owner, _) in self.objects.layouts[name].fields.items():
+            source = self.objects.decls[owner]
+            field = next((f for f in inputs(source) if f.parts[1] == key), None)
+            if field is None:
+                field = next(m.get("field") for m in source.all("member")
+                             if m.get("field") and m.get("field").parts[1] == key)
+            slots.append(self.normalize(substitute(typename(field.get("type")), scopes[owner])))
+        return tag
+
+    def resolve(self):
+        # A later constructor or a specialized method can add receivers to
+        # earlier calls. Fill tables until the reachable layouts stabilize.
+        while True:
+            count = len(self.layouts)
+            for kind, targets, owner, key, selected, parent, labels, bindings, callbacks in self.pending:
+                for tag, info in list(self.layouts.items()):
+                    if tag in targets or not info["concrete"] or not (tag == kind or kind in info["bases"]):
+                        continue
+                    raw = self.raw[tag]
+                    if key is None:
+                        area, fn = raw, None
+                    else:
+                        area, fn = self.objects.resolve_method(parent or raw, key, owner, selected)
+                        if self.objects.is_abstract(fn):
+                            raise Unsupported("abstract method")
+                    targets[tag] = self.method(tag, area, fn, labels, bindings, callbacks)
+            if count == len(self.layouts):
+                break
+        if any(not targets for _, targets, *_ in self.pending):
+            raise Unsupported("Web IR requires a concrete receiver")
+
+    def function(self, fn, bindings, labels, callbacks):
+        # Captures are parameters, never part of the cache key. Two invocations
+        # may share a body even when the captured values differ.
+        key = id(fn), tuple(bindings.items()), labels, tuple(callbacks.items())
+        if key in self.instances:
+            return self.instances[key]
+        if len(self.instances) >= 1024:
+            raise Unsupported("Web IR specialization limit")
+        index = len(self.ids) + len(self.extra)
+        self.instances[key] = index
+        offset = len(self.extra)
+        self.extra.append(None)
+        child = ClassLower(self)
+        child.generic = bindings
+        child.signature(fn, labels, callbacks)
+        result = child.lower(fn)
+        result["name"] = f"@generic{index}"
+        self.extra[offset] = result
+        return index
+
+    def method(self, kind, owner, fn, labels, bindings, callbacks):
+        key = kind, owner, id(fn), tuple(labels), tuple(bindings.items()), tuple(callbacks.items())
         if key in self.methods:
             return self.methods[key]
+        if len(self.methods) >= 4096:
+            raise Unsupported("Web IR method specialization limit")
         # Reserve the number first. Recursive calls can refer to this body.
         i = len(self.ids) + len(self.extra)
         self.methods[key] = i
         offset = len(self.extra)
         self.extra.append(None)
         child = ClassLower(self, owner, kind)
-        child.locals["this"] = child.reg("@" + kind)
+        child.generic = bindings
+        child.locals["this"] = child.reg(kind)
         if fn is None:
             child.params = 1
             child.returns = "void"
-            for area, rule in self.objects.layouts[kind].checks:
+            for area, rule in self.objects.layouts[self.raw[kind]].checks:
                 child.owner = area
                 child.guard(rule.get("expr"), "InvariantViolation")
             child.code.append(["return", None])
             result = dict(types=child.types, params=1, returns="void", code=child.code)
         else:
-            child.signature(fn, labels)
+            child.signature(fn, labels, callbacks)
             result = child.lower(fn)
         result["name"] = f"@method{i}"
         self.extra[offset] = result
@@ -85,19 +141,25 @@ class ClassLower(Lower):
     def __init__(self, context, owner=None, kind=None):
         super().__init__(context.vm, context.ids, None, context.extra)
         self.ctx, self.owner, self.kind = context, owner, kind
-        self.allowed = context.dialect.valid
+        self.allowed = context.valid
+        self.generic = {}
         self.obj = context.objects
         self.initializing = set()
 
-    def normalize(self, typ):
-        if typ == "Self" and self.kind:
-            return "@" + self.kind
-        return self.ctx.normalize(typ, self.owner)
+    def concrete(self, typ):
+        scope = self.ctx.bindings[self.kind][self.owner] if self.kind else {}
+        return substitute(typ, {**scope, **self.generic})
 
-    def signature(self, fn, labels=None):
+    def normalize(self, typ):
+        return self.kind if typ == "Self" and self.kind else self.ctx.normalize(self.concrete(typ))
+
+    def arguments_at(self, site):
+        return {k: self.concrete(t) for k, t in self.vm.type_arguments.get(id(site), {}).items()}
+
+    def signature(self, fn, labels=None, callbacks=None):
         self.name = fn.parts[1]
         self.returns = self.normalize(typename(fn.get("type")))
-        if fn.get("typeParams") or not (self.returns == "void" or self.allowed(self.returns)):
+        if (fn.get("typeParams") and not self.generic) or not (self.returns == "void" or self.allowed(self.returns)):
             self.reject("unsupported method or function signature")
         params = inputs(fn)
         names = [p.parts[1] for p in params]
@@ -107,6 +169,10 @@ class ClassLower(Lower):
             labels = (None,) * len(params)
         given = self.vm.bind_args(self.name, names, [(k, i) for i, k in enumerate(labels)])
         for name in given:
+            if callbacks and name in callbacks:
+                index, types = callbacks[name]
+                given[name] = ("bound", index, [self.reg(t) for t in types])
+                continue
             t = typename(params[names.index(name)].get("type"))
             if getattr(t, "length", None) is not None:
                 self.reject("fixed-length parameter")
@@ -146,24 +212,22 @@ class ClassLower(Lower):
         self.code.append(last)
         return result
 
-    def dispatch(self, src, dest, args, key=None, selected=None, parent=None, labels=()):
-        kind = self.types[src]
+    def dispatch(self, src, dest, args, key=None, selected=None, parent=None, labels=(), site=None):
         targets = {}
-        for tag in self.ctx.dialect.kinds(kind):
-            if key is None:
-                owner, fn = tag[1:], None
-            else:
-                owner, fn = self.obj.resolve_method(parent or tag[1:], key, self.owner, selected)
-                if self.obj.is_abstract(fn):
-                    self.reject("abstract method")
-            targets[tag] = self.ctx.method(tag[1:], owner, fn, labels)
-        if not targets:
-            self.reject("no concrete receiver")
+        kind = self.types[src]
+        bindings = self.arguments_at(site)
+        callbacks = {}
+        if any(type(arg) is not int for arg in args):
+            area, fn = self.obj.resolve_method(parent or self.ctx.raw[kind], key, self.owner, selected)
+            scope = {**self.ctx.bindings[kind][area], **bindings}
+            callbacks, args = self.bind_callbacks(fn, scope, labels, args)
+        self.ctx.pending.append((kind, targets, self.owner, key, selected,
+                                 parent, labels, bindings, callbacks))
         ret = "void" if dest is None else self.types[dest]
         self.code.append(["dispatch", dest, src, ret, targets, *args])
 
     def finish(self, reg):
-        if any(self.obj.layouts[t[1:]].checks for t in self.ctx.dialect.kinds(self.types[reg])):
+        if any(layout.checks for layout in self.obj.layouts.values()):
             self.dispatch(reg, None, [])
 
     def arguments(self, site):
@@ -227,7 +291,7 @@ class ClassLower(Lower):
 
     def update(self, src, target, groups):
         for group in groups:
-            layout = self.obj.layouts[self.types[src][1:]]
+            layout = self.obj.layouts[self.ctx.raw[self.types[src]]]
             changes = []
             for node in group:
                 key = node.parts[0]
@@ -237,6 +301,63 @@ class ClassLower(Lower):
             self.finish(target)
             src = target
 
+    def generic_call(self, fn, site, labels, args):
+        bindings = self.arguments_at(site)
+        if not bindings or "..." in labels:
+            self.reject("unresolved generic call or spread")
+        for t in bindings.values():
+            if not self.allowed(self.ctx.normalize(t)):
+                self.reject(f"type argument {t}")
+        callbacks, values = self.bind_callbacks(fn, bindings, labels, args)
+        return self.ctx.function(fn, bindings, labels, callbacks), values
+
+    def bind_callbacks(self, fn, bindings, labels, args):
+        params = inputs(fn)
+        names = [p.parts[1] for p in params]
+        given = self.vm.bind_args(fn.parts[1], names, list(zip(labels, args)))
+        callbacks, values = {}, []
+        for name, arg in given.items():
+            typ = substitute(typename(params[names.index(name)].get("type")), bindings)
+            if isinstance(typ, Signature):
+                expected = [self.ctx.normalize(t) for t in typ.inputs]
+                index, closed = self.callback(arg, expected)
+                callbacks[name] = (index, tuple(self.types[r] for r in closed))
+                values.extend(closed)
+            elif type(arg) is int:
+                values.append(arg)
+            else:
+                self.reject("expected a value argument")
+        return callbacks, values
+
+    def lambda_scope(self):
+        child = ClassLower(self.ctx, self.owner, self.kind)
+        child.generic = self.generic
+        return child
+
+    def callback(self, value, expected):
+        if isinstance(value, tuple) and value[0] == "bound":
+            return value[1], value[2]
+        return super().callback(value, expected)
+
+    def partial(self, name, values):
+        # Adapt a positional partial to the same ABI as a lifted lambda.
+        params = inputs(self.vm.functions[name])
+        if len(params) != len(values) or any(r is not None and type(r) is not int for r in values):
+            self.reject("partial arguments")
+        holes = [i for i, r in enumerate(values) if r is None]
+        bound = [i for i, r in enumerate(values) if r is not None]
+        order = holes + bound
+        types = [self.ctx.normalize(typename(params[i].get("type"))) for i in order]
+        ret = self.ctx.normalize(typename(self.vm.functions[name].get("type")))
+        if ret == "void":
+            self.reject("void partial")
+        dest = len(types)
+        code = [["call", dest, self.ids[name], *(order.index(i) for i in range(dest))], ["return", dest]]
+        index = len(self.ids) + len(self.extra)
+        self.extra.append(dict(name=f"@partial{index}", params=dest, returns=ret,
+                               types=types + [ret], code=code))
+        return ("bound", index, [values[i] for i in bound])
+
     def class_step(self, ins, plan, regs, callees):
         op, dst, data, args = ins.op, ins.dest, ins.data, ins.inputs
         def register(typ=None):
@@ -245,7 +366,14 @@ class ClassLower(Lower):
                 regs[dst] = None if t == "void" else self.reg(t)
             return regs[dst]
 
-        if op == "constructor" and data[0] in self.obj.decls:
+        if op == "hole":
+            callees[dst] = None
+        elif op == "load" and isinstance(self.locals.get(data), tuple):
+            callees[dst] = self.locals[data]
+        elif (op in ("global", "load") and data not in self.locals and data in self.vm.functions
+              and self.vm.functions[data].get("typeParams")):
+            callees[dst] = ("generic", self.vm.functions[data])
+        elif op == "constructor" and data[0] in self.obj.decls:
             callees[dst] = ("class", *data)
         elif op in ("construct", "construct_with"):
             target = callees.get(args[0])
@@ -255,13 +383,19 @@ class ClassLower(Lower):
             groups, labels = data
             if "..." in labels or any(r not in regs for r in args[1:]):
                 self.reject("spread or partial constructor call")
+            out = register()
+            tag = self.types[out]
+            if self.ctx.raw.get(tag) != name:
+                self.reject("unresolved constructed type")
             fields = {}
+            saved = self.kind, self.generic
+            self.kind, self.generic = tag, {}
             self.initialize(name, ctor, [(k, regs[r]) for k, r in zip(labels, args[1:])], fields)
+            self.kind, self.generic = saved
             order = self.obj.layouts[name].fields
             if fields.keys() != order.keys():
                 self.reject("missing field initialization")
-            out = register("@" + name)
-            self.code.append(["instance", out, "@" + name, *(fields[k] for k in order)])
+            self.code.append(["instance", out, tag, *(fields[k] for k in order)])
             self.finish(out)
             if op == "construct_with":
                 self.update(out, out, groups)
@@ -294,7 +428,7 @@ class ClassLower(Lower):
                     src, parent = regs.get(args[0]), None
             if src is None or self.types[src] not in self.ctx.layouts:
                 return False
-            layout = self.obj.layouts[parent or self.types[src][1:]]
+            layout = self.obj.layouts[parent or self.ctx.raw[self.types[src]]]
             if key in layout.fields:
                 self.obj.visible(*layout.fields[key], self.owner)
                 i = list(layout.fields).index(key)
@@ -306,11 +440,40 @@ class ClassLower(Lower):
                 return False
         elif op == "call":
             target = callees.get(args[0])
+            # A generic callback has its own inferred arguments, distinct from
+            # those of the enclosing call, even when both use the name T.
+            for pos, r in enumerate(args[1:]):
+                ref = callees.get(r)
+                if isinstance(ref, tuple) and ref[0] == "generic":
+                    site = data[0]
+                    nodes = Builder.arguments(site.get("arguments") or site)
+                    bindings = self.arguments_at(nodes[pos].get("expr"))
+                    if not bindings:
+                        self.reject("unresolved generic callback")
+                    labels = (None,) * len(inputs(ref[1]))
+                    index = self.ctx.function(ref[1], bindings, labels, {})
+                    callees[r] = ("bound", index, [])
+            if isinstance(target, tuple) and target[0] == "generic":
+                values = [regs.get(r, callees.get(r)) for r in args[1:]]
+                index, values = self.generic_call(target[1], data[0], data[1], values)
+                self.code.append(["call", register(), index, *values])
+                return True
+            if isinstance(target, tuple) and target[0] == "bound":
+                if any(data[1]) or any(r not in regs for r in args[1:]):
+                    self.reject("callback arguments")
+                self.code.append(["call", register(), target[1], *(regs[r] for r in args[1:]), *target[2]])
+                return True
+            if isinstance(target, str) and target in self.ids and any(
+                    r in callees and callees[r] is None for r in args[1:]):
+                if any(data[1]):
+                    self.reject("named partial")
+                regs[dst] = self.partial(target, [regs.get(r, callees.get(r)) for r in args[1:]])
+                return True
             if not isinstance(target, tuple) or target[0] not in ("method", "builtin", "free"):
                 return False
-            if "..." in data[1] or any(r not in regs for r in args[1:]):
+            values = [regs.get(r, callees.get(r)) for r in args[1:]]
+            if "..." in data[1] or None in values:
                 self.reject("spread or partial method call")
-            values = [regs[r] for r in args[1:]]
             if target[0] == "builtin":
                 self.code.append([target[1], register(), *values])
             else:
@@ -321,7 +484,7 @@ class ClassLower(Lower):
                 else:
                     _, src, key, selected, parent = target
                 selected = self.obj.selected_methods.get(id(data[0]), selected)
-                self.dispatch(src, register(), values, key, selected, parent, labels)
+                self.dispatch(src, register(), values, key, selected, parent, labels, data[0])
         else:
             return False
         return True
@@ -330,8 +493,10 @@ class ClassLower(Lower):
 def lower_classes(vm, ids, extra):
     context = Classes(vm, ids, extra)
     functions = []
-    for fn in vm.functions.values():
+    for name in ids:
+        fn = vm.functions[name]
         lower = ClassLower(context)
         lower.signature(fn)
         functions.append(lower.lower(fn))
+    context.resolve()
     return functions, context.layouts

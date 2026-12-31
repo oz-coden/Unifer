@@ -72,6 +72,9 @@ class Lower:
                     names.update(self.free_names(nested) - {name for name, _ in params})
         return names
 
+    def lambda_scope(self):
+        return Lower(self.vm, self.ids, None, self.extra)
+
     def callback(self, value, expected):
         # Lift expression lambdas into private functions. Captured values follow
         # the ordinary parameters, in declaration order.
@@ -83,7 +86,7 @@ class Lower:
         if body.kind != "expr" or id(body) not in self.vm.plans:
             self.reject("lambda block")
         plan = self.vm.plans[id(body)]
-        child = Lower(self.vm, self.ids, None, self.extra)
+        child = self.lambda_scope()
         names = [name for name, _ in params]
         free = self.free_names(plan) - set(names)
         captures = [name for name in self.locals if name in free]
@@ -92,6 +95,8 @@ class Lower:
         for name, typ in zip(names, expected):
             child.locals[name] = child.reg(typ)
         for name in captures:
+            if type(self.locals[name]) is not int:
+                self.reject("captured function value")
             child.locals[name] = child.reg(self.types[self.locals[name]])
         child.params = len(child.types)
         reg = child.expression(plan)
@@ -329,7 +334,10 @@ def export(vm, *, web=False):
         raise Unsupported("scalar IR requires main and simple top-level functions")
     ids = {name: i for i, name in enumerate(vm.functions)}
     extra = [] if web else None
-    if web and vm.objects.decls:
+    if web and (vm.objects.decls or any(f.get("typeParams") for f in vm.functions.values())):
+        ids = {name: i for i, name in enumerate(n for n, f in vm.functions.items() if not f.get("typeParams"))}
+        if "main" not in ids:
+            raise Unsupported("Web IR requires a concrete main")
         from class_ir import lower_classes
         functions, classes = lower_classes(vm, ids, extra)
     else:
@@ -338,7 +346,7 @@ def export(vm, *, web=False):
     if web:
         program = dict(format=web_ops.FORMAT, entry=ids["main"], public=len(ids),
                        functions=functions + extra)
-        if classes:
+        if classes is not None:
             program["classes"] = classes
         validate(program, extension=web_ops.dialect(program))
         return program
