@@ -20,22 +20,63 @@ VALUES = ("String", "bool", "Array<String>")
 
 
 @dataclass(frozen=True)
+class Record:
+    fields: tuple
+
+    def __str__(self):
+        return "(" + ", ".join(f"{typ} {name}" for name, typ in self.fields) + ")"
+
+    def layout(self):
+        return "(" + ", ".join(typ for _, typ in self.fields) + ")"
+
+
+@dataclass(frozen=True)
+class Callback:
+    argument: str
+    result: str
+
+    def __str__(self):
+        return f"({self.argument}) -> {self.result}"
+
+
+def descriptor(value, *, parameter=False):
+    if value in VALUES:
+        return value
+    if isinstance(value, dict) and set(value) == {"fields"}:
+        fields = value["fields"]
+        if (isinstance(fields, list) and 2 <= len(fields) <= 8
+                and all(isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+                        and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", pair[0])
+                        and pair[0] not in ("prototype", "constructor", "then")
+                        and pair[1] in VALUES for pair in fields)
+                and len({pair[0] for pair in fields}) == len(fields)):
+            return Record(tuple(map(tuple, fields)))
+    if parameter and isinstance(value, dict) and set(value) == {"callback"}:
+        types = value["callback"]
+        if isinstance(types, list) and len(types) == 2 and all(t in ("String", "bool") for t in types):
+            return Callback(*types)
+    raise ValueError("invalid npm signature descriptor")
+
+
+@dataclass(frozen=True)
 class Method:
     package: str
     name: str
     params: tuple
-    result: str
+    result: object
+    promise: bool = False
 
     def parameters(self, count):
-        if count > len(self.params) or any(not p.endswith("?") for p in self.params[count:]):
+        if count > len(self.params) or any(p != "index?" for p in self.params[count:]):
             return None
         return self.params[:count]
 
     def signature(self):
         labels = {"array": "Array<T>", "index?": "[int]", "option": "Option<T>"}
-        args = ", ".join(labels.get(k, k) for k in self.params)
+        args = ", ".join(labels.get(k, str(k)) for k in self.params)
         generic = "<T>" if self.params[0] == "array" else ""
-        return f"{self.name}{generic}({args}) → {labels.get(self.result, self.result)}"
+        prefix = "await " if self.promise else ""
+        return f"{prefix}{self.name}{generic}({args}) → {labels.get(self.result, self.result)}"
 
 
 def _object(pairs):
@@ -79,10 +120,15 @@ class Registry:
             params, result = spec.get("params"), spec.get("result")
             generic = (params in (["array"], ["array", "array"], ["array", "index?"],
                                   ["array", "index?", "index?"]) and result in ("array", "option"))
-            if not generic and not (isinstance(params, list) and 1 <= len(params) <= 8
-                                    and all(k in VALUES for k in params) and result in VALUES):
-                raise ValueError(f"invalid npm signature: {package}.{name}")
-            self.calls[f"npm::{package}::{name}"] = Method(package, name, tuple(params), result)
+            promise = spec.get("promise", False)
+            if type(promise) is not bool or (promise and generic):
+                raise ValueError(f"invalid npm promise: {package}.{name}")
+            if not generic:
+                if not isinstance(params, list) or not 1 <= len(params) <= 8:
+                    raise ValueError(f"invalid npm signature: {package}.{name}")
+                params = [descriptor(t, parameter=True) for t in params]
+                result = descriptor(result)
+            self.calls[f"npm::{package}::{name}"] = Method(package, name, tuple(params), result, promise)
 
     def resolve(self, key):
         # Web IR written through 0.21 used bare Lodash method names.

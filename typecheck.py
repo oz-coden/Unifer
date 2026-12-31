@@ -236,6 +236,7 @@ class Checker:
         self.suffix_types = {}
         self.tuple_indices = set()
         self.task_effects = {}
+        self.await_sites = set()
         self.callbacks = {}
         self.domain_checks = set()
         self.overflow_checks = set()
@@ -1229,15 +1230,29 @@ class Checker:
             if not self.vm.project or not self.vm.project.allowed(key, node.offset):
                 self.fail(node, "npm call requires an import in this file")
             method = npm_bridge.for_vm(self.vm).calls[key]
+            if method.promise and id(node) not in self.await_sites:
+                self.fail(node, f"Promise result requires direct await: {method.signature()}")
             params = method.parameters(len(args))
             if params is None or partial or any(k for k, _ in args):
                 self.fail(node, f"expected positional arguments for {method.signature()}")
             if params[0] != "array":
                 def concrete(kind):
+                    if isinstance(kind, npm_bridge.Record):
+                        return Product(tuple(concrete(t) for _, t in kind.fields),
+                                       tuple(name for name, _ in kind.fields))
                     return Applied("array", "String") if kind == "Array<String>" else kind
+                callbacks = []
                 for kind, (_, (expr, typ)) in zip(params, args):
-                    self.require(expr, concrete(kind), typ)
-                return concrete(method.result)
+                    if isinstance(kind, npm_bridge.Callback):
+                        sig = self.callback(expr, typ, (kind.argument,), env)
+                        self.require(expr, kind.result, sig.output)
+                        callbacks.append((expr, sig))
+                    else:
+                        self.require(expr, concrete(kind), typ)
+                if callbacks:
+                    self.callbacks[id(node)] = callbacks
+                result = concrete(method.result)
+                return Applied("NpmPromise", result) if method.promise else result
             item = None
             for kind, (_, (expr, typ)) in zip(params, args):
                 if kind == "index?":
@@ -1697,7 +1712,14 @@ class Checker:
                 self.require(x, "bool", self.infer(x, env))
             return "bool"
         if k == "prefix":
+            if p[0] == "await":
+                operand = unwrap(p[1])
+                if operand.kind == "postfix" and getattr(operand.parts[-1], "kind", None) == "arguments":
+                    self.await_sites.add(id(operand.parts[-1]))
             typ = self.infer(p[1], env)
+            if p[0] == "await" and isinstance(typ, Applied) and typ.name == "NpmPromise":
+                self.task_effects[id(node)] = {"Npm"}
+                return typ.item
             if p[0] == "try":
                 return Nominal("Result", (typ, "Failure"))
             if p[0] in ("await", "spawn"):

@@ -31,6 +31,23 @@ try {
   assert.ok(declarations(methods).includes('Option<T> select<T>(Array<T> a0, int a1) where {Npm, Overflow};'));
   fs.writeFileSync(file, 'export declare function oops<T>(xs: T[]): NotDeclared;');
   assert.throws(() => extract(file), /NotDeclared/);
+  const interop = require('./interop/bindings.json');
+  const bindings = buildProfile('unifer-labels', path.join(__dirname, 'interop/labels/index.d.ts'),
+                                Object.keys(interop.methods), 'index.d.ts');
+  assert.deepEqual(bindings, interop);
+  assert.ok(declarations(bindings.methods).some(s => s.startsWith('await (String text, bool active) transform')));
+  fs.writeFileSync(file, `
+    export declare function opt(x: {label: string, flag?: boolean}): boolean;
+    export declare function nested(x: {label: string, flags: {a: boolean}}): boolean;
+    export declare function fn(x: (s: string) => Promise<string>): string;
+    export declare function unsupported(x: string): Promise<number>;
+    export declare function valid(x: string): Promise<string[]>;
+    export declare function cb(x: (b: boolean) => string): boolean;
+  `);
+  const more = extract(file);
+  assert.deepEqual(Object.keys(more.methods).sort(), ['cb', 'valid']);
+  assert.equal(more.methods.valid.promise, true);
+  assert.deepEqual(more.methods.cb.params, [{callback:['bool','String']}]);
   const profile = generate();
   assert.equal(profile.methods.last.result, 'option');
   assert.deepEqual(profile.methods.slice.params, ['array', 'index?', 'index?']);
@@ -47,7 +64,7 @@ try {
   assert.deepEqual(buildProfile('change-case', path.join(__dirname, 'node_modules/change-case/dist/index.d.ts'),
                                 Object.keys(fixture.methods), 'index.d.ts'), fixture);
   assert.throws(() => buildProfile('node:fs', file, ['uniq']), /package name/);
-  console.log('Lodash, validator and change-case bindings checked');
+  console.log('Bundled and custom npm declarations checked');
 } finally {
   fs.rmSync(dir, {recursive:true, force:true});
 }

@@ -1,0 +1,27 @@
+{
+  "dependencies": {},
+  "entry": "main.uf",
+  "name": "FileCheck",
+  "npm": {
+    "path-exists": {
+      "bindings": {
+        "compiler": "5.9.3",
+        "declarations": "index.d.ts",
+        "format": "unifer.npm/1",
+        "methods": {
+          "pathExists": {
+            "params": [
+              "String"
+            ],
+            "promise": true,
+            "result": "bool"
+          }
+        },
+        "package": "path-exists",
+        "style": "namespace"
+      },
+      "version": "5.0.0"
+    }
+  },
+  "version": "0.1.0"
+}

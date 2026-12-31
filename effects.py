@@ -248,9 +248,12 @@ class Effects:
         return effects
 
     def invocation(self, node, facts, label=None):
-        if id(node) in self.types.callbacks:
-            return self.callback_group(node)
         target, args = self.types.calls.get(id(node), (None, []))
+        if id(node) in self.types.callbacks:
+            effects = self.callback_group(node)
+            if isinstance(target, str) and target in npm_bridge.for_vm(self.vm).calls:
+                effects.add("Npm")
+            return effects
         if any(arg is None for _, (arg, _) in args):
             return set()  # fixed argument expressions are visited separately
         if isinstance(target, tuple):

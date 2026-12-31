@@ -86,8 +86,18 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
         params = method.parameters(len(regs))
         require(params is not None, "npm arity")
         if params[0] != "array":
-            require(tuple(map(read, regs)) == params, "npm argument types")
-            return method.result
+            for kind, reg in zip(params, regs):
+                if isinstance(kind, npm_bridge.Callback):
+                    require(isinstance(reg, list) and reg and index(reg[0], len(funcs)), "npm callback")
+                    fn = funcs[reg[0]]
+                    inputs = [kind.argument, *map(read, reg[1:])]
+                    require(fn["types"][:fn["params"]] == inputs and fn["returns"] == kind.result,
+                            "npm callback signature")
+                else:
+                    expected = kind.layout() if isinstance(kind, npm_bridge.Record) else kind
+                    require(read(reg) == expected, "npm argument types")
+            result = method.result
+            return result.layout() if isinstance(result, npm_bridge.Record) else result
         t = read(regs[0])
         require(t in ARRAYS and all(read(r) == (t if kind == "array" else "int")
                                     for kind, r in zip(params, regs)), "npm argument types")
@@ -297,3 +307,32 @@ def dialect(program, npm=npm_bridge.DEFAULT):
         return ClassDialect(program.get("classes", {}), npm)
     import sys
     return sys.modules[__name__]
+
+
+def async_functions(funcs, npm):
+    """Infer suspended callers from verified instructions, including recursion."""
+    callers = [set() for _ in funcs]
+    pending, synchronous = set(), set()
+    for i, fn in enumerate(funcs):
+        for op, _, *args in fn["code"]:
+            if op == "call":
+                callers[args[0]].add(i)
+            elif op == "dispatch":
+                for target in args[2].values():
+                    callers[target].add(i)
+            elif op == "npm":
+                method = npm.resolve(args[0])
+                if method.promise:
+                    pending.add(i)
+                for kind, arg in zip(method.params, args[1:]):
+                    if isinstance(kind, npm_bridge.Callback):
+                        synchronous.add(arg[0])
+            elif op in CALLBACKS:
+                synchronous.add(args[0])
+    result = set()
+    while pending:
+        index = pending.pop()
+        result.add(index)
+        pending.update(callers[index] - result)
+    require(not result.intersection(synchronous), "async function used as synchronous callback")
+    return result

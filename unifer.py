@@ -1078,7 +1078,7 @@ if __name__ == "__main__":
                                         npm_root=npm_root, npm=npm)
                 elif args.target == "run-js":
                     import subprocess
-                    source = ir_ts.emit(program, typed=False, npm=npm) + "\nrun();\n"
+                    source = ir_ts.emit(program, typed=False, npm=npm) + "\nawait run();\n"
                     proc = subprocess.run(["node", "--input-type=module"], cwd=npm_root,
                                           input=source.encode("utf-8"))
                     sys.exit(proc.returncode)

@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "npm": {
+    "lockfileVersion": 3,
+    "name": "unifer-managed",
+    "packages": {
+      "": {
+        "dependencies": {
+          "path-exists": "5.0.0"
+        },
+        "name": "unifer-managed"
+      },
+      "node_modules/path-exists": {
+        "engines": {
+          "node": "^12.20.0 || ^14.13.1 || >=16.0.0"
+        },
+        "integrity": "sha512-RjhtfwJOxzcFmNOi6ltcbcu4Iu+FL3zEj83dk4kAS+fVpTxXLO1b38RvJgT/0QwvV/L3aY9TAnyv0EOqW4GoMQ==",
+        "license": "MIT",
+        "resolved": "https://registry.npmjs.org/path-exists/-/path-exists-5.0.0.tgz",
+        "version": "5.0.0"
+      }
+    },
+    "requires": true
+  },
+  "packages": {
+    ".": {
+      "dependencies": {},
+      "entry": "main.uf",
+      "name": "FileCheck",
+      "npm": {
+        "path-exists": {
+          "bindings": {
+            "compiler": "5.9.3",
+            "declarations": "index.d.ts",
+            "format": "unifer.npm/1",
+            "methods": {
+              "pathExists": {
+                "params": [
+                  "String"
+                ],
+                "promise": true,
+                "result": "bool"
+              }
+            },
+            "package": "path-exists",
+            "style": "namespace"
+          },
+          "version": "5.0.0"
+        }
+      },
+      "version": "0.1.0"
+    }
+  },
+  "sha256": {
+    "std:core": "26b57628536d19e02e7961d14a5cee8798b255ec7555cc2d59c4427371ad94b5"
+  }
+}

@@ -149,6 +149,107 @@ class NpmBackend(unittest.TestCase):
         vm.run(check_only=True)
         return scalar_ir.export(vm, web=True)
 
+    def interop(self, text=None):
+        import npm_bridge
+        root = EXAMPLES / "npm/interop"
+        npm = npm_bridge.Registry([root / "bindings.json"])
+        path = root / "main.uf"
+        vm = Machine.from_file(path, buffers={path: text} if text else None, npm=npm)
+        vm.run(check_only=True)
+        return vm, scalar_ir.export(vm, web=True)
+
+    def test_npm_records_callbacks_and_promises(self):
+        vm, program = self.interop()
+        self.assertEqual(set(vm.effects["title"]), {"Npm"})
+        self.assertEqual(set(vm.effects["main"]), {"Npm", "Console"})
+        npm = vm.project.npm
+        ts = ir_ts.emit(program, npm=npm)
+        self.assertIn("await npmPromise(", ts)
+        self.assertIn("export async function run", ts)
+        self.assertIn('["visible"]: function', ts)
+        self.assertIn('["title"]: async function', ts)
+        self.assertIn("Promise<string>", ts)
+        for value in ([], [888], [0], [3, 99], [3, 0, 1], "fn"):
+            bad = deepcopy(program)
+            op = next(i for f in bad["functions"] for i in f["code"]
+                      if i[0] == "npm" and i[2].endswith("::transform"))
+            op[-1] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                ir_ts.emit(bad, npm=npm)
+
+    def test_npm_async_rejections(self):
+        source = (EXAMPLES / "npm/interop/main.uf").read_text(encoding="utf-8")
+        for bad in (source.replace("await ", ""), source.replace("await ", "spawn "),
+                    source.replace("s => prefix + s.upper()", "s => true"),
+                    source.replace("labels.transform(original,", "labels.transform(text,"),
+                    source.replace("original.text", "original.missing"),
+                    source.replace("String prefix) {", "String prefix) where {} {"),
+                    source.replace("visible));", "s => s.upper()));")):
+            with self.subTest(source=bad), self.assertRaises(Unsupported):
+                self.interop(bad)
+        with self.assertRaisesRegex(ValueError, "synchronous callback"):
+            self.interop(source.replace("!text.trim().isEmpty()", 'title(text, "#").isEmpty()'))
+
+    def test_npm_callback_effects_and_named_fields(self):
+        vm, _ = self.interop('''import "npm:unifer-labels" as labels;
+bool logged(String text) {
+    println(text);
+    return true;
+}
+Array<String> filter(Array<String> xs) = labels.select(xs, logged);
+void main() {}
+''')
+        self.assertEqual(set(vm.effects["filter"]), {"Npm", "Console"})
+        with self.assertRaises(Unsupported):
+            self.interop('''import "npm:unifer-labels" as labels;
+void main() {
+    (String name, bool active) x = ("Hi", true);
+    auto result = await labels.transform(x, s => s);
+}
+''')
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_npm_runtime_boundary(self):
+        vm, program = self.interop()
+        js = ir_ts.emit(program, npm=vm.project.npm, typed=False)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pkg = root / "node_modules/unifer-labels"
+            shutil.copytree(EXAMPLES / "npm/interop/labels", pkg)
+            (root / "main.mjs").write_text(js, encoding="utf-8")
+            test = """import assert from 'node:assert/strict';
+import {createProgram, run} from './main.mjs';
+const p = createProgram(), lines = [];
+await run(s => lines.push(s));
+assert.deepEqual(lines, ['unifer -> #UNIFER', "['Java', 'Unifer']"]);
+assert.equal(await p.title("a", "$"), "a -> $A");
+assert.equal(p.visible('   '), false);
+"""
+            subprocess.run(["node", "--input-type=module"], cwd=root, input=test,
+                           text=True, check=True, timeout=12)
+            (pkg / "index.js").write_text("""
+export function create(text) {
+  if (text === 'bad-shape') return {text};
+  if (text === 'bad-type') return {text, active: 1};
+  return {text, active:true};
+}
+export function transform(input, cb) {
+  if (input.text === 'not-promise') return input;
+  if (input.text === 'bad-callback') return Promise.resolve(cb(42));
+  if (input.text === 'reject') return Promise.reject(Error('rejected'));
+  return Promise.resolve({text:1, active:false});
+}
+""", encoding="utf-8")
+            test = """import assert from 'node:assert/strict';
+import {createProgram} from './main.mjs';
+const p = createProgram();
+for (const [value, error] of [['bad-shape',/InvalidNpmRecord/],['bad-type',/InvalidArguments/],
+  ['not-promise',/InvalidNpmPromise/], ['bad-callback',/InvalidArguments/], ['reject',/rejected/],
+  ['invalid-resolution',/InvalidArguments/]]) await assert.rejects(p.title(value, ''), error);
+"""
+            subprocess.run(["node", "--input-type=module"], cwd=root, input=test,
+                           text=True, check=True, timeout=12)
+
     def test_npm_binding_and_effects(self):
         vm = Machine.from_file(EXAMPLES / "npm/main.uf")
         vm.run(check_only=True)

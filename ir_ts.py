@@ -38,7 +38,7 @@ def blocks(code):
     return list(zip(starts, starts[1:] + [len(code)]))
 
 
-def class_statement(op, dst, args):
+def class_statement(op, dst, args, suspended):
     if op == "guard":
         return f"if (!r{args[0]}) throw new Error({string(args[1])});"
     if op == "instance":
@@ -52,8 +52,10 @@ def class_statement(op, dst, args):
     elif op == "dispatch":
         receiver, _, table, *params = args
         values = "".join(f", r{r}" for r in (receiver, *params))
-        targets = ", ".join(f"[{string(k)}]: () => f{i}(depth + 1{values})" for k, i in table.items())
-        value = f"dispatch(r{receiver}, {{{targets}}})"
+        wait = any(i in suspended for i in table.values())
+        prefix = "async " if wait else ""
+        targets = ", ".join(f"[{string(k)}]: {prefix}() => f{i}(depth + 1{values})" for k, i in table.items())
+        value = ("await " if wait else "") + f"dispatch(r{receiver}, {{{targets}}})"
     elif op in ("minInt", "maxInt"):
         cmp = "<" if op == "minInt" else ">"
         values = ", ".join(f"r{r}" for r in args)
@@ -63,7 +65,7 @@ def class_statement(op, dst, args):
     return (f"r{dst} = " if dst is not None else "") + value + ";"
 
 
-def statement(ins, pc, types, web, npm=None):
+def statement(ins, pc, types, web, npm=None, suspended=(), typed=False):
     op, dst, *args = ins
     if op == "return":
         return "return;" if dst is None else f"return r{dst};"
@@ -88,12 +90,31 @@ def statement(ins, pc, types, web, npm=None):
             method = npm.resolve(name)
             params = method.parameters(len(regs))
             def argument(kind, reg):
+                if isinstance(kind, npm_bridge.Callback):
+                    annotation = ": " + TYPES[kind.argument] if typed else ""
+                    shape = string(web_ops.schema(kind.argument))
+                    captures = "".join(f", r{r}" for r in reg[1:])
+                    return f"(v{annotation}) => f{reg[0]}(depth + 1, checked(v, {shape}){captures})"
+                if isinstance(kind, npm_bridge.Record):
+                    props = []
+                    for i, (key, typ) in enumerate(kind.fields):
+                        item = f"r{reg}[{i}]"
+                        if typ == "Array<String>":
+                            item = f"Array.from({item})"
+                        props.append(f"[{string(key)}]: {item}")
+                    return "{" + ", ".join(props) + "}"
                 if kind in ("array", "Array<String>"):
                     return f"Array.from(r{reg})"
                 return f"npmIndex(r{reg})" if kind == "index?" else f"r{reg}"
             values = ", ".join(argument(k, r) for k, r in zip(params, regs))
             local = npm_bridge.identifier(method.package)
             call = f"{local}.{method.name}({values})"
+            if method.promise:
+                call = f"await npmPromise({call})"
+            if isinstance(method.result, npm_bridge.Record):
+                shape = string(web_ops.schema(method.result.layout()))
+                keys = string([name for name, _ in method.result.fields])
+                return f"r{dst} = npmRecord({call}, {keys}, {shape});"
             if params[0] != "array":
                 return f"r{dst} = checked({call}, {string(web_ops.schema(method.result))});"
             array = next(t for t in web_ops.ARRAYS if TYPES[t] == types[regs[0]])
@@ -102,7 +123,7 @@ def statement(ins, pc, types, web, npm=None):
                 return f"r{dst} = npmOption({call}, {string(shape[1])});"
             return f"r{dst} = checked({call}, {string(shape)});"
         if op in web_ops.CLASS_OPS:
-            return class_statement(op, dst, args)
+            return class_statement(op, dst, args, suspended)
         if web_ops.handles(op) or op in COMPARE:
             expr = web_runtime.expression(op, args, types)
             if expr is not None:
@@ -114,7 +135,7 @@ def statement(ins, pc, types, web, npm=None):
             value = f'BigInt("{args[0]}")'
     elif op == "call":
         params = "".join(f", r{r}" for r in args[1:])
-        value = f"f{args[0]}(depth + 1{params})"
+        value = ("await " if args[0] in suspended else "") + f"f{args[0]}(depth + 1{params})"
     elif op in ("copy", "neg", "not"):
         value = {"copy": "", "neg": "-", "not": "!"}[op] + f"r{args[0]}"
     elif op in ("//", "%"):
@@ -144,6 +165,7 @@ def emit(program, *, typed=True, npm=None):
         public_types[tag] = f"Instance<{variants}>"
         names[tag] = "Instance"
     funcs = program["functions"]
+    suspended = web_ops.async_functions(funcs, npm) if web else set()
     if web:
         for fn in funcs:
             for typ in (*fn["types"], fn["returns"]):
@@ -180,8 +202,11 @@ def emit(program, *, typed=True, npm=None):
         types = [names[t] for t in fn["types"]]
         n = fn["params"]
         params = "".join(f", r{j}{ann(t)}" for j, t in enumerate(types[:n]))
-        ret = ann(names[fn["returns"]])
-        lines.extend(["", f"  function f{i}(depth{ann('number')}{params}){ret} {{",
+        prefix = "async " if i in suspended else ""
+        def returns(t):
+            return ann("Promise<" + t + ">" if prefix else t)
+        ret = returns(names[fn["returns"]])
+        lines.extend(["", f"  {prefix}function f{i}(depth{ann('number')}{params}){ret} {{",
                       '    if (depth > 512) throw new Error("CallDepthExceeded");'])
         for j, typ in enumerate(types[n:], n):
             # The verifier establishes initialization on every path, including
@@ -198,7 +223,7 @@ def emit(program, *, typed=True, npm=None):
             if len(spans) > 1:
                 lines.append(f"        case {start}:")
             for pc in range(start, stop):
-                lines.append(indent + statement(code[pc], pc, types, web, npm))
+                lines.append(indent + statement(code[pc], pc, types, web, npm, suspended, typed))
             if code[stop-1][0] not in (*BRANCHES, "return"):
                 lines.append(indent + f"pc = {stop}; continue;")
         if len(spans) > 1:
@@ -210,7 +235,7 @@ def emit(program, *, typed=True, npm=None):
         signature = [public_types.get(t, names[t]) for t in fn["types"][:n]]
         params = ", ".join(f"r{j}{ann(t)}" for j, t in enumerate(signature))
         result_type = fn["returns"]
-        ret = ann(public_types.get(result_type, names[result_type]))
+        ret = returns(public_types.get(result_type, names[result_type]))
         checks = [f"arguments.length !== {n}"]
         copies = []
         for j, typ in enumerate(types[:n]):
@@ -223,19 +248,23 @@ def emit(program, *, typed=True, npm=None):
             else:
                 checks.append(f'typeof r{j} !== "{typ}"')
         args = "".join(f", r{j}" for j in range(n))
-        result = f"f{i}(0{args})"
+        result = ("await " if prefix else "") + f"f{i}(0{args})"
         if typed and result_type in classes:
             result += " as " + public_types[result_type]
         if names[fn["returns"]].startswith(("readonly ", "ReadonlyArray")):
             result = f"Object.freeze({result})"
-        exports.extend([f"    [{name}]: function({params}){ret} {{",
+        exports.extend([f"    [{name}]: {prefix}function({params}){ret} {{",
                         '      if (' + " || ".join(checks) + ') throw new TypeError("InvalidArguments");',
                         *copies, f"      return {result};", "    },"])
     entry = string(funcs[program["entry"]]["name"])
     optional = "?: (line: string) => void" if typed else ""
+    async_entry = program["entry"] in suspended
+    run_type = ann("Promise<void>" if async_entry else "void")
+    wait = "await " if async_entry else ""
+    run = "async function" if async_entry else "function"
     lines.extend(["", "  return Object.freeze({", *exports, "  });", "}", "",
-                  f"export function run(write{optional}){ann('void')} {{",
-                  f"  createProgram(write)[{entry}]();", "}"])
+                  f"export {run} run(write{optional}){run_type} {{",
+                  f"  {wait}createProgram(write)[{entry}]();", "}"])
     return "\n".join(lines)
 
 

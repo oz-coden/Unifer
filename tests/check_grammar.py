@@ -120,6 +120,8 @@ if __name__ == "__main__":
             npm = DEFAULT
             if path.resolve() == ROOT / "examples/npm/custom.uf":
                 npm = Registry([path.with_name("change-case.json")])
+            if path.resolve() == ROOT / "examples/npm/interop/main.uf":
+                npm = Registry([path.with_name("bindings.json")])
             print(path.name, check(Project(path, npm=npm).source), "tokens")
         except (SyntaxError, ValueError) as exc:
             raise SystemExit(f"{path}: {exc}") from exc

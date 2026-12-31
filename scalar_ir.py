@@ -137,10 +137,20 @@ class Lower:
                 expected.insert(0, self.types[args[1]])
             idx, closed = self.callback(callback, expected)
             self.code.append([callee, dest, idx, *args, *closed])
+        elif self.web and callee in npm_bridge.for_vm(self.vm).calls:
+            method = npm_bridge.for_vm(self.vm).calls[callee]
+            registers = []
+            for kind, arg in zip(method.params, args):
+                if isinstance(kind, npm_bridge.Callback):
+                    index, captured = self.callback(arg, [kind.argument])
+                    registers.append([index, *captured])
+                elif type(arg) is int:
+                    registers.append(arg)
+                else:
+                    self.reject("npm value argument")
+            self.code.append(["npm", dest, callee, *registers])
         elif any(type(a) is not int for a in args):
             self.reject("function argument")
-        elif self.web and callee in npm_bridge.for_vm(self.vm).calls:
-            self.code.append(["npm", dest, callee, *args])
         elif self.web and callee == "Some" and callee not in self.ids:
             self.code.append(["some", dest, *args])
         elif callee == "println":
@@ -236,6 +246,17 @@ class Lower:
                 typ = self.types[self.locals[data]]
             if self.web and isinstance(typ, Applied) and typ.item is None:
                 typ = hints.get(dst, typ)
+            # Promise calls can only be consumed by an immediate await. Fuse
+            # them into a single checked npm instruction in the Web dialect.
+            if self.web and isinstance(typ, Applied) and typ.name == "NpmPromise":
+                if op not in ("call", "coerce"):
+                    self.reject("expected a direct npm promise call")
+                typ = typ.item
+            if self.web and op == "await" and ins.inputs[0] in regs:
+                source = plan.types[ins.inputs[0]]
+                if isinstance(source, Applied) and source.name == "NpmPromise":
+                    regs[dst] = regs[ins.inputs[0]]
+                    continue
             if dst not in regs:
                 regs[dst] = None if typ == "void" else self.reg(typ)
             target = regs[dst]
@@ -352,6 +373,7 @@ def export(vm, *, web=False):
         if classes is not None:
             program["classes"] = classes
         validate(program, extension=web_ops.dialect(program, npm_bridge.for_vm(vm)))
+        web_ops.async_functions(program["functions"], npm_bridge.for_vm(vm))
         return program
     program = dict(format=FORMAT, entry=ids["main"], functions=functions)
     validate(program)

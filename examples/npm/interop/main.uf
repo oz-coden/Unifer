@@ -1,0 +1,14 @@
+import "npm:unifer-labels" as labels;
+
+bool visible(String text) = !text.trim().isEmpty();
+
+String title(String text, String prefix) {
+    auto original = labels.create(text);
+    auto next = await labels.transform(original, s => prefix + s.upper());
+    return original.text + " -> " + next.text;
+}
+
+void main() {
+    println(title("unifer", "#"));
+    println(labels.select(["Java", "  ", "Unifer"], visible));
+}

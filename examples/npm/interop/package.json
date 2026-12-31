@@ -1,0 +1,5 @@
+{
+  "name": "unifer-interop-demo",
+  "private": true,
+  "dependencies": {"unifer-labels": "file:./labels"}
+}

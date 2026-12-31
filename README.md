@@ -86,6 +86,24 @@ python3 unifer.py pkg --project tags lock
 
 プロジェクト直下なら `python3 /path/to/unifer.py add npm:lodash` と短く書けます。登録・削除と復元、対応する型と制約は[パッケージ管理](docs/packages.md#npm-依存の管理)を参照してください。
 
+### Promise を返す関数を呼び出す
+
+[path-exists を使う例](examples/npm/async/main.uf)は、外部関数が返す `Promise<boolean>` を `await` で受け取ります。
+
+```unifer
+import "npm:path-exists" as paths;
+bool exists(String file) = await paths.pathExists(file);
+```
+
+```sh
+python3 unifer.py pkg --project examples/npm/async install
+python3 unifer.py --locked --run-js examples/npm/async
+```
+
+サンプルは `true` と `false` を順に表示します。相対パスは管理対象の `.unifer/npm` が基準です。npm に渡すコードは Node.js の権限で動きます。
+
+[同梱のローカルパッケージを使う例](examples/npm/interop/main.uf)では、名前付きタプルとオブジェクトの変換、同期コールバック、Promise を一緒に試せます。[対応する型と実行手順](docs/ir.md#オブジェクトとコールバックと-promise)を参照してください。
+
 ## npm パッケージを組み合わせる
 
 [サンプル](examples/npm/main.uf) は validator でメールアドレス前後の空白を取り、形式に合う項目を残してから Lodash で重複を除きます。メールの送信やアドレスの実在確認は行いません。

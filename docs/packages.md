@@ -170,7 +170,7 @@ python3 unifer.py --locked --run-js tags
 
 - 現在のディレクトリがプロジェクトのルートなら `pkg add`、`pkg remove`、`pkg install` は `add`、`remove`、`install` と省略できます。別のディレクトリを指定するときは `pkg --project DIR` を使います。
 - Lodash と validator はバージョンと公開関数を固定しています。生成した TypeScript を検査できるように、対応する @types も取得します。
-- 他の npm パッケージには完全なバージョンと関数名のリストを指定します。宣言ファイルは配布物内の types、typings、index.d.ts の順で指定先を決めます。必要に応じて `--types dist/index.d.ts` でパッケージ内のパスを指定します。宣言の変換には固定した TypeScript を一時的に使用します。必須引数と戻り値が String、bool、`Array<String>` の関数と、一部の総称配列関数に対応します。Promise、オブジェクトやコールバックを受け渡す API には対応していません。
+- 他の npm パッケージには完全なバージョンと関数名のリストを指定します。宣言ファイルは配布物内の types、typings、index.d.ts の順で指定先を決めます。必要に応じて `--types dist/index.d.ts` でパッケージ内のパスを指定します。宣言の変換には固定した TypeScript を一時的に使用します。必須引数と戻り値が String、bool、`Array<String>` の関数と、一部の総称配列関数に対応します。必須フィールド2〜8個のレコード、String または bool の引数を1個受け取って同じ範囲の型を返す同期コールバック、直接 await する Promise 戻り値も使えます。
 - 登録済みのパッケージを変更する場合は `pkg --project tags remove npm:change-case` で登録を解除し、必要な版と公開関数を指定して追加します。変更後はプログラムを検査してから再度 lock を実行します。追加・削除時には残りの依存も解決し直すため、ロックの差分を確認してください。
 
 ### 保存と復元

@@ -1,0 +1,6 @@
+import "npm:path-exists" as paths;
+bool exists(String file) = await paths.pathExists(file);
+void main() {
+    println(exists("node_modules/path-exists/package.json"));
+    println(exists("node_modules/path-exists/absent-example.txt"));
+}

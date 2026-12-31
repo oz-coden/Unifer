@@ -434,10 +434,51 @@ Array<String> keywords(String text) = lodash.uniq(words.split(text));
 
 パッケージ名にハイフンやスコープが含まれる場合は、引用符と識別子の別名を使用します。呼び出しは import を記述したファイル内だけで解決します。Web IR にはパッケージ名を含む関数名を記録します。0.21 以前の IR の修飾のない npm 命令は従来どおり Lodash に解決します。
 
-- 非総称関数は String、bool、Array&lt;String&gt; の必須引数1〜8個と、これらの型の戻り値に対応します。省略可能な引数と末尾の可変長引数は渡しません。オブジェクト引数、Promise、任意のコールバックやクラスを扱う一般的な変換には未対応です。
+- 非総称関数は String、bool、Array&lt;String&gt; の必須引数1〜8個と、これらの型の戻り値に対応します。省略可能な引数と末尾の可変長引数は渡しません。対応するオブジェクト、コールバック、Promise の範囲は次節を参照してください。
 - `export =` は既定インポートに、名前付きエクスポートは名前空間インポートに変換します。既定エクスポートの関数そのものを呼ぶ形式には対応していません。型情報の生成は対象パッケージの JavaScript を実行しません。実行時は戻り値が宣言型と一致することを検査します。
 - `--npm-bindings FILE` は繰り返し指定できます。同名パッケージの上書きは禁止です。指定した型情報はそのプロセスの対象プログラムだけに適用されます。IR 自体から新しいパッケージを登録することはできません。保存した IR を変換する場合も `python3 ir_ts.py input.json --npm-bindings case.json --target js` のように指定します。
 - 型情報は実行権限を制限する仕組みではありません。信頼できるパッケージ、型情報、プログラムにのみ実行を許可してください。追加パッケージは CLI の型検査、JS・TS 変換、Node.js 実行の対象です。エディタ補完には [プロジェクトへの登録](packages.md#npm-依存の管理) が必要です。オフライン HTML は組み込みの2パッケージに限定しています。
+
+#### オブジェクトとコールバックと Promise
+
+[サンプル](../examples/npm/interop/main.uf)の unifer-labels は、[宣言](../examples/npm/interop/labels/index.d.ts)と[実装](../examples/npm/interop/labels/index.js)を同梱したローカルの npm パッケージです。次のコマンドはネットワークを使用しません。
+
+```sh
+npm ci --prefix examples/npm/interop --offline --ignore-scripts --no-audit --no-fund
+python3 unifer.py --npm-bindings examples/npm/interop/bindings.json --run-js examples/npm/interop/main.uf
+```
+
+```unifer
+import "npm:unifer-labels" as labels;
+
+String title(String text, String prefix) {
+    auto original = labels.create(text);
+    auto next = await labels.transform(original, s => prefix + s.upper());
+    return original.text + " -> " + next.text;
+}
+```
+
+`title("unifer", "#")` の結果は `unifer -> #UNIFER` です。transform は受け取ったオブジェクトを変更します。呼び出し時にコピーするため、original.text は変化しません。サンプルの2行目では、同期の名前付き関数 visible を select に渡して空白の要素を取り除きます。
+
+| TypeScript の宣言 | Unifer での扱い |
+|---|---|
+| `{text: string, active: boolean}` | 宣言順の名前付きタプル `(String text, bool active)` |
+| `(text: string) => string` | 名前付き関数または式ラムダ。外側の値を参照可能 |
+| `Promise<Label>` | `await` で取り出した名前付きタプル |
+| `Promise<boolean>` | `await` で取り出した bool |
+
+- レコードは必須のプロパティ2〜8個で、各フィールドは String、bool、`Array<String>` のいずれかです。入れ子のオブジェクト、クラス、メソッド、任意プロパティには対応していません。フィールド名は英字で始まる英数字とアンダースコアに限定し、constructor、prototype、then は使えません。配列もコピーします。戻り値は宣言したフィールドを自身のデータプロパティとして持つ必要があります。宣言外のフィールドは取り込みません。
+- コールバックは引数1個の同期関数で、引数・戻り値はそれぞれ String または bool です。外部から渡された値を呼び出し時に検査します。コールバックのエフェクトと Npm の両方を推論します。非同期関数を同期コールバックに指定すると Web IR 生成時に失敗します。
+- Promise は非総称関数の戻り値でのみ使えます。呼び出しの直前に `await` を書きます。Promise を変数に保持したり、spawn したりする操作には対応していません。既存のネットワーク用 Task とは別に扱い、Npm エフェクトを付けます。
+- 生成した JS・TS の関数は、Promise を待つ処理を直接または間接的に呼ぶと非同期になります。呼び出さない関数は同期のままです。非同期の main を含むモジュールは `await run()` で完了を待てます。拒否された Promise は呼び出し元へ伝播し、解決された値には同期関数と同じ型検査が適用されます。
+
+型情報を再生成する場合は、先に `npm ci --prefix examples/npm --ignore-scripts` を実行します。
+
+```sh
+node examples/npm/bindings.js --package unifer-labels examples/npm/interop/labels/index.d.ts create transform select > candidate.json
+```
+
+公開パッケージを使う例は [path-exists](../examples/npm/async/main.uf) を参照してください。新規プロジェクトには `add npm:path-exists@5.0.0 --exports pathExists` で登録できます。npm の呼び出し先は Node.js の権限で動作し、Unifer のファイル許可リストは適用されません。
 
 #### 実行と配布
 

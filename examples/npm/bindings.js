@@ -50,6 +50,34 @@ function extract(file, lodash = false) {
       return 'Array<String>';
   }
 
+  function concrete(t, parameter = false) {
+    const simple = primitive(t);
+    if (simple) return simple;
+    if (!(t.flags & ts.TypeFlags.Object) || checker.isArrayType(t) ||
+        t.getConstructSignatures().length || checker.getIndexInfosOfType(t).length) return;
+    const calls = t.getCallSignatures();
+    if (calls.length) {
+      if (!parameter || calls.length !== 1 || t.getProperties().length) return;
+      const fn = calls[0], p = fn.parameters[0];
+      if (fn.typeParameters || fn.thisParameter || fn.parameters.length !== 1 ||
+          p.valueDeclaration?.questionToken || p.valueDeclaration?.dotDotDotToken) return;
+      const callback = [primitive(type(p)), primitive(fn.getReturnType())];
+      if (callback.every(v => v === 'String' || v === 'bool')) return {callback};
+      return;
+    }
+    const props = t.getProperties();
+    if (props.length < 2 || props.length > 8) return;
+    const fields = [];
+    for (const p of props) {
+      const kind = primitive(type(p));
+      if (!kind || (p.flags & ts.SymbolFlags.Optional) || !p.valueDeclaration ||
+          !ts.isPropertySignature(p.valueDeclaration) || !/^[A-Za-z][A-Za-z0-9_]*$/.test(p.name) ||
+          ['prototype','constructor','then'].includes(p.name)) return;
+      fields.push([p.name, kind]);
+    }
+    return {fields};
+  }
+
   function convert(sig) {
     // Project only the required prefix. In particular, optional options
     // objects use the library defaults and do not cross the boundary.
@@ -57,12 +85,16 @@ function extract(file, lodash = false) {
       const params = [];
       for (const p of sig.parameters) {
         if (p.valueDeclaration.questionToken || p.valueDeclaration.dotDotDotToken) break;
-        const kind = primitive(type(p));
+        const kind = concrete(type(p), true);
         if (!kind) return;
         params.push(kind);
       }
-      const result = primitive(sig.getReturnType());
-      if (result && params.length && params.length <= 8) return {params, result};
+      const out = sig.getReturnType();
+      const promise = out.symbol?.name === 'Promise' &&
+        out.symbol.declarations?.some(n => program.isSourceFileDefaultLibrary(n.getSourceFile()));
+      const result = concrete(promise ? checker.getPromisedTypeOfPromise(out) : out);
+      if (result && params.length && params.length <= 8)
+        return promise ? {params, result, promise:true} : {params, result};
       return;
     }
     if (sig.typeParameters?.length !== 1 || sig.thisParameter || !sig.parameters.length) return;
@@ -135,13 +167,18 @@ function generate(name = 'lodash') {
 }
 
 function declarations(methods) {
+  function show(t) {
+    if (t.fields) return '(' + t.fields.map(([k,v]) => v + ' ' + k).join(', ') + ')';
+    if (t.callback) return '(' + t.callback[0] + ') -> ' + t.callback[1];
+    return t;
+  }
   const lines = [];
-  for (const [name, {params, result}] of Object.entries(methods)) {
-    const required = params.filter(k => !k.endsWith('?')).length;
+  for (const [name, {params, result, promise}] of Object.entries(methods)) {
+    const required = params.filter(k => k !== 'index?').length;
     for (let n = required; n <= params.length; n++) {
-      const args = params.slice(0, n).map((k, i) => (k === 'array' ? 'Array<T>' : k === 'index?' ? 'int' : k) + ' a' + i);
+      const args = params.slice(0, n).map((k, i) => (k === 'array' ? 'Array<T>' : k === 'index?' ? 'int' : show(k)) + ' a' + i);
       const effects = params.slice(0, n).includes('index?') ? 'Npm, Overflow' : 'Npm';
-      lines.push((result === 'option' ? 'Option<T>' : result === 'array' ? 'Array<T>' : result) +
+      lines.push((promise ? 'await ' : '') + (result === 'option' ? 'Option<T>' : result === 'array' ? 'Array<T>' : show(result)) +
         ' ' + name + (params[0] === 'array' ? '<T>(' : '(') + args.join(', ') + ') where {' + effects + '};');
     }
   }

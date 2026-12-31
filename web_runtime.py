@@ -224,6 +224,20 @@ CLASS_DISPLAY = """
 
 def npm_helpers(typed):
     source = r"""
+function npmPromise/*<T>*/(value/*: Promise<T>*/) {
+  if (!value || typeof value.then !== "function") throw new TypeError("InvalidNpmPromise");
+  return value;
+}
+function npmRecord/*<T>*/(value/*: unknown*/, keys/*: string[]*/, shape/*: Shape*/)/*: T*/ {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new TypeError("InvalidNpmRecord");
+  const slots = keys.map(key => {
+    const p = Object.getOwnPropertyDescriptor(value, key);
+    if (!p || !("value" in p)) throw new TypeError("InvalidNpmRecord");
+    return p.value;
+  });
+  return inputValue(slots, shape)/* as T*/;
+}
 function npmIndex(n/*: bigint*/) {
   const index = Number(n);
   if (!Number.isSafeInteger(index)) throw new RangeError("Overflow");

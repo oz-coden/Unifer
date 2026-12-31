@@ -1,0 +1,73 @@
+{
+  "format": "unifer.npm/1",
+  "package": "unifer-labels",
+  "style": "namespace",
+  "declarations": "index.d.ts",
+  "compiler": "5.9.3",
+  "methods": {
+    "create": {
+      "params": [
+        "String"
+      ],
+      "result": {
+        "fields": [
+          [
+            "text",
+            "String"
+          ],
+          [
+            "active",
+            "bool"
+          ]
+        ]
+      }
+    },
+    "transform": {
+      "params": [
+        {
+          "fields": [
+            [
+              "text",
+              "String"
+            ],
+            [
+              "active",
+              "bool"
+            ]
+          ]
+        },
+        {
+          "callback": [
+            "String",
+            "String"
+          ]
+        }
+      ],
+      "result": {
+        "fields": [
+          [
+            "text",
+            "String"
+          ],
+          [
+            "active",
+            "bool"
+          ]
+        ]
+      },
+      "promise": true
+    },
+    "select": {
+      "params": [
+        "Array<String>",
+        {
+          "callback": [
+            "String",
+            "bool"
+          ]
+        }
+      ],
+      "result": "Array<String>"
+    }
+  }
+}
