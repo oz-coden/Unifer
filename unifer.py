@@ -215,16 +215,22 @@ def core_declarations():
 
 
 class Machine:
+    equal = staticmethod(equal)
+    closure = Closure
+    returned = Returned
+    local_function = LocalFunction
     function = Function
     binary = staticmethod(binary)
     boolean = staticmethod(boolean)
 
     def __init__(self, source, debug=False, *, fetch_text=None, precision=numeric.DEFAULT_PRECISION,
-                 engine="ir"):
+                 engine="ir", optimize=True):
         if engine not in ("ast", "ir"):
             raise ValueError("expected ast or ir engine")
         self.engine = engine
+        self.optimize = optimize
         self.plans = {}
+        self.blocks = {}
         self.context = numeric.context(precision)
         self.coercions = {}
         self.native = {}
@@ -300,6 +306,10 @@ class Machine:
             self.plans = ir.compile_program(checker, root, entry)
         return analysis
 
+    def ir_listing(self):
+        for plan in (*self.blocks.values(), *self.plans.values()):
+            yield from plan.listing(self)
+
     def require_host(self, effects, offset):
         if "Network" in effects and self.fetch_text is None:
             self.offset = offset
@@ -307,9 +317,9 @@ class Machine:
 
     @classmethod
     def from_file(cls, path, debug=False, fetch_text=None, buffers=None, packages=None,
-                  precision=numeric.DEFAULT_PRECISION, engine="ir"):
+                  precision=numeric.DEFAULT_PRECISION, engine="ir", optimize=True):
         project = Project(path, buffers, packages)
-        vm = cls(project.source, debug, fetch_text=fetch_text, precision=precision, engine=engine)
+        vm = cls(project.source, debug, fetch_text=fetch_text, precision=precision, engine=engine, optimize=optimize)
         vm.project = project
         return vm
 
@@ -655,6 +665,8 @@ class Machine:
             self.constant = saved
 
     def block(self, block, env):
+        if plan := self.blocks.get(id(block)):
+            return plan.execute(self, env)
         for stmt in block.all("statement"):
             self.offset = stmt.offset
             if fn := stmt.get("function"):
@@ -919,6 +931,7 @@ if __name__ == "__main__":
     cli.add_argument("--repl", action="store_true", help="start an interactive session")
     cli.add_argument("--engine", choices=("ir", "ast"), default="ir",
                      help="execute checked expression IR (default) or use the tree walker")
+    cli.add_argument("--no-opt", action="store_true", help="disable expression IR optimizations")
     cli.add_argument("--emit-ir", action="store_true", help="list checked expression IR without running main")
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
@@ -949,9 +962,9 @@ if __name__ == "__main__":
             cli.error("file grants require a source file")
         from repl import interact
         from functools import partial
-        sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine), display, args.debug, host))
+        sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine, optimize=not args.no_opt), display, args.debug, host))
     try:
-        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine)
+        machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine, optimize=not args.no_opt)
         if args.locked:
             if not machine.project.packages:
                 cli.error("--locked requires a package")
@@ -962,9 +975,8 @@ if __name__ == "__main__":
             cli.error(str(exc))
         machine.run(args.check or args.effects or args.emit_ir)
         if args.emit_ir:
-            for plan in machine.plans.values():
-                for line in plan.listing(machine):
-                    print(line)
+            for line in machine.ir_listing():
+                print(line)
         if args.effects:
             for name, effects in machine.effects.items():
                 print(name, "{" + ", ".join(effects) + "}")

@@ -2,8 +2,14 @@
 from dataclasses import dataclass, replace
 
 from grammar.parser import Node, location
-from typecheck import Signature
-from valueops import TupleValue
+from ir_opt import optimize
+from typecheck import ARRAY_OPS, Applied, Signature, base, typename
+from objects import Unsupported
+from valueops import Case, Collection, TupleValue, text_call
+
+
+def describe(vm, offset):
+    return vm.project.describe(offset) if vm.project else location(vm.source, offset)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +33,8 @@ class Plan:
         if not self.code or self.code[-1].op != "result":
             raise ValueError("IR missing result")
         incoming = {0: 0}
-        arities = {"literal": 0, "load": 0, "global": 0, "ast": 0, "unary": 1, "binary": 2,
+        arities = {"closure": 0, "match": 1, "constructor": 0, "member": 1, "with": 1,
+                   "const": 0, "literal": 0, "load": 0, "global": 0, "ast": 0, "unary": 1, "binary": 2,
                    "coerce": 1, "copy": 1, "index": 2, "jump": 0,
                    "if_true": 1, "if_false": 1, "result": 1}
         for pc, ins in enumerate(self.code):
@@ -35,7 +42,7 @@ class Plan:
             if pc not in incoming:
                 raise ValueError("IR unreachable instruction")
             ready = incoming.pop(pc)
-            if op == "call":
+            if op in ("call", "native"):
                 if len(args) != len(ins.data[1]) + 1:
                     raise ValueError("IR call arity")
             elif op not in ("array", "tuple") and arities.get(op) != len(args):
@@ -72,7 +79,7 @@ class Plan:
             op, args, data = ins.op, ins.inputs, ins.data
             pc += 1
             # Calls and joins retain the location of the last evaluated operand.
-            if op in ("literal", "load", "global", "binary", "ast") or (op == "array" and not args):
+            if op in ("const", "literal", "load", "global", "binary", "ast") or (op == "array" and not args):
                 vm.offset = ins.offset
             if op == "result":
                 return regs[args[0]]
@@ -83,7 +90,9 @@ class Plan:
                 if vm.boolean(regs[args[0]]) == (op == "if_true"):
                     pc = data
                 continue
-            if op == "literal":
+            if op == "const":
+                value = data
+            elif op == "literal":
                 value = vm.literal(data)
             elif op == "load":
                 value = vm.lookup(data, env)
@@ -109,6 +118,28 @@ class Plan:
                 site, labels = data
                 pairs = [(key, regs[r]) for key, r in zip(labels, args[1:], strict=True)]
                 value = vm.call(regs[args[0]], pairs, site)
+            elif op == "closure":
+                params, body = data
+                value = vm.closure(list(params), body, env.copy())
+            elif op == "constructor":
+                name, target = data
+                value = vm.function("new " + name, target=target)
+            elif op == "member":
+                key, site = data
+                value = vm.objects.member(regs[args[0]], key, env.get("@owner"), site)
+            elif op == "with":
+                value = vm.objects.update(regs[args[0]], data, env)
+            elif op == "native":
+                receiver = regs[args[0]]
+                name = data[0]
+                values = [regs[r] for r in args[1:]]
+                vm.offset = ins.offset
+                if isinstance(receiver, Collection):
+                    value = receiver.invoke(name, values, vm.equal, Case, TupleValue)
+                else:
+                    value = text_call(receiver, name, values)
+            elif op == "match":
+                value = select_arm(vm, regs[args[0]], data, env, ins.offset)
             elif op == "ast":
                 value = vm.eval_node(data, env)
             else:
@@ -116,7 +147,7 @@ class Plan:
             regs[ins.dest] = value
 
     def listing(self, vm):
-        at = vm.project.describe(self.offset) if vm.project else location(vm.source, self.offset)
+        at = describe(vm, self.offset)
         yield f"expr {self.scope} @ {at}"
         for pc, ins in enumerate(self.code):
             op, dest = ins.op, ins.dest
@@ -124,13 +155,37 @@ class Plan:
             operands = [f"%{i}" for i in ins.inputs]
             if op == "ast":
                 operands.append(ins.data.kind)
+            elif op in ("member", "constructor", "native"):
+                operands.insert(0, ins.data[0])
+            elif op == "closure":
+                operands.append("(" + ", ".join(key for key, _ in ins.data[0]) + ")")
+            elif op == "with":
+                operands.extend(x.parts[0] for x in ins.data)
+            elif op == "match":
+                operands.extend(tag + ("?" if guard else "") for tag, _, guard, _ in ins.data)
             elif op == "call":
                 for i, label in enumerate(ins.data[1], 1):
                     if label:
                         operands[i] = label + "=" + operands[i]
+            elif op == "const" and type(ins.data) is bool:
+                operands.append(str(ins.data).lower())
             elif ins.data is not None:
                 operands.insert(0, str(ins.data))
             yield f"  {pc:03}  {prefix}{op} {' '.join(operands)}"
+
+
+def select_arm(vm, subject, arms, env, offset):
+    vm.offset = offset
+    if not isinstance(subject, Case):
+        raise Unsupported("match currently requires an enum value")
+    for tag, slots, guard, body in arms:
+        if tag not in ("_", subject.tag):
+            continue
+        local = env.copy()
+        local.update((key, field) for key, field in zip(slots, subject.fields) if key != "_")
+        if guard is None or vm.boolean(vm.expr(guard, local)):
+            return vm.expr(body, local)
+    raise Unsupported("no matching case")
 
 
 class Builder:
@@ -182,9 +237,13 @@ class Builder:
             result = self.emit("coerce", site, target, (result,))
         return result
 
-    def call(self, node, name, site, arguments, typ, *, explicit=False):
-        args = [a for group in arguments.parts[1:-1] if isinstance(group, Node)
+    @staticmethod
+    def arguments(arguments):
+        return [a for group in arguments.parts[1:-1] if isinstance(group, Node)
                 for a in group.all("arg") + group.all("namedArg")]
+
+    def call(self, node, name, site, arguments, typ, *, explicit=False):
+        args = self.arguments(arguments)
         if any(not a.get("expr") or "..." in a.parts for a in args):
             return self.bridge(node, typ)
         callee = self.checker.expr_types.get(id(node.parts[0])) if not explicit else None
@@ -193,10 +252,78 @@ class Builder:
         labels = tuple(a.parts[0] if a.kind == "namedArg" else None for a in args)
         return self.emit("call", site, typ, [fn] + values, (site, labels))
 
+    def object_call(self, node, typ):
+        """Lower a checked receiver and its field or method without re-resolving overloads."""
+        p = node.parts
+        receiver = self.checker.expr_types.get(id(p[0]))
+        if receiver is None or len(p) < 3 or p[1] != ".":
+            return self.bridge(node, typ)
+        member = p[2]
+        layout = self.vm.objects.layouts.get(base(receiver))
+        if member == "with":
+            if layout is None or p[-1] != ")" or p.count("with") != 1 or "." in p[3:]:
+                return self.bridge(node, typ)
+            updates = tuple(node.all("update"))
+            self.bridges.extend(updates)
+            return self.emit("with", node, typ, (self.lower(p[0]),), updates)
+        if len(p) not in (3, 4) or len(p) == 4 and getattr(p[3], "kind", None) != "arguments":
+            return self.bridge(node, typ)
+        key = member.parts[0]
+        method = layout and (key in layout.fields or key in layout.methods)
+        native = self.vm.native.get(id(member)) == key
+        array = isinstance(receiver, Applied) and receiver.name == "array" and key in ARRAY_OPS
+        if not (method or native or array) or len(p) == 3 and not method:
+            return self.bridge(node, typ)
+        args = []
+        if len(p) == 4:
+            args = self.arguments(p[3])
+            if any(not a.get("expr") or "..." in a.parts for a in args):
+                return self.bridge(node, typ)
+        obj = self.lower(p[0])
+        if method:
+            fn = self.emit("member", member, typ if len(p) == 3 else "callable", (obj,), (key, member))
+            if len(p) == 3:
+                return fn
+        elif array:
+            fn = self.emit("global", member, "callable", data=key)
+        values = [self.lower(a.get("expr")) for a in args]
+        labels = tuple(a.parts[0] if a.kind == "namedArg" else None for a in args)
+        if native:
+            return self.emit("native", member, typ, [obj] + values, (key, labels))
+        if array:
+            values.insert(0, obj)
+            labels = (None,) + labels
+        return self.emit("call", p[3], typ, [fn] + values, (p[3], labels))
+
     def term(self, node, typ):
         k, p = node.kind, node.parts
         if typ is None:
             return self.bridge(node, typ)
+        if k == "lambda":
+            params = ((p[0], None),) if p[0] != "(" else tuple(
+                (a.parts[-1], typename(a.get("type")) if a.get("type") else None)
+                for a in node.all("lambdaArg"))
+            self.bridges.append(node)
+            return self.emit("closure", node, typ, data=(params, node.get("expr") or node.get("block")))
+        if k == "matchExpr" and base(self.checker.expr_types.get(id(node.get("expr")))) in self.vm.enums:
+            arms = []
+            for arm in node.all("arm"):
+                pattern = arm.get("pattern")
+                slots = tuple(x.parts[0] for x in pattern.all("pattern"))
+                arms.append((pattern.parts[0], slots, arm.get("conditional"), arm.get("expr")))
+                self.bridges.append(arm)
+            return self.emit("match", node, typ, (self.lower(node.get("expr")),), tuple(arms))
+        if k == "creation":
+            arguments = node.get("arguments")
+            args = self.arguments(arguments)
+            if any(not a.get("expr") or "..." in a.parts for a in args):
+                return self.bridge(node, typ)
+            named = node.get("namedType")
+            name = named.parts[0] if named else self.vm.objects.creation_names[id(node)]
+            fn = self.emit("constructor", node, "callable", data=(name, self.vm.objects.selected_ctors.get(id(node))))
+            values = [self.lower(a.get("expr")) for a in args]
+            labels = tuple(a.parts[0] if a.kind == "namedArg" else None for a in args)
+            return self.emit("call", node, typ, [fn] + values, (None, labels))
         if k == "atom" and p[0] != "super":
             return self.emit("load" if p[0] in ("this", "return") else "literal", node, typ, data=p[0])
         if k == "nameUse":
@@ -215,6 +342,7 @@ class Builder:
                 name = p[0].get("nameUse")
                 if not name.get("genericCall"):
                     return self.call(node, name.parts[0], p[1], p[1], typ)
+            return self.object_call(node, typ)
         if k == "prefix" and p[0] in ("!", "-", "+"):
             return self.emit("unary", node, typ, (self.lower(p[1]),), p[0])
         if k == "conditional":
@@ -262,6 +390,87 @@ class Builder:
         return self.bridge(node, typ)
 
 
+@dataclass(frozen=True, slots=True)
+class Statement:
+    op: str
+    offset: int
+    name: str = ""
+    expr: Plan | None = None
+    data: object = None
+
+
+@dataclass(frozen=True, slots=True)
+class Block:
+    scope: str
+    offset: int
+    statements: tuple
+
+    def execute(self, vm, env):
+        for stmt in self.statements:
+            vm.offset = stmt.offset
+            if stmt.op == "local":
+                fn = vm.local_function(stmt.data, env.copy())
+                fn.env[stmt.name] = fn
+                env[stmt.name] = fn
+            elif stmt.op == "bind":
+                vm.bind(stmt.data, env)
+            elif stmt.op == "foreach":
+                typ, body = stmt.data
+                for item in stmt.expr.execute(vm, env):
+                    value = vm.coerce(item, typ) if typ is not None else item
+                    body.execute(vm, {**env, stmt.name: value})
+            elif stmt.op == "return":
+                raise vm.returned(stmt.expr.execute(vm, env) if stmt.expr else None)
+            else:
+                value = stmt.expr.execute(vm, env)
+                if stmt.op == "let":
+                    env[stmt.name] = value
+                elif stmt.op == "eval" and value is not None:
+                    raise Unsupported("discard non-void result with _ =")
+
+    def listing(self, vm):
+        at = describe(vm, self.offset)
+        yield f"block {self.scope} @ {at}"
+        for pc, stmt in enumerate(self.statements):
+            text = f"  {pc:03}  {stmt.op} {stmt.name}".rstrip()
+            if stmt.expr:
+                text += "  " + describe(vm, stmt.expr.offset)
+            if stmt.op == "foreach":
+                text += "  block " + describe(vm, stmt.data[1].offset)
+            yield text
+
+
+def lower_block(node, scope, plans, blocks):
+    """Link statements to their checked expressions, inside out."""
+    code = []
+    for stmt in node.all("statement"):
+        at = stmt.offset
+        if fn := stmt.get("function"):
+            code.append(Statement("local", at, fn.parts[1], data=fn))
+        elif binding := stmt.get("binding") or stmt.get("constant"):
+            if (binding.kind == "constant" or binding.get("unpack") or binding.get("condition")
+                    or binding.get("type")):
+                name = "(...)" if binding.get("unpack") else binding.parts[binding.parts.index("=")-1]
+                code.append(Statement("bind", at, name, data=binding))
+            else:
+                name = binding.parts[binding.parts.index("=")-1]
+                code.append(Statement("let", at, name, plans[id(binding.get("expr"))]))
+        elif loop := stmt.get("foreachStmt"):
+            typ = typename(loop.get("type")) if loop.get("type") else None
+            code.append(Statement("foreach", at, loop.parts[3], plans[id(loop.get("expr"))],
+                                  (typ, blocks[id(loop.get("block"))])))
+        elif stmt.parts[0] == "return":
+            value = stmt.get("expr")
+            code.append(Statement("return", at, expr=plans[id(value)] if value else None))
+        elif stmt.parts[0] == "this":
+            # Constructor initialization is handled by Objects.initialize.
+            return
+        else:
+            op = "discard" if stmt.parts[0] == "_" else "eval"
+            code.append(Statement(op, at, expr=plans[id(stmt.get("expr"))]))
+    blocks[id(node)] = Block(scope or "<global>", node.offset, tuple(code))
+
+
 def compile_program(checker, root, entry=None):
     plans = {}
 
@@ -274,11 +483,13 @@ def compile_program(checker, root, entry=None):
             builder.jump(node, "result", result)
             plan = Plan(scope or "<global>", node.offset, tuple(builder.types), tuple(builder.code))
             plan.verify()
-            plans[id(node)] = plan
+            plans[id(node)] = optimize(plan, checker.vm) if checker.vm.optimize else plan
             for bridge in builder.bridges:
                 children(bridge, scope)
         else:
             children(node, scope)
+            if node.kind == "block":
+                lower_block(node, scope, plans, checker.vm.blocks)
 
     def children(node, scope):
         for part in node.parts:
