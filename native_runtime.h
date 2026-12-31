@@ -9,10 +9,10 @@
 
 typedef struct Value *V;
 typedef V (*Fn)(unsigned, V const *);
-enum Kind { INT, RAT, BOOL, TEXT, ARRAY, TUPLE, OBJECT, RANGE, NONE, SOME, OK, ERR };
+enum Kind { INT, RAT, BOOL, TEXT, ARRAY, TUPLE, OBJECT, RANGE, SET, MAP, NONE, SOME, OK, ERR };
 struct Value {
     enum Kind kind;
-    size_t refs, n, cap;
+    size_t refs, n, cap, capacity, *index;
     unsigned id;
     const char *name;
     V *items;
@@ -55,6 +55,7 @@ static void release(V x) {
 #endif
     if (x->kind == INT || x->kind == RAT) mpq_clear(x->q);
     if (x->items) for (size_t i = 0; i < x->n; i++) release(x->items[i]);
+    free(x->index);
     free(x->items);
     free(x->bytes);
     free(x);
@@ -123,6 +124,8 @@ static inline V text(const char *s, size_t n) {
     append(v, s, n);
     return v;
 }
+static size_t lookup(V table, V key);
+static int range_equal(V a,V b);
 static inline int compare(V a, V b) {
     if (a->kind == TEXT) {
         size_t n = a->n < b->n ? a->n : b->n;
@@ -137,6 +140,15 @@ static inline int equal(V a, V b, int strict) {
         return !strict && a->kind <= RAT && b->kind <= RAT && !compare(a,b);
     if (a->kind <= RAT || a->kind == TEXT) return !compare(a,b);
     if (a->id != b->id || a->n != b->n) return 0;
+    if (a->kind == RANGE) return range_equal(a,b);
+    if (a->kind == SET || a->kind == MAP) {
+        for (size_t i=0; i<a->n; i++) {
+            V e = a->items[i];
+            size_t pos = lookup(b,a->kind == MAP ? e->items[0] : e);
+            if (!pos || !equal(e,b->items[pos-1],strict)) return 0;
+        }
+        return 1;
+    }
     for (size_t i = 0; i < a->n; i++)
         if (!equal(a->items[i], b->items[i], strict)) return 0;
     return 1;
@@ -240,7 +252,21 @@ static void show(V out, V a, int quoted) {
     }
     if (a->kind == RANGE) {
         literal(out,"range("); show(out,a->items[0],0); literal(out,", ");
-        show(out,a->items[1],0); literal(out,")"); return;
+        show(out,a->items[1],0);
+        if (mpz_cmp_ui(NUM(a->items[2]),1)) { literal(out,", "); show(out,a->items[2],0); }
+        literal(out,")"); return;
+    }
+    if (a->kind == MAP || a->kind == SET) {
+        literal(out,a->kind == MAP ? "Map{" : "Set{");
+        for (size_t i=0; i<a->n; i++) {
+            if (i) literal(out,", ");
+            V e = a->items[i];
+            if (a->kind == MAP) {
+                show(out,e->items[0],1); literal(out,": "); show(out,e->items[1],1);
+            } else show(out,e,1);
+        }
+        literal(out,"}");
+        return;
     }
     if (a->kind == OBJECT) {
         if (!strncmp(a->name,"@distinct::",11)) { show(out,a->items[0],0); return; }
@@ -362,7 +388,111 @@ static inline V parse_int(V s) {
     if (minus) mpz_neg(NUM(x),NUM(x));
     return wrap(SOME,x);
 }
-enum Transform { MAP, INDEXED, FLAT, FILTER, FOLD, SCAN, ANY, ALL, COUNT, FIND,
+
+/* Entries stay in insertion order. The open-addressed index holds 1-based
+ * positions so that replacement leaves the original key in its slot. */
+static V key_of(enum Kind kind, V entry) {
+    return kind == MAP ? entry->items[0] : entry;
+}
+static size_t key_hash(V x) {
+    if (x->kind == BOOL) return x->id;
+    if (x->kind == INT) return (size_t)mpz_fdiv_ui(NUM(x),4294967291UL);
+    if (x->kind != TEXT) return 0;
+    size_t h = 2166136261U;
+    for (size_t i=0; i<x->n; i++) h = (h ^ (unsigned char)x->bytes[i])*16777619U;
+    return h;
+}
+static size_t probe(V table, V key) {
+    size_t mask = table->capacity-1, i = key_hash(key)&mask;
+    while (table->index[i]) {
+        V entry = table->items[table->index[i]-1];
+        if (equal(key_of(table->kind,entry),key,0)) break;
+        i = (i+1)&mask;
+    }
+    return i;
+}
+static size_t lookup(V table, V key) {
+    if (!table->n) return 0;
+    return table->index[probe(table,key)];
+}
+static void insert(V table, V key, V value) {
+    if (table->n >= table->capacity/2) {
+        if (table->capacity > SIZE_MAX/2) fatal("OutOfMemory");
+        table->capacity = table->capacity ? table->capacity*2 : 8;
+        free(table->index);
+        table->index = calloc(table->capacity,sizeof(size_t));
+        if (!table->index) fatal("OutOfMemory");
+        for (size_t i=0; i<table->n; i++)
+            table->index[probe(table,key_of(table->kind,table->items[i]))] = i+1;
+    }
+    size_t bucket = probe(table,key);
+    size_t pos = table->index[bucket];
+    if (pos && table->kind == SET) return;
+    V entry = table->kind == MAP ? group(TUPLE,0,NULL,2,(V[]){key,value}) : retain(key);
+    if (pos) store(&table->items[pos-1],entry);
+    else {
+        push(table,entry);
+        table->index[bucket] = table->n;
+        release(entry);
+    }
+}
+static inline V collection(enum Kind kind, V entries, V skip) {
+    V out = fresh(kind);
+    if (entries) for (size_t j=0; j<entries->n; j++) {
+        V item = entries->items[j], key = key_of(kind,item);
+        if (!skip || !equal(key,skip,0)) insert(out,key,kind == MAP ? item->items[1] : NULL);
+    }
+    return out;
+}
+static inline V map_get(V m, V key) {
+    size_t pos = lookup(m,key);
+    return pos ? wrap(SOME,field(m->items[pos-1],1)) : fresh(NONE);
+}
+static inline V project(V m, size_t column) {
+    V out = fresh(ARRAY);
+    for (size_t i=0; i<m->n; i++) push(out,m->items[i]->items[column]);
+    return out;
+}
+enum Combine { UNION_SET, INTERSECT, DIFFERENCE };
+static inline V combine(V a, V b, enum Combine op) {
+    V out = fresh(SET);
+    for (size_t j=0; j<a->n; j++) {
+        V key = a->items[j];
+        if (op == UNION_SET || (!!lookup(b,key) == (op == INTERSECT))) insert(out,key,NULL);
+    }
+    if (op == UNION_SET) for (size_t j=0; j<b->n; j++) insert(out,b->items[j],NULL);
+    return out;
+}
+enum Grouping { GROUP_BY, COUNT_BY, UNIQUE_BY, SUM_OF };
+static inline V aggregate(enum Grouping mode, V xs, Fn fn, unsigned depth, size_t n, V const *closed) {
+    V args[128], out = mode == SUM_OF ? integer(0) : fresh(MAP);
+    for (size_t j=0; j<n; j++) args[j+1] = closed[j];
+    for (size_t j=0; j<xs->n; j++) {
+        args[0] = xs->items[j];
+        V key = fn ? fn(depth+1,args) : retain(args[0]);
+        if (fault) { release(key); release(out); return NULL; }
+        if (mode == SUM_OF) mpz_add(NUM(out),NUM(out),NUM(key));
+        else {
+            size_t pos = lookup(out,key);
+            V prev = pos ? out->items[pos-1]->items[1] : NULL;
+            if (mode == UNIQUE_BY) {
+                if (!prev) insert(out,key,args[0]);
+            } else {
+                /* Buckets are private until the entire operation succeeds. */
+                V bucket = prev ? retain(prev) : (mode == GROUP_BY ? fresh(ARRAY) : integer(0));
+                if (mode == GROUP_BY) push(bucket,args[0]);
+                else mpz_add_ui(NUM(bucket),NUM(bucket),1);
+                if (!prev) insert(out,key,bucket);
+                release(bucket);
+            }
+        }
+        release(key);
+    }
+    if (mode == UNIQUE_BY) store(&out,project(out,1));
+    return out;
+}
+
+enum Transform { MAP_ITEMS, INDEXED, FLAT, FILTER, FOLD, SCAN, ANY, ALL, COUNT, FIND,
                  PARTITION, TAKE_WHILE, DROP_WHILE, SORT_ASC, SORT_DESC };
 static inline V transform(enum Transform op, Fn fn, unsigned depth, V a, V seed,
                           size_t n, V const *closed) {
@@ -379,13 +509,13 @@ static inline V transform(enum Transform op, Fn fn, unsigned depth, V a, V seed,
         if (seeded) args[0] = acc;
         if (indexed) args[0] = integer((long)i);
         args[start-1] = x;
-        V v = fn(depth+1,args);
+        V v = fn ? fn(depth+1,args) : retain(x);
         if (indexed) release(args[0]);
         if (fault) { release(v); goto done; }
         int yes = v->id != 0;
         int stop = 0;
         switch (op) {
-        case MAP: case INDEXED: push(out,v); break;
+        case MAP_ITEMS: case INDEXED: push(out,v); break;
         case FLAT: extend(out,v,0,v->n); break;
         case FILTER: if (yes) push(out,x); break;
         case FOLD: case SCAN:
@@ -436,23 +566,92 @@ done:
     release(acc); release(other); release(out);
     return result;
 }
+/* The end is exclusive. Length and sums use arbitrary-precision arithmetic. */
 static inline V make_range(V lo, V hi) {
-    V end = integer(0);
+    V end = integer(0), step = integer(1);
     mpz_add_ui(NUM(end),NUM(hi),1);
-    V range = group(RANGE,0,NULL,2,(V[]){lo,end});
-    release(end);
+    V range = group(RANGE,0,NULL,3,(V[]){lo,end,step});
+    release(end); release(step);
     return range;
+}
+static V range_length(V seq) {
+    V n = integer(0);
+    mpz_sub(NUM(n),NUM(seq->items[1]),NUM(seq->items[0]));
+    mpz_cdiv_q(NUM(n),NUM(n),NUM(seq->items[2]));
+    if (mpz_sgn(NUM(n)) < 0) mpz_set_ui(NUM(n),0);
+    return n;
+}
+static inline V range_sum(V seq) {
+    V n = range_length(seq), total = integer(0);
+    mpz_sub_ui(NUM(total),NUM(n),1);
+    mpz_mul(NUM(total),NUM(total),NUM(seq->items[2]));
+    mpz_addmul_ui(NUM(total),NUM(seq->items[0]),2);
+    mpz_mul(NUM(total),NUM(total),NUM(n));
+    mpz_divexact_ui(NUM(total),NUM(total),2);
+    release(n);
+    return total;
+}
+static inline V reslice(V seq, V factor) {
+    if (factor && mpq_sgn(factor->q)<=0) return fail("DomainError");
+    V a = seq->items[0], step = seq->items[2], n = range_length(seq);
+    V start = integer(0), end = integer(0), by = integer(0);
+    if (factor) {
+        mpz_set(NUM(start),NUM(a));
+        mpz_set(NUM(end),NUM(a));
+        mpz_addmul(NUM(end),NUM(step),NUM(n));
+        mpz_mul(NUM(by),NUM(step),NUM(factor));
+    } else {
+        mpz_sub(NUM(end),NUM(a),NUM(step));
+        mpz_set(NUM(start),NUM(end));
+        mpz_addmul(NUM(start),NUM(step),NUM(n));
+        mpz_neg(NUM(by),NUM(step));
+    }
+    V result = group(RANGE,0,NULL,3,(V[]){start,end,by});
+    release(start); release(end); release(by); release(n);
+    return result;
+}
+static int range_equal(V a,V b) {
+    V n = range_length(a), m = range_length(b);
+    int same = !compare(n,m) && (!mpq_sgn(n->q) || (!compare(a->items[0],b->items[0]) &&
+        (!mpz_cmp_ui(NUM(n),1) || !compare(a->items[2],b->items[2]))));
+    release(n); release(m);
+    return same;
+}
+static inline int in_range(V seq,V x) {
+    V step = seq->items[2];
+    if (mpq_sgn(step->q)>0 ? compare(x,seq->items[0])<0 || compare(x,seq->items[1])>=0
+                           : compare(x,seq->items[0])>0 || compare(x,seq->items[1])<=0) return 0;
+    mpz_t delta;
+    mpz_init(delta);
+    mpz_sub(delta,NUM(x),NUM(seq->items[0]));
+    int result = mpz_divisible_p(delta,NUM(step));
+    mpz_clear(delta);
+    return result;
+}
+static inline V range_array(V seq) {
+    V n = range_length(seq);
+    if (mpz_cmp_ui(NUM(n),0xffffffffUL)>0) { release(n); return fail("Overflow"); }
+    size_t len = mpz_get_ui(NUM(n));
+    release(n);
+    V a = fresh(ARRAY), x = retain(seq->items[0]);
+    for (size_t i=0; i<len; i++) {
+        push(a,x);
+        store(&x,mathop(ADD,INT,x,seq->items[2]));
+    }
+    release(x);
+    return a;
 }
 static inline V each(Fn fn, unsigned depth, V seq, size_t n, V const *closed) {
     V args[128];
     for (size_t j=0; j<n; j++) args[j+1] = closed[j];
     if (seq->kind == RANGE) {
         V i = retain(seq->items[0]);
-        while (!fault && compare(i,seq->items[1]) < 0) {
+        int forward = mpq_sgn(seq->items[2]->q)>0;
+        while (!fault && (forward ? compare(i,seq->items[1]) < 0 : compare(i,seq->items[1]) > 0)) {
             args[0] = i;
             release(fn(depth+1,args));
             V next = integer(0);
-            mpz_add_ui(NUM(next),NUM(i),1);
+            mpz_add(NUM(next),NUM(i),NUM(seq->items[2]));
             store(&i,next);
         }
         release(i);
@@ -465,8 +664,9 @@ static inline V each(Fn fn, unsigned depth, V seq, size_t n, V const *closed) {
     return NULL;
 }
 static inline int contains(V seq,V value) {
+    if (seq->kind == SET || seq->kind == MAP) return !!lookup(seq,value);
     if (seq->kind == RANGE)
-        return compare(value,seq->items[0]) >= 0 && compare(value,seq->items[1]) < 0;
+        return in_range(seq,value);
     if (seq->kind == TEXT) {
         if (!value->n) return 1;
         if (value->n > seq->n) return 0;
@@ -571,4 +771,67 @@ static inline V fill_text(V s, V n, V fill, int left) {
     release(padding);
     if (left) append(result,s->bytes,s->n);
     return result;
+}
+
+/* Decode one scalar from text already validated on entry. */
+static inline unsigned codepoint(V s, size_t *at) {
+    unsigned char first = (unsigned char)s->bytes[(*at)++];
+    if (first<128) return first;
+    int width = first<224 ? 2 : first<240 ? 3 : 4;
+    unsigned cp = first & (127U >> width);
+    for (int i=1; i<width; i++) cp = (cp<<6) | (s->bytes[(*at)++] & 63);
+    return cp;
+}
+static inline void emit_piece(V out, V s, size_t start, size_t end) {
+    V piece = text(s->n ? s->bytes+start : NULL,end-start);
+    push(out,piece);
+    release(piece);
+}
+static inline V split_text(V s, V sep) {
+    if (sep && !sep->n) return chars(s);
+    V out = fresh(ARRAY);
+    size_t start = 0;
+    for (size_t i=0; i<s->n;) {
+        size_t pos = i;
+        if (sep) {
+            if (sep->n > s->n-i || memcmp(s->bytes+i,sep->bytes,sep->n)) { i++; continue; }
+            i += sep->n;
+        } else {
+            unsigned cp = codepoint(s,&i);
+            if (!(cp>=10 && cp<=13) && !(cp>=28 && cp<=30) &&
+                cp!=133 && cp!=8232 && cp!=8233) continue;
+            if (cp==13 && i<s->n && s->bytes[i]=='\n') i++;
+        }
+        emit_piece(out,s,start,pos);
+        start = i;
+    }
+    if (sep || start<s->n) emit_piece(out,s,start,s->n);
+    return out;
+}
+static inline V replace_all(V s, V old, V replacement) {
+    V out = fresh(TEXT);
+    if (!old->n) append(out,replacement->bytes,replacement->n);
+    for (size_t i=0; i<s->n;) {
+        if (!old->n || old->n > s->n-i || memcmp(s->bytes+i,old->bytes,old->n)) {
+            size_t start=i;
+            codepoint(s,&i);
+            append(out,s->bytes+start,i-start);
+            if (old->n) continue;
+        } else i += old->n;
+        append(out,replacement->bytes,replacement->n);
+    }
+    return out;
+}
+static inline V affix(V s,V sub,int end) {
+    return boolean(!sub->n || (s->n>=sub->n &&
+        !memcmp(s->bytes+(end ? s->n-sub->n : 0),sub->bytes,sub->n)));
+}
+static inline V text_position(V s,V sub) {
+    if (!sub->n) return integer(0);
+    long pos=0;
+    for (size_t i=0; sub->n<=s->n-i; pos++) {
+        if (!memcmp(s->bytes+i,sub->bytes,sub->n)) return integer(pos);
+        codepoint(s,&i);
+    }
+    return integer(-1);
 }

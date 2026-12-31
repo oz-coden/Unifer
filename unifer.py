@@ -1215,9 +1215,10 @@ if __name__ == "__main__":
         cli.error("--repl does not take a file")
     if args.target in ("run-native", "run-js") and args.check:
         cli.error(f"--{args.target} cannot be combined with --check")
-    if args.target in ("run-native", "c") and (args.allow_read or args.allow_write or args.allow_list
-                                               or args.allow_url or args.responses):
-        cli.error("native output does not support file or network grants")
+    if args.target in ("run-native", "c") and (args.allow_list or args.allow_url or args.responses):
+        cli.error("native output does not support directory or network grants")
+    if args.target == "c" and (args.allow_read or args.allow_write):
+        cli.error("pass --allow-read and --allow-write when running the compiled executable")
     if args.target and (args.emit_ir or args.effects or args.engine != "ir" or not args.file):
         cli.error("code export requires a file, the ir engine and no other listing")
     if args.emit_ir and (not args.file or args.engine != "ir"):
@@ -1278,7 +1279,7 @@ if __name__ == "__main__":
                 output = native_c.emit(program)
                 if args.target == "run-native":
                     try:
-                        sys.exit(native_c.run(output))
+                        sys.exit(native_c.run(output, machine.text_files.grants))
                     except OSError as exc:
                         sys.exit(f"native execution failed: {exc}")
             elif args.target in ("json", "web-ir-json"):

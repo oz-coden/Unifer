@@ -72,7 +72,7 @@ NUMBERS = web_numeric.KINDS
 
 
 def result_item(t):
-    return t in RESULT_ITEMS + NUMBERS + web_std.VALUES or class_item(t) or product(t)
+    return t == "Range" or t in RESULT_ITEMS + NUMBERS + web_std.VALUES or class_item(t) or product(t)
 
 
 def is_result(t):

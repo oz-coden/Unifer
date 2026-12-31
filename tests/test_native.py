@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -74,7 +75,7 @@ class Execution(unittest.TestCase):
 
     def test_samples(self):
         for name in ("arrays", "battle", "containers", "effects", "generics", "loops", "numbers",
-                     "sequence", "status", "structures", "web_inputs", "web_labels", "web/scoreboard"):
+                     "queries", "web_counts", "web_text", "wordcount", "sequence", "status", "structures", "web_inputs", "web_labels", "web/scoreboard"):
             with self.subTest(name=name):
                 path = EXAMPLES / (name + ".uf")
                 self.compare(Machine.from_file(path), Machine.from_file(path, engine="ast"))
@@ -112,3 +113,98 @@ void main() {
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(p.stdout, "21\n5\n12\n")
+
+    def test_collection_updates(self):
+        source = '''void main() {
+    auto table = new Map([("a", 1), ("b", 2), ("a", 5)]);
+    auto changed = table.put("a", 7).put("c", 4);
+    println(table);
+    println(changed);
+    println(changed.remove("b").keys());
+    println(changed.values());
+    println(changed.get("unknown"));
+    println(changed.contains("a"));
+    println(new Map([("b", 2), ("a", 5)]) == table);
+    auto xs = new Set([1, 2, 3, 2]);
+    auto ys = new Set([3, 2, 5]);
+    println(xs.union(ys));
+    println(xs.intersection(ys));
+    println(xs.difference(ys));
+    println(xs.remove(3).add(1));
+    println(xs);
+    println([1, 4294967292, 1, 4294967292, 3, 4, 5, 6].frequencies());
+}'''
+        self.compare(Machine(source), Machine(source, engine="ast"))
+
+    def test_keyed_reductions(self):
+        source = '''void main() {
+    auto numbers = [1, 4, 7, 8, 5, 2];
+    int k = 3;
+    println(numbers.groupBy(x => x % k));
+    println(numbers.countBy(x => x % k));
+    println(numbers.uniqueBy(x => x % k));
+    println(numbers.sumOf(x => x * k));
+    println(try numbers.sumOf(x => 2 // (x - 7)));
+}'''
+        self.compare(Machine(source), Machine(source, engine="ast"))
+
+    def test_ranges(self):
+        source = '''void main() {
+    auto r = (2..12).step(3).reversed();
+    println(r);
+    println(r.length());
+    println(r.toArray());
+    println(r.sum());
+    println(r.contains(8));
+    println(7 in r);
+    println((5..2).reversed().isEmpty());
+    println((1..9999999999999999999999999).step(3).sum());
+    println(try (1..10).step(0));
+    foreach (int x in r) {
+        println(x);
+    }
+}'''
+        self.compare(Machine(source), Machine(source, engine="ast"))
+
+    def test_unicode(self):
+        source = r'''void main() {
+    println("猫😀 AΣ AΣA İΣ".lower());
+    println("straße 猫 ﬄ".upper());
+    println("猫😀🐾".indexOf("🐾"));
+    println("x,,y,".split(","));
+    println("abc".split(""));
+    println("猫犬".replace("", "/"));
+    println("x\r\ny\n\n".lines());
+    println("abc".startsWith("a"));
+    println("abc".endsWith("bc"));
+}'''
+        self.compare(Machine(source), Machine(source, engine="ast"))
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW"), "requires POSIX no-follow")
+    def test_text_grants(self):
+        with TemporaryDirectory() as work:
+            exe = Path(work, "count")
+            words, counts = Path(work, "words.txt"), Path(work, "counts.txt")
+            src = native_c.emit(lower(Machine.from_file(EXAMPLES / "wordcount.uf")))
+            subprocess.run([self.cc, "-std=c99", "-DUNIFER_CHECK_VALUES", "-x", "c", "-",
+                            "-lgmp", "-o", exe], input=src.encode(), check=True, timeout=60)
+
+            def run(*options):
+                return subprocess.check_output([exe, *options], cwd=work, timeout=20, encoding="utf-8")
+
+            words.write_bytes(b"\xef\xbb\xbfA a\n" + "猫".encode())
+            self.assertEqual(run(), "Read failed: PermissionDenied\n")
+            self.assertTrue(run("--allow-read", words).endswith("Write failed: PermissionDenied\n"))
+            options = ["--allow-read", words, "--allow-write", counts]
+            self.assertEqual(run(*options), "a: 2\n猫: 1\nWrote 11 bytes\n")
+            self.assertEqual(counts.read_bytes(), "a: 2\n猫: 1".encode())
+            counts.write_bytes(b"keep")
+            self.assertTrue(run(*options).endswith("Write failed: AlreadyExists\n"))
+            self.assertEqual(counts.read_bytes(), b"keep")
+            words.write_bytes(b"\xf0\x80\x80\x80")
+            self.assertEqual(run(*options), "Read failed: InvalidUtf8\n")
+            words.write_bytes(b"x" * (4194304 + 1))
+            self.assertEqual(run(*options), "Read failed: TooLarge\n")
+            words.unlink()
+            words.symlink_to(counts)
+            self.assertEqual(run(*options), "Read failed: PermissionDenied\n")

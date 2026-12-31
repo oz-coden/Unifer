@@ -273,6 +273,21 @@ cc -std=c99 -O2 scoreboard.c -lgmp -o scoreboard
 
 配列と高階関数、クラス、enum、契約、有理数などの[ネイティブ変換の対応範囲](docs/ir.md#c99-を直接生成する)を確認してください。未対応の命令があると変換時にエラーになります。
 
+### ファイルから単語を集計する
+
+`wordcount.uf` は単語を小文字にそろえ、Map と Set で出現数と初出順を記録します。Linux では以下の手順で入力と出力を実行ごとに指定できます。
+
+```sh
+dir=$(mktemp -d)
+printf 'Red blue red\n猫 Blue 猫 猫\n' > "$dir/words.txt"
+python3 unifer.py --run-native --allow-read "$dir/words.txt" --allow-write "$dir/counts.txt" examples/wordcount.uf
+cat "$dir/counts.txt"
+```
+
+集計結果は順に `red: 2`、`blue: 2`、`猫: 3` です。読み書きの許可は既定で無効です。UTF-8 の通常ファイルを 4 MiB まで扱い、書き込みは新規作成に限ります。ファイルの指定には POSIX の O_NOFOLLOW が必要です。生成した実行ファイルにも同じオプションを渡せます。
+
+### スカラー IR の変換
+
 従来の int と bool に限定したスカラー IR は、次のように JSON を経由して変換できます。
 
 ```sh

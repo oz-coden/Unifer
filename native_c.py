@@ -10,8 +10,10 @@ import web_ops
 
 MATH = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "**": "POW",
         "//": "QUOT", "%": "MOD", "gcd": "GCD", "lcm": "LCM"}
+GROUPS = {"groupBy": "GROUP_BY", "countBy": "COUNT_BY", "sumOf": "SUM_OF",
+          "uniqueBy": "UNIQUE_BY", "array.unique": "UNIQUE_BY", "array.frequencies": "COUNT_BY"}
 TRANSFORMS = {
-    "map": "MAP", "mapIndexed": "INDEXED", "filter": "FILTER", "flatMap": "FLAT",
+    "map": "MAP_ITEMS", "mapIndexed": "INDEXED", "filter": "FILTER", "flatMap": "FLAT",
     "fold": "FOLD", "scan": "SCAN", "all": "ALL", "any": "ANY", "count": "COUNT",
     "partition": "PARTITION", "takeWhile": "TAKE_WHILE", "dropWhile": "DROP_WHILE",
     "find": "FIND", "sortedBy": "SORT_ASC", "sortedByDescending": "SORT_DESC",
@@ -122,6 +124,31 @@ def expression(op, a, typ, tags):
         elif not op.endswith(".flatMap"):
             lines.append(f"    if (!fault) v = wrap({tag},v);")
         return "\n".join(lines+["}"])
+    if op in ("newSet", "newMap"):
+        kind = "MAP" if op == "newMap" else "SET"
+        items = y if len(a) == 2 else "NULL"
+        return f"v = collection({kind},{items},NULL);"
+    if op in ("add", "put", "remove"):
+        if op == "remove":
+            return f"v = collection({x}->kind,{x},{y});"
+        value = z if op == "put" else "NULL"
+        return f"v = collection({x}->kind,{x},NULL); insert(v,{y},{value});"
+    if op == "get":
+        return f"v = map_get({x},{y});"
+    if op in ("keys", "values"):
+        return f'v = project({x},{int(op == "values")});'
+    if op in ("entries", "toArray"):
+        return f"v = slice({x},0,{x}->n);"
+    if op in ("union", "intersection", "difference"):
+        method = {"union":"UNION_SET", "intersection":"INTERSECT", "difference":"DIFFERENCE"}[op]
+        return f"v = combine({x},{y},{method});"
+    if op in GROUPS:
+        if op.startswith("array."):
+            return f"v = aggregate({GROUPS[op]},{x},NULL,depth,0,NULL);"
+        return f"v = aggregate({GROUPS[op]},{y},f{a[0]},depth,{len(a)-2},{args(a[2:])});"
+    if op in ("array.sorted", "array.sortedDescending"):
+        order = "SORT_ASC" if op == "array.sorted" else "SORT_DESC"
+        return f"v = transform({order},NULL,depth,{x},NULL,0,NULL);"
     if op in TRANSFORMS:
         seeded = op in ("fold","scan")
         closed = a[3:] if seeded else a[2:]
@@ -136,7 +163,7 @@ def expression(op, a, typ, tags):
     if op in ("array.first","array.last"):
         index = "0" if op == "array.first" else x+"->n-1"
         return f"v = {x}->n ? wrap(SOME,field({x},{index})) : fresh(NONE);"
-    if op in ("array.length","array.size"):
+    if op in ("size","array.length","array.size"):
         return f"v = integer((long){x}->n);"
     if op in ("array.isEmpty","isEmpty"):
         return f"v = boolean(!{x}->n);"
@@ -160,6 +187,19 @@ def expression(op, a, typ, tags):
         return f"v = slice({x},{start},{end});"
     if op in ("array.contains","contains","in"):
         return f"v = boolean(contains({y},{x}));" if op == "in" else f"v = boolean(contains({x},{y}));"
+    if op in ("range.size","range.length"):
+        return f"v = range_length({x});"
+    if op == "range.sum":
+        return f"v = range_sum({x});"
+    if op == "range.contains":
+        return f"v = boolean(in_range({x},{y}));"
+    if op == "range.isEmpty":
+        return f"v = range_length({x}); store(&v,boolean(!mpq_sgn(v->q)));"
+    if op in ("range.step","range.reversed"):
+        factor = y if op == "range.step" else "NULL"
+        return f"v = reslice({x},{factor});"
+    if op == "range.toArray":
+        return f"v = range_array({x});"
     if op == "..":
         return f"v = make_range({x},{y});"
     if op == "lazy":
@@ -170,6 +210,21 @@ def expression(op, a, typ, tags):
         return f"v = format_text({x},{len(a)-1},{args(a[1:])});"
     if op == "join":
         return f"v = join_text({x},{y});"
+    if op in ("lower","upper"):
+        return f'v = change_case({x},{int(op == "upper")});'
+    if op in ("split","lines"):
+        sep = y if op == "split" else "NULL"
+        return f"v = split_text({x},{sep});"
+    if op == "replace":
+        return f"v = replace_all({x},{y},{z});"
+    if op in ("startsWith","endsWith"):
+        return f'v = affix({x},{y},{int(op == "endsWith")});'
+    if op == "indexOf":
+        return f"v = text_position({x},{y});"
+    if op == "readText":
+        return f"v = read_text({x});"
+    if op == "writeText":
+        return f"v = write_text({x},{y});"
     if op == "trim":
         return f"v = trim({x});"
     if op == "replaceFirst":
@@ -256,7 +311,8 @@ def reachable(funcs, entry):
         for op, _, *a in funcs[i]["code"]:
             if op == "dispatch":
                 pending.extend(a[2].values())
-            elif (op in TRANSFORMS or op in ("call", "attempt", "lazy.each")
+            elif (op in TRANSFORMS or (op in GROUPS and not op.startswith("array."))
+                  or op in ("call", "attempt", "lazy.each")
                   or op in web_ops.OPTION_CALLBACKS + web_ops.RESULT_CALLBACKS):
                 pending.append(a[0])
     return sorted(seen)
@@ -268,6 +324,14 @@ def emit(program):
     tags = {tag:i+1 for i,tag in enumerate(program.get("classes",{}))}
     runtime = Path(__file__).with_name("native_runtime.h").read_text(encoding="utf-8")
     used = reachable(funcs, program["entry"])
+    import native_case
+    ops = {ins[0] for i in used for ins in funcs[i]["code"]}
+    runtime += native_case.emit(ops)
+    main = "int main(void) {"
+    if ops.intersection(("readText","writeText")):
+        runtime = "#define _POSIX_C_SOURCE 200809L\n" + runtime
+        runtime += Path(__file__).with_name("native_files.h").read_text(encoding="utf-8")
+        main = "int main(int argc, char **argv) {\n    configure_files(argc,argv);"
     lines = [runtime, *(f"V f{i}(unsigned, V const *);" for i in used)]
     for i in used:
         fn = funcs[i]
@@ -275,13 +339,17 @@ def emit(program):
             lines.append(function(i,fn,tags))
         except Unsupported as exc:
             raise Unsupported(f"{exc} in {fn['name']}") from exc
-    lines.extend(["int main(void) {",f"    release(f{program['entry']}(0,NULL));",
+    lines.extend([main,f"    release(f{program['entry']}(0,NULL));",
                   "#ifdef UNIFER_CHECK_VALUES", '    if (live_values) fatal("LiveValues");', "#endif",
                   "    if (fault) fatal(fault);","    return 0;","}"])
     return "\n".join(lines)
 
 
-def run(source):
+def run(source, grants=None):
+    flags = {"readText":"--allow-read", "writeText":"--allow-write"}
+    options = []
+    for (op, _), path in (grants or {}).items():
+        options.extend([flags[op],str(path)])
     cc = next((p for name in ("cc","gcc","clang") if (p := shutil.which(name))),None)
     if cc is None:
         raise Unsupported("--run-native requires a C99 compiler and GMP")
@@ -289,4 +357,4 @@ def run(source):
         exe = Path(folder, "program.exe")
         build = subprocess.run([cc,"-std=c99","-x","c","-","-lgmp","-o",str(exe)],
                                input=source.encode("utf-8"),cwd=folder)
-        return build.returncode or subprocess.run([str(exe)]).returncode
+        return build.returncode or subprocess.run([str(exe),*options]).returncode
