@@ -171,7 +171,7 @@ def binary(op, a, b):
         if isinstance(b, Fraction) and b.denominator == 1:
             b = b.numerator
         if type(b) is not int:
-            raise Unsupported("expected an integral exponent")
+            raise Fault("DomainError")
     if (op in ("/", "//", "%") and b == 0) or (op == "**" and a == 0 and b < 0):
         raise Fault("DivisionByZero")
     if op == "/":
@@ -511,6 +511,11 @@ class Machine:
                     raise Fault("IndexOutOfBounds")
                 if isinstance(seq, list) and any(type(v) is bool for v in seq):
                     raise Unsupported("bool cannot be used as a number")
+            if name == "int" and isinstance(values[0], str):
+                try:
+                    return int(values[0])
+                except ValueError as exc:
+                    raise Fault("DomainError") from exc
             return builtins[name](*values)
         if name in ARRAY_OPS and name not in self.functions:
             if values and isinstance(values[0], Instance):

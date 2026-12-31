@@ -4,6 +4,7 @@ None means that the prototype cannot yet infer the type. It never denotes void.
 """
 from dataclasses import dataclass, field
 import re
+from fractions import Fraction
 
 from grammar.parser import Node
 from objects import Unsupported
@@ -195,7 +196,7 @@ class Checker:
         self.tuple_indices = set()
         self.task_effects = {}
         self.callbacks = {}
-        self.shift_failures = set()
+        self.domain_checks = set()
         self.composition_scopes = {}
         self.lambda_scopes = {}
         self.local_functions = {}
@@ -207,6 +208,7 @@ class Checker:
         self.globals = {}
         self.owner = None
         self.generic = set()
+        self.comparable = set()
 
     def fail(self, node, message):
         self.vm.offset = node.offset
@@ -339,6 +341,8 @@ class Checker:
     def check_type_uses(self, node, scope=frozenset(), parent=None):
         if params := node.get("typeParams"):
             scope = scope.union(params.parts[1:-1:2])
+        if node.kind == "type" and len(node.parts) > 1:
+            self.fail(node, "union types are not implemented")
         if node.kind == "namedType":
             name = node.parts[0]
             if name in ("f32", "f64"):
@@ -356,8 +360,17 @@ class Checker:
                             and typ not in self.vm.aliases and typ not in NUMERIC
                             and typ not in ("String", "bool", "Failure", "Self")):
                         self.fail(arg, f"unknown type argument {typ}")
-            elif args and name not in ("Array", "Task", "Running", "Comparable"):
+            elif name in ("Array", "Task", "Running"):
+                if not args:
+                    self.fail(node, f"{name} requires a type argument")
+                typename(node)
+            elif name == "Comparable" and parent == "contracts":
+                if len(args) != 1 or not args[0].get("type"):
+                    self.fail(node, "Comparable requires a type argument")
+            elif args:
                 self.fail(node, f"unknown generic type {name}")
+            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure"}:
+                self.fail(node, f"unknown type {name}")
         for part in node.parts:
             if isinstance(part, Node):
                 self.check_type_uses(part, scope, node.kind)
@@ -389,6 +402,9 @@ class Checker:
                     if f := m.get("field"):
                         self.fields[name, f.parts[1]] = typename(f.get("type"))
         self.check_type_uses(root)
+        main = self.vm.functions.get("main")
+        if main and (main.get("typeParams") or main.get("parameters").all("parameter")):
+            self.fail(main, "main must have no arguments or type parameters")
         names = set()
         for decl in root.parts:
             if c := decl.get("constant") or decl.get("binding"):
@@ -403,13 +419,23 @@ class Checker:
             this = self.instance(name, {k: k for k in self.generic})
             parent = self.as_base(this, layout.parent) if layout.parent else None
             env = {**self.globals, "this": this, "super": parent}
-            for k, (owner, _) in layout.fields.items():
+            for k, (owner, mode) in layout.fields.items():
+                if owner != name and mode == "private":
+                    continue
+                if owner != name and mode in ("internal", "package") and self.vm.project:
+                    try:
+                        self.package_access(d, owner, mode)
+                    except StaticError:
+                        continue
                 env[k] = substitute(self.fields[owner, k], self.owner_bindings(this, owner))
-            init = env.copy()
+            init = self.globals.copy()
             if primary := d.get("primary"):
                 self.params([p.get("parameter") for p in primary.all("fieldParam")], init)
             if layout.parent:
                 self.construct(d, layout.parent, init)
+                for key, (origin, _) in layout.fields.items():
+                    if origin != name and key in env:
+                        init.setdefault(key, env[key])
             for member in d.all("member"):
                 if f := member.get("function"):
                     self.check_override(this, f)
@@ -420,8 +446,10 @@ class Checker:
                     if expr := field.get("expr"):
                         expected = typename(field.get("type"))
                         self.require(expr, expected, self.infer(expr, init, expected))
-                    elif d.get("primary"):
-                        self.fail(field, f"uninitialized field {field.parts[1]} in primary constructor")
+                        init.setdefault(field.parts[1], expected)
+                    elif d.get("primary") or not self.vm.objects.constructors[name]:
+                        self.fail(field, f"uninitialized field {field.parts[1]} in primary constructor"
+                                  if d.get("primary") else f"uninitialized field {field.parts[1]}")
                     self.conditions(field, env)
                 self.conditions(member, env)
             self.check_delegations(name)
@@ -465,7 +493,8 @@ class Checker:
             if field and not field.get("expr"):
                 missing.add(field.parts[1])
         for key in self.classes[self.owner].fields.keys() - missing:
-            local.setdefault(key, env[key])
+            if key in env:
+                local.setdefault(key, env[key])
         for stmt in statements:
             if stmt.parts[0] != "this":
                 self.fail(stmt, "constructor requires this.field assignments")
@@ -475,7 +504,8 @@ class Checker:
             expr = stmt.get("expr")
             self.require(expr, env[key], self.infer(expr, local, env[key]))
             missing.remove(key)
-            local.setdefault(key, env[key])
+            if key in env:
+                local.setdefault(key, env[key])
         if missing:
             self.fail(ctor, f"uninitialized fields of {self.owner}: {sorted(missing)}")
 
@@ -525,6 +555,17 @@ class Checker:
         self.generic = outer.union(keys)
         if len(self.generic) != len(outer) + len(keys):
             self.fail(tp, "duplicate type parameter")
+        outer_bounds = self.comparable
+        self.comparable = outer_bounds.copy()
+        contracts = fn.get("contracts").parts
+        for i, entry in enumerate(contracts):
+            if entry != ":":
+                continue
+            var, bound = contracts[i-1], contracts[i+1]
+            if (var not in keys or bound.parts[0] != "Comparable" or not bound.all("typeArg")
+                    or typename(bound.all("typeArg")[0].get("type")) != var):
+                self.fail(bound, "expected a type parameter T constrained by Comparable<T>")
+            self.comparable.add(var)
         self.params(fn.get("parameters").all("parameter"), env)
         result = typename(fn.get("type"))
         if result == "Self":
@@ -535,14 +576,13 @@ class Checker:
             if result == "void" and "return" in c.words():
                 self.fail(c, "void has no return value")
             self.condition(c, {**env, "return": result})
-        if self.vm.objects.is_abstract(fn):
-            self.generic = outer
-            return
-        if expr := fn.get("expr"):
-            self.require(expr, result, self.infer(expr, env, result))
-        elif not self.block(fn.get("block"), env, result) and result != "void":
-            self.fail(fn, f"missing return of {result}")
+        if not self.vm.objects.is_abstract(fn):
+            if expr := fn.get("expr"):
+                self.require(expr, result, self.infer(expr, env, result))
+            elif not self.block(fn.get("block"), env, result) and result != "void":
+                self.fail(fn, f"missing return of {result}")
         self.generic = outer
+        self.comparable = outer_bounds
 
     def condition(self, c, env):
         expr = c.get("expr")
@@ -660,7 +700,7 @@ class Checker:
             elif expr := stmt.get("expr"):
                 value = self.infer(expr, env)
                 if stmt.parts[0] == "this":
-                    self.require(expr, self.field(stmt, self.owner, stmt.parts[2]), value)
+                    self.fail(stmt, "this.field assignment is only allowed during construction")
                 elif stmt.parts[0] != "_" and value not in (None, "void"):
                     self.fail(stmt, "discard non-void result with _ =")
         return returned
@@ -901,7 +941,7 @@ class Checker:
                 concrete = mapping.get(var)
                 if bound.parts[0] != "Comparable":
                     self.fail(bound, "unsupported type constraint " + bound.parts[0])
-                if concrete is not None and concrete not in NUMERIC | {"String"} | self.generic:
+                if concrete is not None and concrete not in NUMERIC | {"String"} | self.comparable:
                     self.fail(node, f"{concrete} does not satisfy Comparable")
 
     def invoke_value(self, node, sig, args):
@@ -1122,12 +1162,18 @@ class Checker:
             if len(args) != 1:
                 self.fail(node, f"{key} requires one argument")
             if partial:
-                return None
+                return Signature((None,), {"println": "void", "int": "int", "abs": None}[key])
             typ = args[0][1][1]
             if key == "abs":
                 self.numeric(node, typ)
-            if key == "int" and typ == "bool":
-                self.fail(node, "bool cannot be used as a number")
+            if key == "int":
+                source = typename(self.vm.aliases[typ].get("type")) if typ in self.vm.aliases else typ
+                if source == "String":
+                    self.domain_checks.add(id(node))
+                elif source is not None and source not in NUMERIC:
+                    self.fail(node, f"{typ} cannot be used as a number")
+            if key == "println" and typ == "void":
+                self.fail(node, "cannot print a void result")
             return {"println": "void", "abs": typ, "int": "int"}[key]
         elif receiver is None and key in self.vm.functions:
             fn = self.vm.functions[key]
@@ -1144,10 +1190,15 @@ class Checker:
         else:
             if receiver is not None:
                 self.fail(node, f"unknown method {receiver}.{key}")
-            return None
+            self.fail(node, f"unknown function {key}")
         self.calls[id(node)] = (fn, args)
         result = self.specialize(node, fn, args, env, explicit, outer)
         return receiver if result == "Self" else result
+
+    def call_only(self, key):
+        return (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS
+                or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
+                or any(key in layout.methods for layout in self.classes.values()))
 
     def postfix(self, node, env):
         atom = node.parts[0]
@@ -1156,6 +1207,12 @@ class Checker:
         direct = key in FILES and key not in env
         if direct and getattr(node.parts[1], "kind", "") != "arguments":
             self.fail(atom, "file operations must be called directly")
+        if key and key not in env and key not in self.vm.functions and self.call_only(key):
+            self.accessible(name, key)
+            if (getattr(node.parts[1], "kind", "") != "arguments"
+                    and not (key == "String" and node.parts[1] == "." and node.parts[2].parts[0] == "format")):
+                self.fail(atom, f"{key} requires a call")
+            direct = True
         value = None if direct else self.infer(atom, env)
         partial = env.get(("@partial", key))
         if isinstance(value, Candidates) and value.fixed:
@@ -1184,11 +1241,17 @@ class Checker:
             elif suffix == ".":
                 member = next(rest)
                 if member == "with":
+                    if value is not None and base(value) not in self.classes:
+                        self.fail(node, "with requires an instance")
+                    updated = set()
                     next(rest)
                     for update in rest:
                         if update == ")":
                             break
                         if isinstance(update, Node):
+                            if update.parts[0] in updated:
+                                self.fail(update, f"duplicate update {update.parts[0]}")
+                            updated.add(update.parts[0])
                             if hasattr(self, "observe_member"):
                                 self.observe_member(update, value)
                             typ = self.field(update, value, update.parts[0])
@@ -1207,24 +1270,30 @@ class Checker:
                     else:
                         args_node = next(rest, None)
                         if not isinstance(args_node, Node) or args_node.kind != "arguments":
-                            if label in native_methods(value):
+                            if args_node is not None and value is not None:
+                                self.fail(member, f"cannot apply a suffix to uncalled member {label}")
+                            if label in native_methods(value) or (key == "String" and label == "format"):
                                 self.fail(member, f"{label} requires a method call")
                             if base(value) in self.classes and label in self.classes[base(value)].methods:
                                 self.vm.offset = member.offset
-                                _, fn = self.vm.objects.resolve_method(base(value), label, self.owner)
+                                owner, fn = self.vm.objects.resolve_method(base(value), label, self.owner)
                                 for origin, visibility, method in self.classes[base(value)].methods[label].values():
                                     if method is fn:
                                         self.package_access(member, origin, visibility)
                                 self.remember(self.vm.objects.selected_methods, member, fn)
+                                sig = substitute(signature(fn), self.owner_bindings(value, owner))
+                                return Signature(sig.inputs, value if sig.output == "Self" else sig.output, fn)
                             if isinstance(value, Product):
                                 self.fail(member, f"unknown tuple label {label}")
+                            if value is not None:
+                                self.fail(member, f"unknown member {value}.{label}")
                             return None
                         args = self.arguments(args_node, env)
                         self.calls[id(args_node)] = (None, args)
                         if label == "orElse" and base(value) in ("Option", "Result") and isinstance(value, Nominal):
                             self.calls[id(args_node)] = ("Result.orElse", args)
-                            if len(args) != 1:
-                                self.fail(args_node, "orElse requires one argument")
+                            if len(args) != 1 or args[0][0] or not args[0][1][0]:
+                                self.fail(args_node, "orElse requires one positional argument")
                             fallback = args[0][1][1]
                             primary = value.args[0]
                             if (isinstance(primary, Applied) and isinstance(fallback, Applied)
@@ -1233,8 +1302,16 @@ class Checker:
                                 value = self.join(args_node, primary, fallback)
                             else:
                                 self.require(args_node, primary, fallback)
-                                value = primary if primary is not None else fallback
+                                # Either arm can supply a callable, possibly nested in a tuple.
+                                value = (self.join(args_node, primary, fallback)
+                                         if primary is not None and fallback is not None else
+                                         fallback if primary is None else primary)
                         elif key == "String" and label == "format":
+                            if not args or any(k or x is None for k, (x, _) in args):
+                                self.fail(args_node, "String.format requires a template and positional arguments")
+                            self.require(args_node, "String", args[0][1][1])
+                            if any(typ == "void" for _, (_, typ) in args):
+                                self.fail(args_node, "cannot format a void result")
                             self.calls[id(args_node)] = ("String.format", args)
                             value = "String"
                         elif value is not None:
@@ -1254,6 +1331,8 @@ class Checker:
                     merged = [(k, next(fill)[1] if pair[0] is None else pair) for k, pair in fixed]
                     if isinstance(value, Candidates):
                         value = self.overloaded(suffix, value.name, merged, env)
+                    elif isinstance(target, str):
+                        value = self.call(suffix, target, merged, env)
                     else:
                         value = self.invoke_value(suffix, value, args) if isinstance(value, Signature) else None
                         self.calls[id(suffix)] = (target, merged)
@@ -1328,10 +1407,8 @@ class Checker:
                 if len(self.vm.groups[key]) > 1:
                     return Candidates(key)
                 return signature(self.vm.functions[key])
-            if (key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS
-                    or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
-                    or any(key in layout.methods for layout in self.classes.values())):
-                return None
+            if self.call_only(key):
+                self.fail(node, f"{key} requires a call")
             self.fail(node, "unknown identifier " + key)
         if k == "atom":
             word = p[0]
@@ -1417,7 +1494,11 @@ class Checker:
             left = self.infer(p[0], env)
             for right in p[1].parts[1::2]:
                 other = self.infer(right, env)
-                self.join(right, left, other)
+                common = self.join(right, left, other)
+                if common is not None and common not in NUMERIC | {"String"} | self.comparable:
+                    if common in self.generic:
+                        self.fail(right, f"ordering requires where {common}: Comparable<{common}>")
+                    self.fail(right, f"values of type {common} are not ordered")
                 left = other
             return "bool"
         if k in ("sum", "product", "power", "rangeExpr", "comparison", "equality", "shift"):
@@ -1443,7 +1524,7 @@ class Checker:
                     self.numeric(node, left, integer=True)
                     self.numeric(right, other, integer=True)
                     if not "".join(right.words()).isdigit():
-                        self.shift_failures.add(id(node))
+                        self.domain_checks.add(id(node))
                     left = "int"
                     continue
                 if self.pending_lambda and (left is None or other is None) and k in ("sum", "product", "power"):
@@ -1472,6 +1553,13 @@ class Checker:
                 self.numeric(node, left, integer=op in ("//", "%"))
                 # A nested power returns a rat, even for 3 ** 2. Verify integrality at runtime.
                 self.numeric(right, other, integer=op in ("//", "%"))
+                if op == "**" and other == "rat":
+                    words = tuple(right.words())
+                    if len(words) == 1 and re.fullmatch(r"\d+\.\d+", words[0]):
+                        if Fraction(words[0]).denominator != 1:
+                            self.fail(right, "expected an integral exponent")
+                    else:
+                        self.domain_checks.add(id(node))
                 if op in ("/", "**"):
                     left = "rat"
                 elif left is None or other is None:

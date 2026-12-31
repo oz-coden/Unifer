@@ -3,7 +3,7 @@ from fractions import Fraction
 from valueops import FILES
 
 from grammar.parser import Node
-from typecheck import unwrap, Signature
+from typecheck import unwrap, Signature, typename
 from overloads import inputs as parameters, label as overload_label
 
 PARENT = {
@@ -156,7 +156,8 @@ class Effects:
             if "->" in typ:
                 self.callbacks.add(key)
             alias = self.vm.aliases.get(typ)
-            if alias and any(nonzero_fact(c.get("expr")) == "value" for c in alias.all("condition")):
+            if (alias and typename(alias.get("type")) in ("int", "nat")
+                    and any(nonzero_fact(c.get("expr")) == "value" for c in alias.all("condition"))):
                 facts.add(f"int({key})")
         effects = set()
         post = []
@@ -218,9 +219,9 @@ class Effects:
                     body = fn.get("expr") or fn.get("block")
                     effects.update(self.visit(body, set()) if body else {"UnknownCall"})
                     continue
-                effects.update(self.summaries[id(fn)])
+                effects.update(self.implementation_effects(fn))
                 if any("return" not in c.words() and "debug" not in c.parts
-                       for c in fn.get("contracts").all("contract")):
+                       for parent in self.lineage(fn) for c in contracts_of(parent)):
                     effects.add("PreconditionViolation")
         elif key == "println":
             effects.add("Console")
@@ -267,12 +268,8 @@ class Effects:
 
         return self.call_effects(target, args, node, facts)
 
-    def call_effects(self, target, args, node, facts):
-        if target.kind == "shift":
-            return self.callback_group(target)
-        if target.kind == "lambda":
-            body = target.get("expr") or target.get("block")
-            return self.visit(body, set()) if body else {"UnknownCall"}
+    def implementation_effects(self, target):
+        """Include virtual implementations even when a bound method is a callback."""
         effects = set(self.summaries[id(target)])
         concrete = target.kind != "function" or not self.vm.objects.is_abstract(target)
         for child in self.overrides:
@@ -282,6 +279,15 @@ class Effects:
         if not concrete:
             limit = bounds(target)
             effects.update(limit if limit is not None else {"UnknownCall"})
+        return effects
+
+    def call_effects(self, target, args, node, facts):
+        if target.kind == "shift":
+            return self.callback_group(target)
+        if target.kind == "lambda":
+            body = target.get("expr") or target.get("block")
+            return self.visit(body, set()) if body else {"UnknownCall"}
+        effects = self.implementation_effects(target)
         params = parameters(target)
         supplied = {k or params[i].parts[1]: arg for i, (k, (arg, _)) in enumerate(args)
                     if i < len(params)}
@@ -355,7 +361,7 @@ class Effects:
                 effects.update(self.visit(child, facts))
         if k == "prefix" and p[0] in ("spawn", "await"):
             effects.update(self.types.task_effects.get(id(node), {"UnknownCall"}))
-        if id(node) in self.types.shift_failures:
+        if id(node) in self.types.domain_checks:
             effects.add("DomainError")
         if k in ("sum", "product", "power"):
             for rhs in p[2::2]:
