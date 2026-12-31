@@ -59,6 +59,9 @@ class Registry:
         if not path.is_file() or path.stat().st_size > 1_000_000:
             raise ValueError(f"missing or oversized npm profile: {path}")
         data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_object)
+        self.register(data, path, expected)
+
+    def register(self, data, path, expected=None):
         if not isinstance(data, dict) or data.get("format") != "unifer.npm/1":
             raise ValueError("invalid npm profile")
         package, methods = data.get("package"), data.get("methods")

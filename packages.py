@@ -1,4 +1,4 @@
-"""Offline, exact-version Unifer package resolution. No downloads or build scripts."""
+"""Exact-version Unifer packages with explicit, opt-in npm installation."""
 import argparse
 import hashlib
 import json
@@ -72,6 +72,7 @@ class Packages:
     def __init__(self, root, override=None):
         self.root = root.resolve()
         self.manifests, self.entries, self.edges, self.names = {}, {}, {}, {}
+        self.npm = self.registry = None
         self.visit(self.root, [], override)
 
     def visit(self, path, stack, override=None):
@@ -83,10 +84,17 @@ class Packages:
         if len(stack) >= 32 or len(self.manifests) >= 128:
             raise PackageError("package graph too large")
         m = read_json(path / MANIFEST) if override is None else override
-        if (not isinstance(m, dict) or set(m) != {"name", "version", "entry", "dependencies"}
+        if (not isinstance(m, dict) or set(m) - {"npm"} != {"name", "version", "entry", "dependencies"}
                 or not valid_name(m["name"]) or not valid_version(m["version"])
                 or not isinstance(m["dependencies"], dict)):
             raise PackageError(f"invalid {path / MANIFEST}")
+        if "npm" in m:
+            if path != self.root and m["npm"]:
+                raise PackageError("managed npm dependencies must be declared at the project root")
+            import npm_project
+            registry = npm_project.registry(m["npm"])
+            if path == self.root:
+                self.npm, self.registry = m["npm"], registry
         name = m["name"]
         if name in self.names:
             raise PackageError(f"conflicting packages named {name}")
@@ -113,6 +121,9 @@ class Packages:
     def owner(self, path):
         return next((d for d in path.parents if d in self.manifests), None)
 
+    def snapshot(self):
+        return {p.relative_to(self.root).as_posix(): m for p, m in self.manifests.items()}
+
     def lock(self, project):
         files = {}
         def digest(text):
@@ -126,8 +137,11 @@ class Packages:
             else:
                 continue
             files[key] = digest(source)
-        return {"format": 1, "packages": {p.relative_to(self.root).as_posix(): m
-                for p, m in self.manifests.items()}, "sha256": files}
+        result = {"format": 1, "packages": self.snapshot(), "sha256": files}
+        if self.npm:
+            import npm_project
+            result["npm"] = npm_project.installed(self.root, self.npm)
+        return result
 
     def verify(self, project):
         if read_json(self.root / LOCK) != self.lock(project):
@@ -145,7 +159,11 @@ def command(argv, machine):
     init = sub.add_parser("init")
     init.add_argument("name")
     init.add_argument("--lib", action="store_true")
-    sub.add_parser("add").add_argument("path", type=Path)
+    add = sub.add_parser("add")
+    add.add_argument("path", help="local path, npm:lodash, npm:validator or npm:NAME@X.Y.Z")
+    add.add_argument("--exports", nargs="+", help="selected exports of a custom npm package")
+    add.add_argument("--types", help="declaration file relative to the npm package")
+    sub.add_parser("install", help="restore managed npm dependencies from unifer.lock.json")
     sub.add_parser("remove").add_argument("name")
     for op in ("tree", "lock", "verify"):
         sub.add_parser(op)
@@ -170,13 +188,19 @@ def command(argv, machine):
         save(path, m)
         print(path)
         return
+    if (args.op == "install" or (args.op == "add" and args.path.startswith("npm:"))
+            or (args.op == "remove" and args.name.startswith("npm:"))):
+        import npm_project
+        return npm_project.change(root, args)
+    if args.op == "add" and (args.exports or args.types):
+        raise PackageError("--exports and --types require npm:NAME@X.Y.Z")
     if args.op in ("add", "remove"):
         m = read_json(path)
         if not isinstance(m, dict) or not isinstance(m.get("dependencies"), dict):
             raise PackageError("invalid manifest")
         deps = m["dependencies"]
         if args.op == "add":
-            child = relative(root, root, args.path.as_posix())
+            child = relative(root, root, Path(args.path).as_posix())
             other = read_json(child / MANIFEST)
             if not isinstance(other, dict) or not valid_name(other.get("name")):
                 raise PackageError("invalid dependency manifest")
@@ -196,6 +220,8 @@ def command(argv, machine):
         for p, m in graph.manifests.items():
             print(f"{m['name']}@{m['version']} ({p.relative_to(root).as_posix()}) -> "
                   + ", ".join(graph.edges[p]))
+        for name, spec in sorted((graph.npm or {}).items()):
+            print(f"npm:{name}@{spec['version']} ({len(graph.registry.packages[name])} exports)")
         return
     vm = machine.from_file(graph.entries[root], packages=graph)
     if args.op == "verify":

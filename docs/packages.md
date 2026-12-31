@@ -1,4 +1,4 @@
-# 名前空間とローカルパッケージ
+# 名前空間とパッケージ管理
 
 ## サンプルを実行する
 
@@ -136,4 +136,49 @@ python3 unifer.py --locked demo
 
 ロックには全マニフェストの内容と、起点から実際に読み込む依存先の .uf および標準ライブラリの SHA-256 を記録します。UTF-8 の先頭 BOM と改行形式の違いは正規化されます。アプリ本体のソース、未使用の依存ファイル、インタプリタ本体はハッシュの対象外です。再現には同じバージョンのインタプリタと、依存ソースを含めたディレクトリ一式が必要です。
 
-通常の実行はロックを要求しません。変更内容を確認した後で pkg lock を実行し、マニフェストとロックを一緒にバージョン管理してください。外部レジストリ、リモート取得、バージョン範囲の解決、インストール時スクリプトは未対応です。
+通常の実行はロックを要求しません。変更内容を確認した後で pkg lock を実行し、マニフェストとロックを一緒にバージョン管理してください。Unifer のローカル依存はダウンロードしません。
+
+## npm 依存の管理
+
+同じプロジェクトで複数の npm パッケージを組み合わせられます。型検査と補完には Python だけで十分です。パッケージの追加・復元には npm と Node.js が必要です。以下の [サンプル](../examples/npm/managed/main.uf) は Node.js 24 で検証しています。
+
+```sh
+python3 unifer.py --check examples/npm/managed
+python3 unifer.py pkg --project examples/npm/managed install
+python3 unifer.py pkg --project examples/npm/managed verify
+python3 unifer.py --locked --run-js examples/npm/managed
+```
+
+サンプルが出力する最後の行は `['hello-unifer', 'type-script']` です。余白や大文字小文字の異なるラベルを揃えて、空文字と重複を取り除きます。
+
+### 新しいプロジェクト
+
+```sh
+python3 unifer.py pkg --project tags init Tags
+python3 unifer.py pkg --project tags add npm:lodash
+python3 unifer.py pkg --project tags add npm:validator
+python3 unifer.py pkg --project tags add npm:change-case@5.4.4 --exports camelCase kebabCase split
+python3 unifer.py pkg --project tags tree
+```
+
+tags/main.uf をサンプルと同じ内容に書き換えたら、次のコマンドで依存関係を固定して実行します。
+
+```sh
+python3 unifer.py pkg --project tags lock
+python3 unifer.py --locked --run-js tags
+```
+
+- 現在のディレクトリがプロジェクトのルートなら `pkg add`、`pkg remove`、`pkg install` は `add`、`remove`、`install` と省略できます。別のディレクトリを指定するときは `pkg --project DIR` を使います。
+- Lodash と validator はバージョンと公開関数を固定しています。生成した TypeScript を検査できるように、対応する @types も取得します。
+- 他の npm パッケージには完全なバージョンと関数名のリストを指定します。宣言ファイルは配布物内の types、typings、index.d.ts の順で指定先を決めます。必要に応じて `--types dist/index.d.ts` でパッケージ内のパスを指定します。宣言の変換には固定した TypeScript を一時的に使用します。必須引数と戻り値が String、bool、`Array<String>` の関数と、一部の総称配列関数に対応します。Promise、オブジェクトやコールバックを受け渡す API には対応していません。
+- 登録済みのパッケージを変更する場合は `pkg --project tags remove npm:change-case` で登録を解除し、必要な版と公開関数を指定して追加します。変更後はプログラムを検査してから再度 lock を実行します。追加・削除時には残りの依存も解決し直すため、ロックの差分を確認してください。
+
+### 保存と復元
+
+`unifer.json` の npm に直接依存の版と追加関数の型情報を保存します。この欄があると、組み込みパッケージも含めて未登録の npm インポートを拒否します。追加先はプロジェクトのルートのみで、ローカル依存先による個別の npm 登録や `--npm-bindings` との併用には対応していません。npm 欄のない従来のプロジェクトは引き続き従来の規則で動作します。
+
+`unifer.lock.json` には npm のロック情報も入ります。両方の JSON をバージョン管理に含めてください。別の環境では `pkg install` がロックを使って npm ci を実行します。npm のロック形式は v3、配布元は registry.npmjs.org、整合性情報は SHA-512 に対応します。JSON は各 256 KiB 以下、直接登録する npm パッケージは最大 64 件です。verify は依存情報と直接依存のインストール済みバージョンを照合します。展開済みの全ファイルの改変検査は行いません。
+
+`.unifer/npm` は再生成される専用ディレクトリです。手書きのファイルを置かないでください。プロジェクト直下の package.json、package-lock.json、node_modules は変更しません。依存の取得には `--ignore-scripts` を指定し、エディタや型検査からはインストールしません。`--run-js` は Node.js の権限でパッケージを実行します。信頼するプロジェクトと依存に限って使用してください。
+
+JS・TS 出力には npm の import が残ります。出力先からパッケージを解決できる場所で実行してください。オフライン HTML は引き続き Lodash と validator のみに対応します。

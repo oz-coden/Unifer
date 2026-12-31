@@ -184,3 +184,89 @@ void main() {
         save(retail,spec)
         with self.assertRaisesRegex(PackageError,"cyclic"):
             Packages(self.root)
+
+    def managed(self):
+        sample = SHOP.parent / "npm" / "managed"
+        for name in (MANIFEST, LOCK, "main.uf"):
+            shutil.copyfile(sample / name, self.root / name)
+        return json.loads((self.root / MANIFEST).read_text())
+
+    def test_npm_project_check_before_install(self):
+        self.managed()
+        self.assertIn("npm:change-case@5.4.4 (3 exports)", self.cli("pkg", "tree"))
+        self.assertIn("change-case", self.cli("--emit-ts", "."))
+        self.assertIn("pkg install", self.cli("--locked", "--run-js", ".", ok=False))
+        self.assertFalse((self.root / ".unifer").exists())
+        self.assertIn("conflicts", self.cli("--npm-bindings", str(SHOP.parent / "npm/change-case.json"),
+                                            "--check", ".", ok=False))
+
+    def test_npm_manifest_scope(self):
+        m = self.managed()
+        before = Machine.from_file(self.root)
+        before.run(check_only=True)
+        m["npm"].pop("validator")
+        save(self.root / MANIFEST, m)
+        with self.assertRaisesRegex(ModuleError, "undeclared npm package validator"):
+            Machine.from_file(self.root)
+        m["npm"]["change-case"]["bindings"]["package"] = "other"
+        save(self.root / MANIFEST, m)
+        with self.assertRaisesRegex(PackageError, "mismatched"):
+            Packages(self.root)
+        self.assertIn("change-case", before.project.npm.packages)
+        (self.root / MANIFEST).unlink()
+        with self.assertRaisesRegex(ModuleError, "unsupported npm package"):
+            Machine.from_file(self.main)
+
+    def test_npm_commands_reject_invalid_specs_before_install(self):
+        self.cli("pkg", "init", "app")
+        original = (self.root / MANIFEST).read_bytes()
+        for spec in ("npm:lodash@1.0.0", "npm:../path", "npm:@scope/pkg@latest",
+                     "npm:change-case@^5", "npm:change-case@5.4.4"):
+            with self.subTest(spec=spec):
+                self.cli("add", spec, ok=False)
+        self.cli("remove", "npm:lodash", ok=False)
+        self.assertFalse((self.root / ".unifer").exists())
+        self.assertEqual(original, (self.root / MANIFEST).read_bytes())
+
+    def test_npm_offline_verify_and_drift(self):
+        import npm_project
+        m = self.managed()
+        lock = json.loads((self.root / LOCK).read_text())["npm"]
+        folder = self.root / ".unifer/npm"
+        folder.mkdir(parents=True)
+        (folder / npm_project.MARKER).write_bytes(b"unifer.npm/1\n")
+        save(folder / "package-lock.json", lock)
+        for name, version in npm_project.versions(m["npm"]).items():
+            dep = folder / "node_modules" / name
+            dep.mkdir(parents=True)
+            save(dep / "package.json", dict(name=name, version=version))
+        self.assertIn("verify OK", self.cli("pkg", "verify"))
+        item = folder / "node_modules/change-case/package.json"
+        save(item, dict(name="change-case", version="1.0.0"))
+        self.assertIn("unexpected installed", self.cli("pkg", "verify", ok=False))
+        lock["packages"]["node_modules/change-case"]["resolved"] = "file:../outside"
+        with self.assertRaisesRegex(PackageError, "unsupported npm lock"):
+            npm_project.check_lock(lock, m["npm"])
+
+    def test_npm_never_replaces_unmanaged_directory(self):
+        self.managed()
+        folder = self.root / ".unifer/npm"
+        folder.mkdir(parents=True)
+        save(folder / "data.json", {"keep": True})
+        self.assertIn("unmanaged", self.cli("install", ok=False))
+        self.assertTrue((folder / "data.json").is_file())
+
+    def test_npm_add_failure_preserves_previous_install(self):
+        from unittest.mock import patch
+        from packages import command
+        import npm_project
+        self.managed()
+        folder = self.root / ".unifer/npm"
+        folder.mkdir(parents=True)
+        (folder / npm_project.MARKER).write_bytes(b"unifer.npm/1\n")
+        original = (self.root / MANIFEST).read_bytes()
+        with patch.object(npm_project, "install", side_effect=PackageError("failed install")):
+            with self.assertRaisesRegex(PackageError, "failed install"):
+                command(["--project", str(self.root), "remove", "npm:validator"], Machine)
+        self.assertEqual(original, (self.root / MANIFEST).read_bytes())
+        self.assertTrue((folder / npm_project.MARKER).is_file())

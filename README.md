@@ -63,6 +63,29 @@ String badge(int score, String prefix) {
 
 boxes.html で badge に 95 と Score を渡すと、`Score 95` が返ります。map に渡した関数は整数を文字列に変換するので、label の型は `Box<String>` になります。[型引数の決定と公開範囲](docs/ir.md#ジェネリクスのweb変換)も参照してください。
 
+## npm をプロジェクトに追加する
+
+[タグの正規化](examples/npm/managed/main.uf)は change-case、validator、Lodash を併用します。プロジェクトに登録した関数には型検査とエディタ補完が効きます。取得前でも `--check` を実行できます。復元と実行には npm と Node.js が必要です。
+
+```sh
+python3 unifer.py --check examples/npm/managed
+python3 unifer.py pkg --project examples/npm/managed install
+python3 unifer.py --locked --run-js examples/npm/managed
+```
+
+最後の行に `['hello-unifer', 'type-script']` と表示されます。新しいプロジェクトでは次のように使う関数を登録します。
+
+```sh
+python3 unifer.py pkg --project tags init Tags
+python3 unifer.py pkg --project tags add npm:lodash
+python3 unifer.py pkg --project tags add npm:validator
+python3 unifer.py pkg --project tags add npm:change-case@5.4.4 --exports camelCase kebabCase split
+python3 unifer.py pkg --project tags tree
+python3 unifer.py pkg --project tags lock
+```
+
+プロジェクト直下なら `python3 /path/to/unifer.py add npm:lodash` と短く書けます。登録・削除と復元、対応する型と制約は[パッケージ管理](docs/packages.md#npm-依存の管理)を参照してください。
+
 ## npm パッケージを組み合わせる
 
 [サンプル](examples/npm/main.uf) は validator でメールアドレス前後の空白を取り、形式に合う項目を残してから Lodash で重複を除きます。メールの送信やアドレスの実在確認は行いません。

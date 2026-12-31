@@ -976,6 +976,8 @@ class Machine:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (["add"], ["remove"], ["install"]):
+        sys.argv.insert(1, "pkg")
     if sys.argv[1:2] == ["pkg"]:
         try:
             command(sys.argv[2:], Machine)
@@ -1044,6 +1046,9 @@ if __name__ == "__main__":
         sys.exit(interact(partial(Machine, precision=args.precision, engine=args.engine, optimize=not args.no_opt), display, args.debug, host))
     try:
         machine = Machine.from_file(args.file, args.debug, fetch_text=host, precision=args.precision, engine=args.engine, optimize=not args.no_opt, npm=npm)
+        npm = machine.project.npm
+        graph = machine.project.packages
+        npm_root = machine.project.entry.parent
         if args.locked:
             if not machine.project.packages:
                 cli.error("--locked requires a package")
@@ -1057,6 +1062,11 @@ if __name__ == "__main__":
             import json
             import scalar_ir
             program = scalar_ir.export(machine, web=args.target != "json")
+            if graph and graph.npm and args.target in ("run-js", "html"):
+                import npm_project
+                if not args.locked:
+                    npm_project.installed(graph.root, graph.npm)
+                npm_root = npm_project.location(graph.root)
             if args.target in ("json", "web-ir-json"):
                 output = json.dumps(program, indent=2)
             else:
@@ -1065,11 +1075,11 @@ if __name__ == "__main__":
                     params = [[p.parts[1] for p in f.get("parameters").all("parameter")]
                               for f in machine.functions.values() if not f.get("typeParams")]
                     output = ir_ts.html(program, machine.project.original[machine.project.entry], params,
-                                        npm_root=machine.project.entry.parent, npm=npm)
+                                        npm_root=npm_root, npm=npm)
                 elif args.target == "run-js":
                     import subprocess
                     source = ir_ts.emit(program, typed=False, npm=npm) + "\nrun();\n"
-                    proc = subprocess.run(["node", "--input-type=module"], cwd=machine.project.entry.parent,
+                    proc = subprocess.run(["node", "--input-type=module"], cwd=npm_root,
                                           input=source.encode("utf-8"))
                     sys.exit(proc.returncode)
                 else:

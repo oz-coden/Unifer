@@ -1,0 +1,17 @@
+import "npm:change-case" as words;
+import npm::lodash;
+import npm::validator as check;
+
+String slug(String text) = words.kebabCase(check.trim(text));
+
+Array<String> tags(Array<String> labels) {
+    auto normalized = labels.map(s => slug(s));
+    return lodash.uniq(normalized.filter(s => !check.isEmpty(s)));
+}
+
+void main() {
+    println(slug(" Hello Unifer "));
+    println(words.camelCase("Hello Unifer"));
+    println(lodash.uniq(words.split("Hello Unifer Hello")));
+    println(tags([" Hello Unifer ", "helloUnifer", "", "TypeScript"]));
+}

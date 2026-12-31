@@ -43,6 +43,10 @@ class Project:
             self.entry = self.packages.entries[self.entry]
         if not memory and not self.packages and (root := find_root(self.entry)):
             self.packages = Packages(root)
+        if self.packages and self.packages.npm is not None:
+            if npm is not npm_bridge.DEFAULT:
+                raise ModuleError(self.entry, 1, "--npm-bindings conflicts with managed npm dependencies")
+            self.npm = self.packages.registry
         self.buffers = buffers or {}
         self.original, self.owners, self.namespaces = {}, {}, {}
         self.aliases, self.imports, self.headers = {}, {}, {}
@@ -165,6 +169,8 @@ class Project:
             m = IMPORT.fullmatch(line)
             if npm or (m and m[1].startswith("npm:")):
                 name, alias = (npm[1], npm[2]) if npm else (m[1][4:], m[2])
+                if self.packages and self.packages.npm is not None and name not in self.packages.npm:
+                    raise ModuleError(path, i+1, f"undeclared npm package {name}, use pkg add npm:{name}")
                 if name not in self.npm.packages:
                     raise ModuleError(path, i+1, f"unsupported npm package {name}")
                 alias = alias or name

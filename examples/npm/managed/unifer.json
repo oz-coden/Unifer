@@ -1,0 +1,44 @@
+{
+  "dependencies": {},
+  "entry": "main.uf",
+  "name": "Demo",
+  "npm": {
+    "change-case": {
+      "bindings": {
+        "compiler": "5.9.3",
+        "declarations": "index.d.ts",
+        "format": "unifer.npm/1",
+        "methods": {
+          "camelCase": {
+            "params": [
+              "String"
+            ],
+            "result": "String"
+          },
+          "kebabCase": {
+            "params": [
+              "String"
+            ],
+            "result": "String"
+          },
+          "split": {
+            "params": [
+              "String"
+            ],
+            "result": "Array<String>"
+          }
+        },
+        "package": "change-case",
+        "style": "namespace"
+      },
+      "version": "5.4.4"
+    },
+    "lodash": {
+      "version": "4.18.1"
+    },
+    "validator": {
+      "version": "13.15.35"
+    }
+  },
+  "version": "0.1.0"
+}
