@@ -61,7 +61,7 @@ class LocalFunction:
 
 @dataclass
 class Closure:
-    params: list
+    params: list[tuple[str, object]]
     body: Node
     env: dict
 
@@ -477,7 +477,10 @@ class Machine:
         if isinstance(fn, Closure):
             if len(fn.params) != len(args) or any(k for k, _ in args):
                 raise Unsupported("lambda arguments")
-            env = {**fn.env, **dict(zip(fn.params, (v for _, v in args)))}
+            # Collection callbacks enter here without a direct argument expression.
+            env = fn.env.copy()
+            for (name, declared), (_, value) in zip(fn.params, args, strict=True):
+                env[name] = self.coerce(value, declared) if declared is not None else value
             if fn.body.kind == "block":
                 try:
                     self.block(fn.body, env)
@@ -783,8 +786,10 @@ class Machine:
             return self.call(Function("new " + name, target=self.objects.selected_ctors.get(id(node))),
                              self.arguments(node.get("arguments"), env))
         if k == "lambda":
-            keys = [p[0]] if p[0] != "(" else [a.parts[-1] for a in node.all("lambdaArg")]
-            return Closure(keys, node.get("expr") or node.get("block"), env.copy())
+            params = [(p[0], None)] if p[0] != "(" else [
+                (arg.parts[-1], typename(arg.get("type")) if arg.get("type") else None)
+                for arg in node.all("lambdaArg")]
+            return Closure(params, node.get("expr") or node.get("block"), env.copy())
         if k == "matchExpr":
             return self.match_expr(node, env)
         if k == "nameUse":

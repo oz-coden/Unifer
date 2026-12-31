@@ -671,6 +671,18 @@ class Checker:
                 self.require(expr, typ, got)
                 got = callable_origins(typ, got)
             items = [got]
+        # Resolve partial-call metadata in the initializer's scope, before shadowing.
+        partial = None
+        if not node.get("unpack"):
+            value = unwrap(expr)
+            while value.kind == "group" and len(value.parts) == 3:
+                value = unwrap(value.parts[1])
+            if value.kind == "nameUse":
+                partial = env.get(("@partial", value.parts[0]))
+            elif value.kind in ("postfix", "creation", "genericCall") and isinstance(value.parts[-1], Node):
+                call = self.calls.get(id(value.parts[-1] if value.kind == "postfix" else value))
+                if call and any(x is None for _, (x, _) in call[1]):
+                    partial = call
         for key, typ in zip(keys, items):
             if key == "_":
                 continue
@@ -679,11 +691,8 @@ class Checker:
             names.add(key)
             env[key] = typ
             env.pop(("@partial", key), None)
-            value = unwrap(expr)
-            if not unpack and value.kind in ("postfix", "creation", "genericCall") and isinstance(value.parts[-1], Node):
-                call = self.calls.get(id(value.parts[-1] if value.kind == "postfix" else value))
-                if call and any(x is None for _, (x, _) in call[1]):
-                    env["@partial", key] = call
+            if partial is not None:
+                env["@partial", key] = partial
         self.conditions(node, env)
 
     def field(self, node, receiver, key):
