@@ -1,0 +1,22 @@
+void test_calendar() {
+    auto start = new DateTime(new Date(2024, 2, 28), new Time(23, 59, 59));
+    auto end = start.plus(new Duration(1));
+    assertEqual(new Date(2024, 2, 29), end.date());
+    assertEqual(1, start.until(end).seconds());
+}
+
+void test_labels() {
+    assert("ABC-20".matches("[A-Z]+-[0-9]+"));
+    assertEqual(["20", "30"], "A20 B30".findAll("[0-9]+"));
+    assertEqual("cat.uf", new Path("samples").join("cat.uf").name());
+}
+
+void bench_label() {
+    _ = "42".padStart(5, "0").repeat(3);
+}
+
+void main() {
+    println("AB12-CD34".replaceRegex("[0-9]+", "#"));
+    println(new Date(2024, 2, 28).plusDays(1));
+    println(new Path("src").join("main.uf").extension());
+}

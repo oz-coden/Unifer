@@ -1,0 +1,29 @@
+namespace std::linear;
+
+public class Complex(public rat re, public rat im) {
+    public Complex conjugate() = new Complex(re, -im);
+    public rat normSquared() = re * re + im * im;
+    public Complex operator +(Complex b) = new Complex(re + b.re, im + b.im);
+    public Complex operator -(Complex b) = new Complex(re - b.re, im - b.im);
+    public Complex operator *(Complex b) = new Complex(re * b.re - im * b.im, re * b.im + im * b.re);
+}
+
+public class Vector(public Array<rat> values) {
+    public int size() = values.length();
+    public Vector scale(rat k) = new Vector(values.map(x => x * k));
+    public rat dot(Vector b) where size() == b.size()
+        = values.zip(b.values).map(p => p[0] * p[1]).sum();
+    public Vector operator +(Vector b) where size() == b.size()
+        = new Vector(values.zip(b.values).map(p => p[0] + p[1]));
+}
+
+public class Matrix(public Array<Array<rat>> rows) {
+    where width() > 0 && rows.all(row => row.length() == width());
+    public int height() = rows.length();
+    public int width() = rows.first().map(row => row.length()).orElse(0);
+    public Matrix transpose() = new Matrix(rows[0].indices().map(i => rows.map(row => row[i])));
+    public Matrix operator *(Matrix b) where width() == b.height() {
+        auto columns = b.transpose().rows;
+        return new Matrix(rows.map(row => columns.map(col => new Vector(row).dot(new Vector(col)))));
+    }
+}

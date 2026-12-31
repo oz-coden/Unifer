@@ -1,0 +1,43 @@
+namespace std::structures;
+
+public class Queue<T>(private Array<T> items = []) {
+    public int size() = items.length();
+    public bool isEmpty() = items.isEmpty();
+    public Array<T> toArray() = items;
+    public Option<T> peek() = items.first();
+    public Queue<T> enqueue(T x) = new Queue<T>(items.append(x));
+    public (Option<T>, Queue<T>) dequeue() = (items.first(), new Queue<T>(items.drop(1)));
+}
+
+public class Stack<T>(private Array<T> items = []) {
+    public int size() = items.length();
+    public bool isEmpty() = items.isEmpty();
+    public Array<T> toArray() = items;
+    public Option<T> peek() = items.first();
+    public Stack<T> push(T x) = new Stack<T>(items.prepend(x));
+    public (Option<T>, Stack<T>) pop() = (items.first(), new Stack<T>(items.drop(1)));
+}
+
+public class Deque<T>(private Array<T> items = []) {
+    public int size() = items.length();
+    public bool isEmpty() = items.isEmpty();
+    public Array<T> toArray() = items;
+    public Option<T> front() = items.first();
+    public Option<T> back() = items.last();
+    public Deque<T> pushFront(T x) = new Deque<T>(items.prepend(x));
+    public Deque<T> pushBack(T x) = new Deque<T>(items.append(x));
+    public (Option<T>, Deque<T>) popFront() = (items.first(), new Deque<T>(items.drop(1)));
+    public (Option<T>, Deque<T>) popBack() = (items.last(), new Deque<T>(items.slice(0, -1)));
+}
+
+public class PriorityQueue<T>(private Array<(int, T)> entries = []) {
+    public int size() = entries.length();
+    public bool isEmpty() = entries.isEmpty();
+    public Array<T> toArray() = entries.sortedBy(p => p[0]).map(p => p[1]);
+    public Option<T> peek() = toArray().first();
+    public PriorityQueue<T> enqueue(T x, int priority) = new PriorityQueue<T>(entries.append((priority, x)));
+    public (Option<T>, PriorityQueue<T>) dequeue() {
+        auto ordered = entries.sortedBy(p => p[0]);
+        return (ordered.first().map(p => p[1]), new PriorityQueue<T>(ordered.drop(1)));
+    }
+}

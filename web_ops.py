@@ -63,6 +63,9 @@ def collection(op, types):
 COLLECTIONS = ("size", "add", "remove", "union", "intersection", "difference", "toArray",
                "put", "get", "keys", "values", "entries")
 TEXT = {
+    "repeat": (["int"], "String"), "replaceFirst": (["String", "String"], "String"),
+    "replaceRange": (["int", "int", "String"], "String"),
+    "padStart": (["int", "String"], "String"), "padEnd": (["int", "String"], "String"),
     "toIntOrNone": ([], "Option<int>"),
     "length": ([], "int"), "isEmpty": ([], "bool"),
     "lower": ([], "String"), "upper": ([], "String"), "trim": ([], "String"),

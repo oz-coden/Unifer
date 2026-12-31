@@ -6,6 +6,20 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## データ構造と数値計算を試す
+
+```sh
+python3 unifer.py examples/structures.uf
+python3 unifer.py examples/linear_stats.uf
+python3 unifer.py --test examples/toolkit.uf
+python3 unifer.py --bench 100 examples/toolkit.uf
+python3 unifer.py --emit-html examples/web_labels.uf > labels.html
+```
+
+[キューの例](examples/structures.uf)では取り出し後の残りと元のキューを比較できます。[線形代数と統計の例](examples/linear_stats.uf)では行列の積と分散を計算します。[日時・正規表現の例](examples/toolkit.uf)には個別に実行できるテストが含まれます。[ラベルの例](examples/web_labels.uf)はブラウザでも試せます。
+
+[型と操作のリファレンス](docs/toolkit.md)に、統計量の定義、日時の単位、ディレクトリのアクセス許可、テストの検出条件をまとめています。
+
 ## 標準ライブラリを試す
 
 ```sh

@@ -1,0 +1,13 @@
+import "std:linear";
+import "std:stats";
+use linear.{Complex, Matrix, Vector};
+void main() {
+    auto z = new Complex(1, 2);
+    println((z * z.conjugate()).re);
+    auto a = new Matrix([[1, 2], [3, 4]]);
+    println((a * a).rows);
+    println(new Vector([1, 2]).dot(new Vector([3, 4])));
+    println(stats.median([1, 3, 5, 7]));
+    println(stats.variance([1, 3, 5, 7]));
+    println(stats.stddev([1, 3, 5, 7]));
+}

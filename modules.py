@@ -29,7 +29,7 @@ class Project:
     """One entry and its imports form a module. Every directory is a package."""
     @classmethod
     def untitled(cls, source):
-        # An unsaved buffer may resolve virtual npm imports only.
+        # An unsaved buffer may resolve bundled standard modules and virtual npm imports.
         path = Path("untitled.uf").absolute()
         return cls(path, {path: source}, memory=True)
 
@@ -185,7 +185,7 @@ class Project:
                 continue
             if not m:
                 raise ModuleError(path, i+1, 'expected import "path.uf";')
-            if self.memory:
+            if self.memory and not m.group(1).startswith("std:"):
                 raise ModuleError(path, i+1, "save the file before importing local modules")
             rel, alias = m.groups()
             child, child_owner = self.target(path, i+1, rel, owner)

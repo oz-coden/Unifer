@@ -190,11 +190,22 @@ initial は空のまま、counts の red は 2、more では 3 です。更新�
 | trim(), lower(), upper() | 両端の空白除去、小文字化、大文字化 |
 | contains(s), startsWith(s), endsWith(s) | 部分一致、前方一致、後方一致 |
 | indexOf(s), replace(old, next) | 最初の位置（存在しない場合は -1）、すべての一致を置換 |
+| padStart(n, fill), padEnd(n, fill) | 全体が n 文字になるまで左右いずれかを fill の繰り返しで埋める。既に長ければそのまま |
+| repeat(n) | 文字列の n 回の繰り返し |
+| replaceFirst(old, next), replaceRange(i, j, next) | 最初の一致または半開区間 [i, j) を置換。範囲は substring と同じ |
+| matches(pattern), findAll(pattern) | 正規表現による全体一致判定、または重ならない一致全体の配列 |
+| replaceRegex(pattern, next) | 一致した各部分を next で置換。置換文字列はそのまま使用 |
 | substring(start, end) | 先頭を 0 とする半開区間。0 ≤ start ≤ end ≤ length() を満たさない場合は IndexOutOfBounds |
 | lines(), split(sep) | 行末を除いた行配列、指定文字列での分割。空区切りは chars() と同じ |
 | Array&lt;String&gt;.join(sep) | 区切りを挟んで連結 |
 
 `" a,b ".trim().split(",").join("/")` は `"a/b"` です。結合文字を含む見た目の一文字は複数のコードポイントになる場合があります。substring の失敗は try で扱えます。
+
+`"42".padStart(5, "0")` は `"00042"` を返します。負数、空の埋め文字、4,194,304 コードポイントを超える指定幅や繰り返し結果は DomainError になります。
+
+正規表現は Python の re 構文を使い、不正な式は FormatError になります。キャプチャの有無で findAll の戻り値の形は変わりません。実行時専用で、const と Web 変換では使用できません。パターンによっては照合時間が急増するため、信頼できるパターンを使ってください。
+
+[日時・Path・データ構造・統計・テスト](toolkit.md)も参照してください。
 
 ## 読み書きの許可と失敗
 

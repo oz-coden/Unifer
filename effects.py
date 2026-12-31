@@ -1,4 +1,5 @@
 """Finite-set effect inference over the type checker's resolved calls."""
+import standard_values as std
 from fractions import Fraction
 from numeric import literal
 from valueops import FILES
@@ -16,7 +17,7 @@ PARENT = {
         "Failure": "MathError SystemError ContractError FormatError IndexOutOfBounds",
         "MathError": "DivisionByZero Overflow DomainError",
         "SystemError": "FileNotFound PermissionDenied NetworkError",
-        "ContractError": "InvariantViolation ConstraintViolation PreconditionViolation PostconditionViolation",
+        "ContractError": "AssertionError InvariantViolation ConstraintViolation PreconditionViolation PostconditionViolation",
         "SideEffect": "IO Network Random Clock Npm",
         "IO": "FileRead FileWrite Console",
     }.items() for child in children.split()
@@ -264,6 +265,8 @@ class Effects:
         if not isinstance(target, Node):
             if isinstance(target, str) and target.startswith("native."):
                 op = target[7:]
+                if op in std.EFFECTS:
+                    return {std.EFFECTS[op]}
                 if op in CONSOLE:
                     return {"Console"}
                 if op.startswith("Random."):

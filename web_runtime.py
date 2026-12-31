@@ -313,6 +313,24 @@ function position(s/*: string*/, sub/*: string*/) {
   const i = s.indexOf(sub);
   return i < 0 ? -1n : BigInt([...s.slice(0, i)].length);
 }
+function textRepeat(s/*: string*/, n/*: bigint*/) {
+  if (n < 0n || n * BigInt([...s].length) > 4194304n) throw new Error("DomainError");
+  return s ? s.repeat(Number(n)) : "";
+}
+function padText(s/*: string*/, n/*: bigint*/, fill/*: string*/, start/*: boolean*/) {
+  if (n < 0n || n > 4194304n || !fill) throw new Error("DomainError");
+  const len = Math.max(0, Number(n) - [...s].length), chars = [...fill];
+  const pad = fill.repeat(Math.floor(len / chars.length)) + chars.slice(0, len % chars.length).join("");
+  return start ? pad + s : s + pad;
+}
+function replaceRange(s/*: string*/, i/*: bigint*/, j/*: bigint*/, replacement/*: string*/) {
+  const a = [...s];
+  if (i < 0n || i > j || j > BigInt(a.length)) throw new Error("IndexOutOfBounds");
+  return a.slice(0, Number(i)).join("") + replacement + a.slice(Number(j)).join("");
+}
+function replaceFirst(s/*: string*/, from/*: string*/, to/*: string*/) {
+  return s.replace(from, () => to);
+}
 function replaceText(s/*: string*/, from/*: string*/, to/*: string*/) {
   if (from) return s.split(from).join(to);
   return s ? to + [...s].join(to) + to : to;
@@ -553,7 +571,11 @@ def expression(op, args, types):
             return f"new Set([...{a}].filter(x => {negate}{rest[0]}.has(x)))"
     if op in ("<", ">", "<=", ">=") and typ == "string":
         return f"compareText({a}, {rest[0]}) {op} 0"
-    helper = {"format": "formatText", "display": "formatValue", "lines": "splitLines",
+    if op in ("padStart", "padEnd"):
+        start = "true" if op == "padStart" else "false"
+        return f"padText({', '.join(regs)}, {start})"
+    helper = {"repeat": "textRepeat", "replaceFirst": "replaceFirst", "replaceRange": "replaceRange",
+              "format": "formatText", "display": "formatValue", "lines": "splitLines",
               "replace": "replaceText", "indexOf": "position", "substring": "substring"}.get(op)
     if helper:
         return f"{helper}({', '.join(regs)})"

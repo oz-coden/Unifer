@@ -80,6 +80,9 @@ Option・Result とその列挙子は自動的に利用できます。Array、Ma
 | [std:math](../stdlib/math.uf) | clamp, sum, product, square | int の演算。clamp は下限が上限を超えると事前条件違反になり、上下限が等しい場合はその値を返します。空配列の合計は 0、積は 1 です。 |
 | [std:text](../stdlib/text.uf) | words, isBlank, frequencies | 行、半角スペース、タブで単語を分けます。頻度集計は大文字と小文字を区別します。 |
 | [std:collections](../stdlib/collections.uf) | unique, flatten, first, compact | 順序を保つ重複除去、1 段の連結、Option での先頭取得、None を除いた中身の取り出しです。 |
+| [std:structures](../stdlib/structures.uf) | Queue, Stack, Deque, PriorityQueue | 取り出した値と残りの構造をペアで返します。 |
+| [std:linear](../stdlib/linear.uf) | Vector, Matrix, Complex | rat を成分に持つベクトル、行列、複素数です。 |
+| [std:stats](../stdlib/stats.uf) | median, variance, stddev | 中央値、母分散、母標準偏差を求めます。空配列なら None です。 |
 | [std:io](../stdlib/io.uf) | readLines, writeLines | Result を返します。行末を除去して読み、LF 区切りで書きます。末尾に LF を追加しません。 |
 
 IO の許可は [readText と writeText](values.md) と同じです。import だけで権限は増えません。readLines は FileRead、writeLines は FileWrite を呼び出し側に伝播します。

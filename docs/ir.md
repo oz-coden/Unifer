@@ -232,7 +232,7 @@ u.last("猫🐾");                  // "🐾"
 
 公開関数は配列引数をコピーし、各要素の型を検査します。戻り値の配列は Object.freeze で変更を禁止します。負の添字は末尾から数え、範囲外の添字や不正な substring の区間は IndexOutOfBounds になります。配列の等価比較は要素ごとに行います。
 
-- 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
+- 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、replaceFirst、replaceRange、padStart、padEnd、repeat、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
 - [入力と配列の例](../examples/web_inputs.uf)では Option の map、flatMap、filter、isSome、isNone、orElse と toIntOrNone を使えます。Web IR では型が確定した Option のコールバックを検査し、Some のときだけ実行します。
 - 基本要素型の配列には get、first、last、zip、unzip、chunked、windowed を使えます。toString と整数の gcd、lcm、factorial、floor、ceil、round にも対応します。Result、Json、Random、有理数変換、average、print、readLine、readInt はインタプリタで使用してください。
 - [配列の基本操作](values.md#配列の基本操作)は Web IR で `array.updatedAll` などの命令になります。分岐の結果の要素型が確定していれば、空の配列リテラル `[]` もその型で変換します。

@@ -13,15 +13,48 @@ LIMIT = 4 * 1024 * 1024
 
 class TextFiles:
     """Each exact host path is exposed only under its file name."""
-    def __init__(self, reads=(), writes=()):
+    def __init__(self, reads=(), writes=(), listings=()):
         self.grants = {}
-        for op, paths in (("readText", reads), ("writeText", writes)):
+        for op, paths in (("readText", reads), ("writeText", writes), ("list", listings)):
             for raw in paths:
                 path = Path(raw).absolute()
                 key = op, path.name
                 if not path.name or key in self.grants:
                     raise ValueError(f"duplicate or empty {op} name: {path.name}")
                 self.grants[key] = path
+
+    def inspect(self, op, name, case):
+        def err(code):
+            return case("Result", "Err", (code,))
+
+        directory = self.grants.get(("list", name))
+        file = self.grants.get(("readText", name))
+        if op == "exists" and file and directory and file != directory:
+            return err("AmbiguousName")
+        path = directory if op == "list" else file or directory
+        if path is None:
+            return err("PermissionDenied")
+        try:
+            mode = path.lstat().st_mode
+            if not (stat.S_ISDIR(mode) if path == directory else stat.S_ISREG(mode)):
+                return err("PermissionDenied")
+            if op == "exists":
+                return case("Result", "Ok", (True,))
+            with os.scandir(path) as entries:
+                names = sorted(entry.name for entry in entries)
+            for item in names:
+                item.encode("utf-8")
+            return case("Result", "Ok", (names,))
+        except FileNotFoundError:
+            if op == "exists":
+                return case("Result", "Ok", (False,))
+            return err("FileNotFound")
+        except PermissionError:
+            return err("PermissionDenied")
+        except UnicodeError:
+            return err("InvalidUtf8")
+        except OSError:
+            return err("IOError")
 
     def invoke(self, op, args, case):
         def err(code):

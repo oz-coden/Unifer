@@ -1,0 +1,14 @@
+namespace std::stats;
+
+public Option<rat> median(Array<rat> values) {
+    auto xs = values.sorted();
+    int n = xs.length();
+    return n == 0 ? None : Some((xs[(n - 1) // 2] + xs[n // 2]) / 2);
+}
+
+public Option<rat> variance(Array<rat> values) {
+    return values.average().map(mean =>
+        values.fold(0r, (acc, x) => acc + (x - mean) * (x - mean)) / values.length());
+}
+
+public Option<real> stddev(Array<rat> values) = variance(values).map(v => sqrt(v));

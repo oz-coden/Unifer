@@ -1,0 +1,18 @@
+import "std:structures";
+use structures.{Queue, Stack, Deque, PriorityQueue};
+
+void main() {
+    auto q = new Queue<int>().enqueue(10).enqueue(20);
+    auto (head, tail) = q.dequeue();
+    println(head);
+    println(tail.toArray());
+    println(q.toArray());
+
+    auto stack = new Stack<int>().push(10).push(20);
+    println(stack.peek());
+    auto deck = new Deque<int>().pushBack(10).pushFront(20);
+    println(deck.popBack()[1].toArray());
+
+    auto jobs = new PriorityQueue<String>().enqueue("print", 2).enqueue("save", 1);
+    println(jobs.enqueue("copy", 1).toArray());
+}

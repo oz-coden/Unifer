@@ -10,6 +10,7 @@ import sys
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
+import standard_values as std
 from valueops import (Case, Collection, Distinct, FILES, TextFiles, TupleValue,
                       array_call, keyed, range_call, text_call, underlying)
 from pathlib import Path
@@ -339,10 +340,48 @@ class Machine:
         vm.project = project
         return vm
 
-    def run(self, check_only=False):
+    def run_suite(self, iterations=None):
+        """Run entry-file functions without calling main or timing compilation."""
+        from time import perf_counter_ns
+
+        prefix = "test_" if iterations is None else "bench_"
+        cases = [(name, f) for name, f in self.functions.items()
+                 if name.rsplit("::", 1)[-1].startswith(prefix)
+                 and (not self.project or self.project.origin(f.offset)[0] == self.project.entry)]
+        if not cases:
+            raise Unsupported(f"no {prefix} functions in entry file")
+        failures = 0
+        for name, f in cases:
+            self.offset = f.offset
+            try:
+                if (len(self.groups[name]) != 1 or f.get("typeParams") or
+                        f.get("parameters").all("parameter") or
+                        (iterations is None and typename(f.get("type")) != "void")):
+                    raise Unsupported(f"expected a single non-generic {prefix} function with no parameters"
+                                      + (" returning void" if iterations is None else ""))
+                self.require_host(self.effects[name], f.offset)
+                with TaskScope(self.fetch_text) as self.tasks:
+                    fn = Function(name)
+                    self.call(fn, [])
+                    if iterations is None:
+                        print(f"PASS {name}")
+                    else:
+                        start = perf_counter_ns()
+                        for _ in range(iterations):
+                            self.call(fn, [])
+                        elapsed = perf_counter_ns() - start
+                        print(f"BENCH {name}  {iterations} iterations  {elapsed / iterations:.1f} ns/op")
+            except (Fault, Unsupported, ArithmeticError, RecursionError) as exc:
+                failures += 1
+                pos = self.project.describe(self.offset) if self.project else location(self.source, self.offset)
+                print(f"FAIL {name}  {pos}  {exc}")
+        print(f"{len(cases) - failures} passed, {failures} failed")
+        return failures == 0
+
+    def run(self, check_only=False, *, suite=False):
         root = check(self.source, tree=True)
         self.analyze(root, self.resolve(root))
-        if "main" in self.functions:
+        if not suite and "main" in self.functions:
             self.require_host(self.effects["main"], self.functions["main"].offset)
         if check_only:
             return
@@ -519,6 +558,12 @@ class Machine:
                 return display(receiver)
             if isinstance(receiver, Case):
                 return lib.case_call(self, receiver, key, values)
+            if isinstance(receiver, std.VALUES):
+                return std.invoke(self, receiver, key, values, Case)
+            if isinstance(receiver, str) and (key in std.TEXT or key == "findAll"):
+                if self.constant and key in std.REGEX:
+                    raise Unsupported("regular expressions require a runtime call")
+                return std.text(receiver, key, values)
             if isinstance(receiver, lib.Json):
                 return lib.json_call(receiver, key, values)
             if isinstance(receiver, lib.Generator) or receiver == Function("Random"):
@@ -586,6 +631,8 @@ class Machine:
         if isinstance(fn, LocalFunction):
             return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
+        if name.startswith("new ") and name[4:] in std.CONSTRUCTORS:
+            return std.construct(name[4:], [v for _, v in args])
         if name == "new Random":
             return lib.Generator(args[0][1] & lib.MASK)
         if name in ("new Map", "new Set"):
@@ -623,6 +670,14 @@ class Machine:
             self.conditions(alias, dict(self.globals, value=value))
             return Distinct(name, value)
         if name in lib.FUNCTIONS and name not in self.functions:
+            if name == "utcNow":
+                if self.constant or self.native.get(id(site)) != name:
+                    raise Unsupported("clock operations require a direct runtime call")
+                return std.utc_now()
+            if name in ("assert", "assertEqual"):
+                if not (values[0] if name == "assert" else equal(*values)):
+                    raise Fault("AssertionError")
+                return None
             if name in lib.CONSOLE:
                 if self.constant or self.native.get(id(site)) != name:
                     raise Unsupported("console operations require a direct runtime call")
@@ -1059,12 +1114,21 @@ if __name__ == "__main__":
     cli.add_argument("--effects", action="store_true", help="show inferred body effects without running")
     cli.add_argument("--check", action="store_true", help="check without running")
     cli.add_argument("--debug", action="store_true", help="evaluate where debug")
+    runners = cli.add_mutually_exclusive_group()
+    runners.add_argument("--test", action="store_true", help="run entry-file test_* functions")
+    runners.add_argument("--bench", type=int, metavar="N", help="time N calls to each bench_* function")
+    cli.add_argument("--allow-list", type=Path, action="append", default=[], help="allow directory names only")
     cli.add_argument("--allow-read", type=Path, action="append", default=[], help="allow readText by base name")
     cli.add_argument("--allow-write", type=Path, action="append", default=[], help="allow writeText to create a new file by base name")
     hosts = cli.add_mutually_exclusive_group()
     hosts.add_argument("--responses", type=Path, help="read URL responses from a JSON file without network access")
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
+    suite = args.test or args.bench is not None
+    if suite and (not args.file or args.target or args.emit_ir or args.check or args.effects):
+        cli.error("test and benchmark modes require a file and no other action")
+    if args.bench is not None and args.bench < 1:
+        cli.error("--bench needs a positive iteration count")
     if not 1 <= args.precision <= 10000:
         cli.error("--precision must be between 1 and 10000")
     if args.npm_bindings and not args.file:
@@ -1091,7 +1155,7 @@ if __name__ == "__main__":
     if args.file is None:
         if args.locked:
             cli.error("--locked requires a package")
-        if args.allow_read or args.allow_write:
+        if args.allow_read or args.allow_write or args.allow_list:
             cli.error("file grants require a source file")
         from repl import interact
         from functools import partial
@@ -1106,9 +1170,12 @@ if __name__ == "__main__":
                 cli.error("--locked requires a package")
             machine.project.packages.verify(machine.project)
         try:
-            machine.text_files = TextFiles(args.allow_read, args.allow_write)
+            machine.text_files = TextFiles(args.allow_read, args.allow_write, args.allow_list)
         except ValueError as exc:
             cli.error(str(exc))
+        if suite:
+            machine.run(check_only=True, suite=True)
+            sys.exit(0 if machine.run_suite(args.bench) else 1)
         machine.run(args.check or args.effects or args.emit_ir or args.target is not None)
         if args.target:
             import json

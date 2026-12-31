@@ -2,6 +2,7 @@
 
 None means that the prototype cannot yet infer the type. It never denotes void.
 """
+import standard_values as std
 from dataclasses import dataclass, field
 import re
 
@@ -211,7 +212,7 @@ def opt(item):
 
 def native_methods(typ):
     methods = value_methods(typ)
-    if (typ in NUMERIC or typ in ("bool", "String", "Json") or isinstance(typ, (Applied, Product))
+    if (typ in NUMERIC or typ in ("bool", "String", "Json", *std.CONSTRUCTORS) or isinstance(typ, (Applied, Product))
             or isinstance(typ, Nominal) and typ.name in ("Map", "Set", "Option", "Result")):
         methods["toString"] = ((), "String")
     return methods
@@ -221,6 +222,12 @@ def value_methods(typ):
     """Method signatures shared by static checking and editor completion."""
     text = "String"
     strings = Applied("array", text)
+    if typ in std.METHODS:
+        methods = std.METHODS[typ].copy()
+        if typ == "Path":
+            methods["exists"] = ((), Nominal("Result", ("bool", text)))
+            methods["list"] = ((), Nominal("Result", (strings, text)))
+        return methods
     if typ == "Json":
         return {"get": (("String",), opt("Json")), "at": (("int",), opt("Json")),
                 "asBool": ((), opt("bool")), "asInt": ((), opt("int")), "asRat": ((), opt("rat")),
@@ -236,7 +243,7 @@ def value_methods(typ):
                 "contains": (("int",), "bool"), "step": (("int",), typ),
                 "reversed": ((), typ), "toArray": ((), Applied("array", "int")), "sum": ((), "int")}
     if typ == text:
-        return {"toIntOrNone": ((), opt("int")), "toRatOrNone": ((), opt("rat")),
+        return {**std.TEXT, "findAll": ((text,), strings), "toIntOrNone": ((), opt("int")), "toRatOrNone": ((), opt("rat")),
                 "length": ((), "int"), "isEmpty": ((), "bool"), "trim": ((), text),
                 "upper": ((), text), "lower": ((), text), "lines": ((), strings),
                 "chars": ((), strings), "contains": ((text,), "bool"),
@@ -529,7 +536,7 @@ class Checker:
                         self.fail(node, f"unsupported type argument to {name}")
                     if (isinstance(typ, str) and typ not in self.variables and typ not in scope
                             and typ not in self.vm.aliases and typ not in NUMERIC
-                            and typ not in ("String", "bool", "Failure", "Self", "Json", "Random")):
+                            and typ not in ("String", "bool", "Failure", "Self", "Json", "Random", *std.CONSTRUCTORS)):
                         self.fail(arg, f"unknown type argument {typ}")
             elif name in ("Array", "Task", "Running"):
                 if not args:
@@ -540,7 +547,7 @@ class Checker:
                     self.fail(node, "Comparable requires a type argument")
             elif args:
                 self.fail(node, f"unknown generic type {name}")
-            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure", "Range", "Json", "Random"}:
+            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure", "Range", "Json", "Random", *std.CONSTRUCTORS}:
                 self.fail(node, f"unknown type {name}")
         for part in node.parts:
             if isinstance(part, Node):
@@ -553,7 +560,7 @@ class Checker:
                 name = d.parts[1]
                 params = d.get("typeParams")
                 keys = tuple(params.parts[1:-1:2]) if params else ()
-                if name in ("Range", "Random", "Json") or name in self.variables or len(keys) != len(set(keys)):
+                if name in ("Range", "Random", "Json", *std.CONSTRUCTORS) or name in self.variables or len(keys) != len(set(keys)):
                     self.fail(d, f"duplicate type or type parameter in {name}")
                 self.variables[name] = keys
             for v in d.all("variant"):
@@ -938,7 +945,7 @@ class Checker:
 
     def contextual_new(self, node, expected, args):
         name = base(expected)
-        if name not in self.classes and name not in ("Map", "Set", "Random"):
+        if name not in self.classes and name not in ("Map", "Set", "Random", *std.CONSTRUCTORS):
             self.fail(node, "new(...) requires a known class type")
         names = self.vm.objects.creation_names
         if names.get(id(node), name) != name:
@@ -950,6 +957,9 @@ class Checker:
 
     def construct_args(self, node, name, args, explicit):
         self.accessible(node, name)
+        if name in std.CONSTRUCTORS:
+            self.native_call(node, name, args, std.CONSTRUCTORS[name])
+            return name
         if name == "Random":
             self.native_call(node, name, args, ("int",))
             return "Random"
@@ -1349,6 +1359,8 @@ class Checker:
 
     def standard_call(self, node, key, args):
         inputs, out = {
+            "utcNow": ((), "DateTime"), "assert": (("bool",), "void"),
+            "assertEqual": ((None, None), "void"),
             "gcd": (("int", "int"), "int"), "lcm": (("int", "int"), "int"),
             "factorial": (("int",), "int"), "floor": ((None,), "int"),
             "ceil": ((None,), "int"), "round": ((None,), "int"),
@@ -1359,6 +1371,8 @@ class Checker:
             "parseJson": (("String",), Nominal("Result", ("Json", "String"))),
         }[key]
         self.native_call(node, key, args, inputs)
+        if key == "assertEqual" and any(t == "void" for _, (_, t) in args):
+            self.fail(node, "assertEqual needs two values")
         if inputs == (None,):
             expr, got = args[0][1]
             if got == "void":
@@ -1844,7 +1858,7 @@ class Checker:
             if None in types:
                 self.fail(node, "expected type argument")
             for typ in types:
-                if (isinstance(typ, str) and typ not in NUMERIC | {"String", "bool", "Failure", "Json", "Random"} | self.generic
+                if (isinstance(typ, str) and typ not in NUMERIC | {"String", "bool", "Failure", "Json", "Random", *std.CONSTRUCTORS} | self.generic
                         and typ not in self.classes and typ not in self.vm.enums and typ not in self.vm.aliases):
                     self.fail(node, "unknown type argument " + typ)
             args = self.arguments(node.get("arguments"), env)

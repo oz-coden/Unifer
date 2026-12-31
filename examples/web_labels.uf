@@ -1,0 +1,12 @@
+String ticket(String id) = "UF-" + id.trim().padStart(5, "0");
+String banner(String title) = title.padEnd(12, "・") + "★".repeat(3);
+String hidePrefix(String text) =
+    text.length() < 3 ? text : text.replaceRange(0, 3, "***");
+String rename(String file) = file.replaceFirst("draft", "final");
+
+void main() {
+    println(ticket("42"));
+    println(banner("Unifer"));
+    println(hidePrefix("😀猫犬123"));
+    println(rename("draft-draft.uf"));
+}

@@ -8,7 +8,7 @@ import re
 import tempfile
 
 STD = Path(__file__).resolve().parent / "stdlib"
-MODULES = ("math", "text", "collections", "io")
+MODULES = ("math", "text", "collections", "io", "structures", "linear", "stats")
 MANIFEST = "unifer.json"
 LOCK = "unifer.lock.json"
 NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
