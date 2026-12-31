@@ -4,6 +4,7 @@ import re
 import sys
 from pathlib import Path
 
+# Embedded from ir_schema.py for standalone use. Verified by test_architecture.
 FORMAT = "unifer.scalar/1"
 ARITH = {"+": "add", "-": "sub", "*": "mul", "//": "div", "%": "mod"}
 COMPARE = {"<": "<", "<=": "<=", ">": ">", ">=": ">=", "==": "==", "!=": "!=",
@@ -21,7 +22,6 @@ def index(i, size):
 
 
 def validate(program, *, extension=None):
-    # The native emitter always selects the original scalar dialect.
     dialect = extension.FORMAT if extension else FORMAT
     allowed = extension.valid if extension else lambda t: t in ("int", "bool")
     require(isinstance(program, dict) and program.get("format") == dialect, "format")
@@ -101,7 +101,9 @@ def check_body(fn, funcs, extension):
             elif op in ARITH or op in COMPARE:
                 require(len(args) == 2, "binary arity")
                 a, b = map(read, args)
-                require(accepts(a, b) or accepts(b, a), "binary")
+                equality = op in ("==", "!=", "===", "!==")
+                require(accepts(a, b) or accepts(b, a) or
+                        (extension and equality and extension.comparable(a, b)), "binary")
                 require(read(args[0]) == "int" or (extension and read(args[0]) == "String" and op in COMPARE) or op in ("==", "!=", "===", "!=="), "binary type")
                 typ = "bool" if op in COMPARE else "int"
             else:

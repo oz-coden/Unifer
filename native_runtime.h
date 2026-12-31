@@ -112,6 +112,15 @@ static inline V rational(V a) {
     mpq_set(x->q, a->q);
     return x;
 }
+static inline V rational_items(V seq, int rows) {
+    V out = fresh(ARRAY);
+    for (size_t i=0; i<seq->n; ++i) {
+        V item = rows ? rational_items(seq->items[i],0) : rational(seq->items[i]);
+        push(out,item);
+        release(item);
+    }
+    return out;
+}
 static inline void append(V v, const char *s, size_t n) {
     if (!n) return;
     reserve(v, n);
@@ -134,12 +143,22 @@ static inline int compare(V a, V b) {
     }
     return mpq_cmp(a->q,b->q);
 }
+/* Dispatch uses concrete layouts. Equality compares the declared class
+   and variant name plus the runtime values held in its slots. */
+static int same_class(const char *x, const char *y) {
+    size_t n = strcspn(x, "<$");
+    if (n != strcspn(y, "<$") || strncmp(x,y,n)) return 0;
+    const char *a = strchr(x,'$'), *b = strchr(y,'$');
+    return a && b ? !strcmp(a,b) : a == b;
+}
 static inline int equal(V a, V b, int strict) {
     if (a == b) return 1;
     if (a->kind != b->kind)
         return !strict && a->kind <= RAT && b->kind <= RAT && !compare(a,b);
     if (a->kind <= RAT || a->kind == TEXT) return !compare(a,b);
-    if (a->id != b->id || a->n != b->n) return 0;
+    if (a->n != b->n) return 0;
+    if (a->kind == TUPLE && strcmp(a->name ? a->name : "", b->name ? b->name : "")) return 0;
+    if (a->id != b->id && (a->kind != OBJECT || !same_class(a->name,b->name))) return 0;
     if (a->kind == RANGE) return range_equal(a,b);
     if (a->kind == SET || a->kind == MAP) {
         for (size_t i=0; i<a->n; i++) {
@@ -191,6 +210,17 @@ static inline V unary(V a, int absolute) {
     else mpq_neg(x->q,a->q);
     return x;
 }
+static inline V shift_integer(V x, V bits, int left) {
+    if (mpq_sgn(bits->q) < 0) return fail("DomainError");
+    if (!mpz_fits_ulong_p(NUM(bits))) {
+        if (!left || !mpq_sgn(x->q)) return integer(mpq_sgn(x->q)<0 ? -1 : 0);
+        return fail("Overflow");
+    }
+    V out = integer(0);
+    if (left) mpz_mul_2exp(NUM(out),NUM(x),mpz_get_ui(NUM(bits)));
+    else mpz_fdiv_q_2exp(NUM(out),NUM(x),mpz_get_ui(NUM(bits)));
+    return out;
+}
 static inline V factorial(V a) {
     if (mpq_sgn(a->q) < 0) return fail("DomainError");
     if (!mpz_fits_ulong_p(NUM(a))) return fail("Overflow");
@@ -227,6 +257,8 @@ static void show_number(V out, V a) {
     }
     mpz_clears(d,q,r,NULL);
 }
+static int escaped_scalar(unsigned cp);
+static inline unsigned codepoint(V s, size_t *at);
 static void show(V out, V a, int quoted) {
     if (a->kind <= RAT) { show_number(out,a); return; }
     if (a->kind == BOOL) { literal(out,a->id ? "true" : "false"); return; }
@@ -240,7 +272,16 @@ static void show(V out, V a, int quoted) {
             if (c == '\n') literal(out,"\\n");
             else if (c == '\r') literal(out,"\\r");
             else if (c == '\t') literal(out,"\\t");
-            else if (c < 32 || c == 127) {
+            else if (c >= 128) {
+                size_t end = i;
+                unsigned cp = codepoint(a, &end);
+                if (escaped_scalar(cp)) {
+                    char buf[11];
+                    snprintf(buf, sizeof buf, cp<256 ? "\\x%02x" : cp<65536 ? "\\u%04x" : "\\U%08x", cp);
+                    literal(out,buf);
+                } else append(out,a->bytes+i,end-i);
+                i = end - 1;
+            } else if (c < 32 || c == 127) {
                 char s[5]; snprintf(s,sizeof s,"\\x%02x", (unsigned)c); literal(out,s);
             } else {
                 if (c == quote || c == '\\') literal(out,"\\");
@@ -370,25 +411,6 @@ static inline V unzip_values(V a) {
     release(x); release(y);
     return out;
 }
-static inline V parse_int(V s) {
-    const char *ws = " \t\r\n\v\f";
-    size_t i = 0, n = s->n;
-    while (i < n && s->bytes[i] && strchr(ws,s->bytes[i])) i++;
-    while (i < n && s->bytes[n-1] && strchr(ws,s->bytes[n-1])) n--;
-    int minus = i < n && s->bytes[i] == '-';
-    if (i < n && (minus || s->bytes[i] == '+')) i++;
-    if (i == n) return fresh(NONE);
-    V x = integer(0);
-    for (; i < n; i++) {
-        int d = s->bytes[i]-'0';
-        if (d < 0 || d > 9) { release(x); return fresh(NONE); }
-        mpz_mul_ui(NUM(x),NUM(x),10);
-        mpz_add_ui(NUM(x),NUM(x),d);
-    }
-    if (minus) mpz_neg(NUM(x),NUM(x));
-    return wrap(SOME,x);
-}
-
 /* Entries stay in insertion order. The open-addressed index holds 1-based
  * positions so that replacement leaves the original key in its slot. */
 static V key_of(enum Kind kind, V entry) {
@@ -396,7 +418,11 @@ static V key_of(enum Kind kind, V entry) {
 }
 static size_t key_hash(V x) {
     if (x->kind == BOOL) return x->id;
-    if (x->kind == INT) return (size_t)mpz_fdiv_ui(NUM(x),4294967291UL);
+    if (x->kind == INT || x->kind == RAT) {
+        /* An integral rational must share its bucket with the equal integer. */
+        size_t h = (size_t)mpz_fdiv_ui(NUM(x),4294967291UL);
+        return mpz_cmp_ui(DEN(x),1) == 0 ? h : h*16777619U ^ mpz_fdiv_ui(DEN(x),4294967291UL);
+    }
     if (x->kind != TEXT) return 0;
     size_t h = 2166136261U;
     for (size_t i=0; i<x->n; i++) h = (h ^ (unsigned char)x->bytes[i])*16777619U;
@@ -463,15 +489,16 @@ static inline V combine(V a, V b, enum Combine op) {
     if (op == UNION_SET) for (size_t j=0; j<b->n; j++) insert(out,b->items[j],NULL);
     return out;
 }
-enum Grouping { GROUP_BY, COUNT_BY, UNIQUE_BY, SUM_OF };
+enum Grouping { GROUP_BY, COUNT_BY, UNIQUE_BY, SUM_OF, SUM_RAT };
 static inline V aggregate(enum Grouping mode, V xs, Fn fn, unsigned depth, size_t n, V const *closed) {
-    V args[128], out = mode == SUM_OF ? integer(0) : fresh(MAP);
+    V args[128], out = mode == SUM_OF ? integer(0) : mode == SUM_RAT ? fresh(RAT) : fresh(MAP);
     for (size_t j=0; j<n; j++) args[j+1] = closed[j];
     for (size_t j=0; j<xs->n; j++) {
         args[0] = xs->items[j];
         V key = fn ? fn(depth+1,args) : retain(args[0]);
         if (fault) { release(key); release(out); return NULL; }
-        if (mode == SUM_OF) mpz_add(NUM(out),NUM(out),NUM(key));
+        if (mode == SUM_RAT) mpq_add(out->q,out->q,key->q);
+        else if (mode == SUM_OF) mpz_add(NUM(out),NUM(out),NUM(key));
         else {
             size_t pos = lookup(out,key);
             V prev = pos ? out->items[pos-1]->items[1] : NULL;
@@ -707,21 +734,26 @@ static inline V join_text(V xs, V sep) {
     }
     return out;
 }
-static int space_char(V ch) {
-    unsigned char c = (unsigned char)ch->bytes[0];
-    unsigned k = ch->n == 1 ? c : c & (0x7fU >> ch->n);
-    for (size_t i=1; i<ch->n; i++) k = (k<<6) | (ch->bytes[i]&63);
+static inline int space_codepoint(unsigned k) {
     return (k>=9 && k<=13) || (k>=28 && k<=32) || k==133 || k==160 || k==5760 ||
         (k>=8192 && k<=8202) || k==8232 || k==8233 || k==8239 || k==8287 || k==12288;
 }
+/* Exclude outer whitespace without allocating an array of boxed characters. */
+static inline size_t trimmed_bounds(V s, size_t *start) {
+    size_t i = 0, end = 0;
+    *start = 0;
+    while (i < s->n) {
+        size_t before = i;
+        if (!space_codepoint(codepoint(s,&i))) {
+            if (!end) *start = before;
+            end = i;
+        }
+    }
+    return end;
+}
 static inline V trim(V s) {
-    V cs = chars(s);
-    size_t i=0, j=cs->n;
-    while (i<j && space_char(cs->items[i])) i++;
-    while (j>i && space_char(cs->items[j-1])) j--;
-    V part = slice(cs,i,j), out = join_text(part,NULL);
-    release(part); release(cs);
-    return out;
+    size_t start, end = trimmed_bounds(s, &start);
+    return text(end ? s->bytes + start : NULL, end - start);
 }
 static inline V subtext(V s,V start,V end,V replacement) {
     V a = chars(s);

@@ -4,8 +4,10 @@ from dataclasses import dataclass, replace
 from grammar.parser import Node, location
 from ir_opt import optimize
 from ownership import Summary, Transfer, collection_edits, result_site, summarize, transfers
-from typecheck import base, typename, unwrap
-from objects import Fault, Unsupported
+from type_model import base, typename, unwrap
+from diagnostics import Fault, Unsupported
+from runtime_values import (Closure, Function, HOLE, LocalFunction, Returned, binary,
+                            boolean, display, literal, spread, unary, unescape)
 from valueops import Case, TupleValue
 
 
@@ -104,25 +106,25 @@ class Plan:
                 pc = data
                 continue
             if op in ("if_true", "if_false"):
-                if vm.boolean(regs[args[0]]) == (op == "if_true"):
+                if boolean(regs[args[0]]) == (op == "if_true"):
                     pc = data
                 continue
             if op == "const":
                 value = data
             elif op == "literal":
-                value = vm.literal(data)
+                value = literal(data, vm.context)
             elif op == "load":
                 value = vm.lookup(data, env)
             elif op == "global":
-                value = vm.function(data)
+                value = Function(data)
             elif op == "binary":
-                value = vm.binary(data, regs[args[0]], regs[args[1]], vm.context)
+                value = binary(data, regs[args[0]], regs[args[1]], vm.context)
             elif op == "operator":
                 value = vm.operator_call(data[1], regs[args[0]], regs[args[1]], env)
             elif op == "select":
                 value = regs[args[0]]
-                if isinstance(value, vm.function):
-                    value = replace(value, target=vm.selected[id(data)])
+                if isinstance(value, Function):
+                    value = replace(value, target=vm.checked.selected[id(data)])
             elif op == "try":
                 try:
                     value = Case("Result", "Ok", (vm.expr(data, env),))
@@ -133,11 +135,11 @@ class Plan:
             elif op == "super":
                 value = vm.super_value(env)
             elif op == "unary":
-                value = vm.unary(data, regs[args[0]])
+                value = unary(data, regs[args[0]])
             elif op == "copy":
                 value = regs[args[0]]
                 if self.types[ins.dest] == "bool":
-                    value = vm.boolean(value)
+                    value = boolean(value)
             elif op == "coerce":
                 old = regs[args[0]]
                 value = vm.coerce(old, self.types[ins.dest])
@@ -145,15 +147,15 @@ class Plan:
                         isinstance(value, list) and value is not old):
                     transfer.publish(value, None)
             elif op == "text":
-                value = vm.unescape(data)
+                value = unescape(data)
             elif op == "display":
-                value = vm.display(regs[args[0]])
+                value = display(regs[args[0]])
             elif op == "join":
                 value = "".join(regs[r] for r in args)
             elif op == "hole":
-                value = vm.hole
+                value = HOLE
             elif op == "spread":
-                value = vm.spread(regs[args[0]])
+                value = spread(regs[args[0]])
             elif op == "array":
                 reuse = move and args and data[0] and move.owns(regs[args[0]])
                 value = regs[args[0]] if reuse else []
@@ -185,10 +187,10 @@ class Plan:
                     value = vm.call(fn, pairs, site, transfer=move)
             elif op == "closure":
                 params, body = data
-                value = vm.closure(list(params), body, env.copy())
+                value = Closure(list(params), body, env.copy())
             elif op == "constructor":
                 name, target = data
-                value = vm.function("new " + name, target=target)
+                value = Function("new " + name, target=target)
             elif op == "member":
                 value = vm.resolve_member(regs[args[0]], data[1], env)
             elif op == "with" and not move:
@@ -253,7 +255,7 @@ def select_arm(vm, subject, arms, env, offset):
             continue
         local = env.copy()
         local.update((key, field) for key, field in zip(slots, subject.fields) if key != "_")
-        if guard is None or vm.boolean(vm.expr(guard, local)):
+        if guard is None or boolean(vm.expr(guard, local)):
             return vm.expr(body, local)
     raise Unsupported("no matching case")
 
@@ -294,9 +296,9 @@ class Builder:
         typ = self.checker.expr_types.get(id(node))
         actions = []
         while True:
-            if id(node) in self.vm.coercions:
-                actions.append(("coerce", node, self.vm.coercions[id(node)]))
-            if id(node) in self.vm.selected and len(node.parts) == 1 and isinstance(node.parts[0], Node):
+            if id(node) in self.vm.checked.coercions:
+                actions.append(("coerce", node, self.vm.checked.coercions[id(node)]))
+            if id(node) in self.vm.checked.selected and len(node.parts) == 1 and isinstance(node.parts[0], Node):
                 actions.append(("select", node, typ))
             if node.kind == "nameUse" or len(node.parts) != 1 or not isinstance(node.parts[0], Node):
                 result = self.term(node, typ)
@@ -469,7 +471,7 @@ class Builder:
             for op, x in zip(p[1::2], p[2::2]):
                 step = self.checker.step_types.get(id(x), typ)
                 operands = (left, self.lower(x))
-                if id(x) in self.vm.operators:
+                if id(x) in self.vm.checked.operators:
                     left = self.emit("operator", node, step, operands, (op, x))
                 else:
                     left = self.emit("binary", node, step, operands, op)
@@ -503,7 +505,7 @@ class Block:
             if stmt.keep or stmt.take:
                 move = Transfer(buffers.pop(stmt.take, None), stmt.summary)
             if stmt.op == "local":
-                fn = vm.local_function(stmt.data, env.copy())
+                fn = LocalFunction(stmt.data, env.copy())
                 fn.env[stmt.name] = fn
                 env[stmt.name] = fn
             elif stmt.op == "bind":
@@ -516,7 +518,7 @@ class Block:
                     value = vm.coerce(item, typ) if typ is not None else item
                     body.execute(vm, {**env, stmt.name: value})
             elif stmt.op == "return":
-                raise vm.returned(stmt.expr.execute(vm, env, move) if stmt.expr else None)
+                raise Returned(stmt.expr.execute(vm, env, move) if stmt.expr else None)
             else:
                 value = stmt.expr.execute(vm, env, move)
                 if stmt.op == "let":
@@ -603,7 +605,7 @@ def compile_program(checker, root, entry=None):
             plan = Plan(scope or "<global>", node.offset, tuple(builder.types), tuple(builder.code))
             plan.verify()
             if checker.vm.optimize:
-                plan = collection_edits(optimize(plan, checker.vm), checker.vm)
+                plan = collection_edits(optimize(plan), checker.vm)
             plans[id(node)] = plan
             for bridge in builder.bridges:
                 children(bridge, scope)

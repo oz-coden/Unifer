@@ -9,7 +9,7 @@ import re
 import sys
 
 import numeric
-from objects import Fault, Unsupported
+from diagnostics import Fault, Unsupported
 from valueops import Case, Collection, TupleValue
 
 CONSOLE = ("print", "readInt", "readLine")
@@ -34,7 +34,7 @@ def parse_number(text, rat=False):
     if not (RATIONAL if rat else INTEGER).fullmatch(text):
         return option(None)
     try:
-        return option(Fraction(text) if rat else int(text))
+        return option(numeric.read_rational(text) if rat else numeric.read_integer(text))
     except (ValueError, ZeroDivisionError):
         return option(None)
 
@@ -198,7 +198,7 @@ def invalid_number(token):
 
 def parse_json(text):
     try:
-        value = json.loads(text, object_pairs_hook=object_pairs, parse_float=Decimal,
+        value = json.loads(text, object_pairs_hook=object_pairs, parse_float=Decimal, parse_int=numeric.read_integer,
                            parse_constant=invalid_number)
         encode(value)  # Reject unpaired surrogates in keys and values.
         return result(Json(value))
@@ -219,6 +219,8 @@ def encode(x):
         return "{" + ",".join(encode(k) + ":" + encode(v) for k, v in x.items()) + "}"
     if isinstance(x, list):
         return "[" + ",".join(map(encode, x)) + "]"
+    if type(x) is int:
+        return numeric.integer_text(x)
     if isinstance(x, Decimal) and x.is_finite():
         return str(x)
     if isinstance(x, Fraction):
@@ -234,7 +236,7 @@ def encode(x):
         while rem:
             digit, rem = divmod(10 * rem, x.denominator)
             digits.append(str(digit))
-        return ("-" if x < 0 else "") + str(whole) + ("." + "".join(digits) if digits else "")
+        return ("-" if x < 0 else "") + numeric.integer_text(whole) + ("." + "".join(digits) if digits else "")
     if isinstance(x, str):
         x.encode("utf-8")
     return json.dumps(x, ensure_ascii=False, allow_nan=False)

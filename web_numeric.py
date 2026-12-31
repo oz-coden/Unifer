@@ -1,37 +1,17 @@
-"""Web IR scalar arithmetic. Encode exact finite values as pairs of integers."""
-import re
-from ir_c import require, COMPARE
-
-KINDS = ("real", "f64", "f32", "rat")
-VALUES = KINDS + ("int",)
-OPS = ("num", "convertNumber", "numberOp", "numberTest", "numberNeg", "sqrt", "approxEqual")
-
-
-def check(op, args, read):
-    if op == "num":
-        require(len(args) == 3 and args[0] in KINDS and all(isinstance(q, str) for q in args[1:])
-                and re.fullmatch(r"-?[0-9]+", args[1]) and re.fullmatch(r"[1-9][0-9]*", args[2]),
-                "number literal")
-        return args[0]
-    if op == "convertNumber":
-        require(len(args) == 2 and args[0] in KINDS and read(args[1]) in VALUES, "number conversion")
-        return args[0]
-    if op in ("sqrt", "approxEqual", "numberNeg"):
-        require(len(args) == (3 if op == "approxEqual" else 1) and all(read(r) in VALUES for r in args),
-                "number arguments")
-        return {"sqrt": "real", "approxEqual": "bool", "numberNeg": read(args[0])}[op]
-    require(len(args) == 3 and all(read(r) in VALUES for r in args[1:]), "numeric operands")
-    symbol, lhs, rhs = args
-    if op == "numberTest":
-        require(isinstance(symbol, str) and symbol in COMPARE, "numeric comparison")
-        return "bool"
-    types = (read(lhs), read(rhs))
-    require(symbol in ("+", "-", "*", "/", "**") and (types != ("int", "int") or symbol in ("/", "**")),
-            "numeric operator")
-    return next((t for t in KINDS if t in types), "rat")
+from ir_numeric import OPS
 
 
 def emit(op, args, result):
+    if op == "intText":
+        return f"integerCast(r{args[0]})"
+    if op == "truncateNumber":
+        return f"r{args[0]}.n / r{args[0]}.d"
+    if op == "shift":
+        return f'shiftInteger(r{args[1]},r{args[2]},{str(args[0] == "<<").lower()})'
+    if op in ("minNumber", "maxNumber"):
+        cmp = "<" if op == "minNumber" else ">"
+        values = ", ".join(f"r{r}" for r in args)
+        return f'[{values}].reduce((a, b) => numberTest("{cmp}", a, b) ? a : b)'
     if op == "num":
         kind, n, d = args
         return f'makeNumber("{kind}", BigInt("{n}"), BigInt("{d}"))'
@@ -45,6 +25,31 @@ def emit(op, args, result):
         return f'-r{args[0]}' if result == "int" else f'negNumber(r{args[0]})'
     fn = "sqrtNumber" if op == "sqrt" else "approxNumber"
     return fn + "(" + ", ".join(f"r{r}" for r in args) + ")"
+
+
+def integer_parser():
+    from numeric import decimal_zeros
+    return INTEGER_PARSER.replace("DECIMAL_ZEROS", ", ".join(map(str, decimal_zeros())))
+
+
+INTEGER_PARSER = r'''
+const decimalZeros = [DECIMAL_ZEROS];
+function integerCast(text/*: string*/) {
+  const s = trimText(text);
+  let digits = "", afterDigit = false;
+  const start = s.startsWith("-") || s.startsWith("+") ? 1 : 0;
+  for (const ch of s.slice(start)) {
+    if (ch === "_" && afterDigit) { afterDigit = false; continue; }
+    const cp = ch.codePointAt(0)/* !*/;
+    const base = decimalZeros.find(z => z <= cp && cp < z + 10);
+    if (base === undefined) throw new Error("DomainError");
+    digits += String(cp - base);
+    afterDigit = true;
+  }
+  if (!afterDigit) throw new Error("DomainError");
+  return BigInt(s[0] === "-" ? "-" + digits : digits);
+}
+'''
 
 
 HELPERS = r'''
@@ -96,6 +101,10 @@ export function makeNumber/*<K extends NumericKind>*/(kind/*: K*/, n/*: bigint*/
 }
 function convertNumber/*<K extends NumericKind>*/(k/*: K*/, x/*: Numeric*/)/*: Scalar<K>*/ {
   return typeof x === "bigint" ? makeNumber(k,x) : makeNumber(k,x.n,x.d);
+}
+function shiftInteger(n/*: bigint*/, bits/*: bigint*/, left/*: boolean*/) {
+  if (bits < 0n) throw new Error("DomainError");
+  return left ? n << bits : n >> bits;
 }
 function negNumber/*<K extends NumericKind>*/(x/*: Scalar<K>*/) {
   return makeNumber(x.kind, -x.n, x.d);

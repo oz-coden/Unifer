@@ -3,8 +3,10 @@ import standard_values as std
 from copy import deepcopy
 
 from grammar.parser import Node
-from objects import Fault, Unsupported
-from typecheck import NUMERIC, StaticError, typename
+from diagnostics import Fault, Unsupported
+from numeric import NUMERIC
+from diagnostics import StaticError
+from type_model import typename
 
 
 def expand_aliases(root, entry=None):

@@ -27,7 +27,7 @@ class Record:
         return "(" + ", ".join(f"{typ} {name}" for name, typ in self.fields) + ")"
 
     def layout(self):
-        return "(" + ", ".join(typ for _, typ in self.fields) + ")"
+        return "(" + ", ".join(f"{key}: {typ}" for key, typ in self.fields) + ")"
 
 
 @dataclass(frozen=True)

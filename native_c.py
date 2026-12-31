@@ -1,12 +1,10 @@
 """C99/GMP code generation for a checked subset of the shared typed IR."""
 from pathlib import Path
-import shutil
-import subprocess
-from tempfile import TemporaryDirectory
+from native_runner import run
 
-from ir_c import BRANCHES, COMPARE, tail_sites, validate
-from objects import Unsupported
-import web_ops
+from ir_schema import BRANCHES, COMPARE, tail_sites, validate
+from diagnostics import Unsupported
+import typed_ops
 
 MATH = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "**": "POW",
         "//": "QUOT", "%": "MOD", "gcd": "GCD", "lcm": "LCM"}
@@ -52,6 +50,14 @@ def expression(op, a, typ, tags):
         return f'v = text({literal(a[0])},{len(a[0].encode("utf-8"))});'
     if op == "num":
         return f'v = number(RAT,"{a[1]}/{a[2]}");'
+    if op == "shift":
+        return f'v = shift_integer({y},{z},{int(a[0] == "<<")});'
+    if op in ("ratArray", "ratRows"):
+        return f'v = rational_items({x},{int(op == "ratRows")});'
+    if op == "truncateNumber":
+        return f"v = integer(0); mpz_tdiv_q(NUM(v),NUM({x}),DEN({x}));"
+    if op in ("intText", "toIntOrNone"):
+        return f"v = parse_integer({x},{int(op == 'intText')});"
     if op == "convertNumber":
         return f"v = rational({y});"
     if op in ("numberTest", "numberOp"):
@@ -66,8 +72,8 @@ def expression(op, a, typ, tags):
         return f"v = boolean(!{x}->id);"
     if op == "copy":
         return f"v = retain({x});"
-    if op in ("display", "toString", "factorial", "toIntOrNone", "chars"):
-        name = {"toString": "display", "toIntOrNone": "parse_int"}.get(op,op)
+    if op in ("display", "toString", "factorial", "chars"):
+        name = "display" if op == "toString" else op
         return f"v = {name}({x});"
     if op == "concat":
         return "v = fresh(TEXT); " + " ".join(
@@ -80,6 +86,9 @@ def expression(op, a, typ, tags):
                 "else v = wrap(OK,v);")
     if op == "instance":
         return f"v = group(OBJECT,{tags[a[0]]},{literal(a[0])},{len(a)-1},{args(a[1:])});"
+    if op == "namedTuple":
+        labels = literal(",".join(n or "" for n in a[0]))
+        return f"v = group(TUPLE,0,{labels},{len(a)-1},{args(a[1:])});"
     if op == "tuple":
         return f"v = group(TUPLE,0,NULL,{len(a)},{args(a)});"
     if op == "dispatch":
@@ -97,10 +106,14 @@ def expression(op, a, typ, tags):
         for slot,i in a[1:]:
             lines.append(f"store(&v->items[{slot}],retain({reg(i)}));")
         return "\n".join(lines)
-    if op in ("minInt","maxInt"):
-        sign = "<" if op == "minInt" else ">"
+    if op in ("minInt","maxInt","minNumber","maxNumber"):
+        sign = "<" if op.startswith("min") else ">"
         return "\n".join([f"v = retain({x});"] + [
             f"if (compare({reg(i)},v) {sign} 0) store(&v,retain({reg(i)}));" for i in a[1:]])
+    return collection_expression(op, a, typ, x, y, z)
+
+
+def collection_expression(op, a, typ, x, y, z):
     if op == "none":
         return "v = fresh(NONE);"
     if op == "some":
@@ -114,7 +127,7 @@ def expression(op, a, typ, tags):
     if op in ("orElse","result.orElse"):
         tag = "OK" if op.startswith("result") else "SOME"
         return f"v = {x}->kind == {tag} ? field({x},0) : retain({y});"
-    if op in web_ops.OPTION_CALLBACKS + web_ops.RESULT_CALLBACKS:
+    if op in typed_ops.OPTION_CALLBACKS + typed_ops.RESULT_CALLBACKS:
         tag = "SOME" if op.startswith("option.") else "ERR" if op == "result.mapError" else "OK"
         params = vector([y+"->items[0]",*map(reg,a[2:])])
         lines = [f"if ({y}->kind != {tag}) v = retain({y});", "else {",
@@ -142,6 +155,8 @@ def expression(op, a, typ, tags):
     if op in ("union", "intersection", "difference"):
         method = {"union":"UNION_SET", "intersection":"INTERSECT", "difference":"DIFFERENCE"}[op]
         return f"v = combine({x},{y},{method});"
+    if op == "sumOf" and typ == "rat":
+        return f"v = aggregate(SUM_RAT,{y},f{a[0]},depth,{len(a)-2},{args(a[2:])});"
     if op in GROUPS:
         if op.startswith("array."):
             return f"v = aggregate({GROUPS[op]},{x},NULL,depth,0,NULL);"
@@ -206,6 +221,22 @@ def expression(op, a, typ, tags):
         return f"v = retain({x});"
     if op == "lazy.each":
         return f"v = each(f{a[0]},depth,{y},{len(a)-2},{args(a[2:])});"
+    if op in ("array.sum","array.product"):
+        opid, start = ("ADD",0) if op == "array.sum" else ("MUL",1)
+        return (f'v = number({typ.upper()},"{start}"); for (size_t j=0; j<{x}->n; j++) '
+                f"store(&v,mathop({opid},{typ.upper()},v,{x}->items[j]));")
+    if op in ("array.chunked","array.windowed"):
+        chunk = op == "array.chunked"
+        step = y if chunk else z if len(a) == 3 else "NULL"
+        return f"v = windows({x},{y},{step},{int(not chunk)});"
+    if op == "array.zip":
+        return f"v = zip_values({x},{y});"
+    if op == "array.unzip":
+        return f"v = unzip_values({x});"
+    return text_expression(op, a, x, y, z)
+
+
+def text_expression(op, a, x, y, z):
     if op == "format":
         return f"v = format_text({x},{len(a)-1},{args(a[1:])});"
     if op == "join":
@@ -235,18 +266,6 @@ def expression(op, a, typ, tags):
     if op in ("repeat","padStart","padEnd"):
         fill = "NULL" if op == "repeat" else z
         return f'v = fill_text({x},{y},{fill},{int(op == "padStart")});'
-    if op in ("array.sum","array.product"):
-        opid, start = ("ADD",0) if op == "array.sum" else ("MUL",1)
-        return (f'v = number({typ.upper()},"{start}"); for (size_t j=0; j<{x}->n; j++) '
-                f"store(&v,mathop({opid},{typ.upper()},v,{x}->items[j]));")
-    if op in ("array.chunked","array.windowed"):
-        chunk = op == "array.chunked"
-        step = y if chunk else z if len(a) == 3 else "NULL"
-        return f"v = windows({x},{y},{step},{int(not chunk)});"
-    if op == "array.zip":
-        return f"v = zip_values({x},{y});"
-    if op == "array.unzip":
-        return f"v = unzip_values({x});"
     raise Unsupported(f"native C99 does not support {op}")
 
 
@@ -283,8 +302,10 @@ def function(i, fn, tags):
             lines.append(f'    if ({"!" if op == "if_false" else ""}{reg(a[0])}->id) goto L{d};')
         elif op == "print":
             lines.append(f"    print_value({reg(d)});")
-        elif op == "guard":
-            lines.append(f"    if (!{reg(a[0])}->id) {{ fail({literal(a[1])}); goto done; }}")
+        elif op in ("guard", "assert", "assertEqual"):
+            condition = f"equal({reg(a[0])},{reg(a[1])},0)" if op == "assertEqual" else f"{reg(a[0])}->id"
+            failure = a[1] if op == "guard" else "AssertionError"
+            lines.append(f"    if (!{condition}) {{ fail({literal(failure)}); goto done; }}")
         else:
             typ = types[d] if d is not None else "void"
             if typ in ("real", "f32", "f64"):
@@ -313,20 +334,25 @@ def reachable(funcs, entry):
                 pending.extend(a[2].values())
             elif (op in TRANSFORMS or (op in GROUPS and not op.startswith("array."))
                   or op in ("call", "attempt", "lazy.each")
-                  or op in web_ops.OPTION_CALLBACKS + web_ops.RESULT_CALLBACKS):
+                  or op in typed_ops.OPTION_CALLBACKS + typed_ops.RESULT_CALLBACKS):
                 pending.append(a[0])
     return sorted(seen)
 
 
 def emit(program):
-    validate(program, extension=web_ops.dialect(program))
+    validate(program, extension=typed_ops.dialect(program))
     funcs = program["functions"]
     tags = {tag:i+1 for i,tag in enumerate(program.get("classes",{}))}
     runtime = Path(__file__).with_name("native_runtime.h").read_text(encoding="utf-8")
     used = reachable(funcs, program["entry"])
     import native_case
     ops = {ins[0] for i in used for ins in funcs[i]["code"]}
-    runtime += native_case.emit(ops)
+    runtime += native_case.quoted_text() + native_case.emit(ops)
+    if ops.intersection(("intText", "toIntOrNone")):
+        from numeric import decimal_zeros
+        zeros = decimal_zeros() if "intText" in ops else (48,)
+        parser = Path(__file__).with_name("native_integer.h").read_text(encoding="utf-8")
+        runtime += parser.replace("DECIMAL_ZEROS", ", ".join(map(str, zeros)))
     main = "int main(void) {"
     if ops.intersection(("readText","writeText")):
         runtime = "#define _POSIX_C_SOURCE 200809L\n" + runtime
@@ -343,18 +369,3 @@ def emit(program):
                   "#ifdef UNIFER_CHECK_VALUES", '    if (live_values) fatal("LiveValues");', "#endif",
                   "    if (fault) fatal(fault);","    return 0;","}"])
     return "\n".join(lines)
-
-
-def run(source, grants=None):
-    flags = {"readText":"--allow-read", "writeText":"--allow-write"}
-    options = []
-    for (op, _), path in (grants or {}).items():
-        options.extend([flags[op],str(path)])
-    cc = next((p for name in ("cc","gcc","clang") if (p := shutil.which(name))),None)
-    if cc is None:
-        raise Unsupported("--run-native requires a C99 compiler and GMP")
-    with TemporaryDirectory() as folder:
-        exe = Path(folder, "program.exe")
-        build = subprocess.run([cc,"-std=c99","-x","c","-","-lgmp","-o",str(exe)],
-                               input=source.encode("utf-8"),cwd=folder)
-        return build.returncode or subprocess.run([str(exe),*options]).returncode

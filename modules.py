@@ -7,7 +7,8 @@ from grammar.parser import LITERALS, check, location
 from packages import STD, MODULES, Packages, find_root
 from namespaces import bind, slot
 import npm_bridge
-from objects import Unsupported, access
+from diagnostics import Unsupported
+from objects import access
 
 IDENT = r'[a-zA-Z_][a-zA-Z_0-9]*'
 NAMESPACE = re.compile(rf'[ \t]*namespace[ \t]+({IDENT}(?:::{IDENT})*)[ \t]*;[^\n]*')

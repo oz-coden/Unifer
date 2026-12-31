@@ -3,14 +3,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from grammar.parser import Node
-
-
-class Fault(Exception):
-    """A failure catchable by Unifer try."""
-
-
-class Unsupported(Exception):
-    pass
+from diagnostics import Fault, Unsupported
 
 
 @dataclass(frozen=True)
@@ -147,7 +140,7 @@ class Objects:
         inherited = self.layout(base, path + (name,)) if base else Layout(None, {}, {}, [])
         fields = inherited.fields.copy()
         from overloads import shape
-        from typecheck import substitute, typename
+        from type_model import substitute, typename
         checks = inherited.checks.copy()
         candidates = {}
 

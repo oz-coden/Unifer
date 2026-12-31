@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from grammar.parser import Node
-from typecheck import Applied, base
+from type_model import Applied, base
 
 if TYPE_CHECKING:
     from ir import Plan
@@ -78,7 +78,7 @@ def collection_edits(plan, vm):
         if isinstance(typ, Applied) and typ.name == "array":
             if key not in ("map", "filter") or key in vm.functions:
                 break
-        elif (vm.native.get(id(site)) != key or key not in
+        elif (vm.checked.native.get(id(site)) != key or key not in
               ("put", "add", "remove", "union", "intersection", "difference")):
             break
         if uses[reg] != 1:

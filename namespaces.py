@@ -1,6 +1,7 @@
 """Bind qualified Unifer names on syntax nodes, retaining original source offsets."""
 from grammar.parser import Node
-from objects import Unsupported, access
+from diagnostics import Unsupported
+from objects import access
 
 
 def slot(item):

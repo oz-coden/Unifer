@@ -84,3 +84,31 @@ static V change_case(V s, int upper) {
     return out;
 }
 '''
+
+@lru_cache(maxsize=1)
+def quoted_text():
+    """Compact non-ASCII intervals for repr-style quoting in containers."""
+    ranges = []
+    for cp in range(128, 0x110000):
+        if chr(cp).isprintable():
+            continue
+        if ranges and ranges[-1][1] + 1 == cp:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+    return QUOTING.replace("RANGES", ",\n".join("{%d,%d}" % tuple(x) for x in ranges))
+
+
+QUOTING = """
+static int escaped_scalar(unsigned cp) {
+    static const struct { unsigned lo, hi; } data[] = {RANGES};
+    size_t lo = 0, hi = sizeof data/sizeof *data;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo)/2;
+        if (cp < data[mid].lo) hi = mid;
+        else if (cp > data[mid].hi) lo = mid + 1;
+        else return 1;
+    }
+    return 0;
+}
+"""

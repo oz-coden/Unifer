@@ -142,9 +142,9 @@ function result(text, state, failed = false) {
 }
 function example(shape) {
   if (shape === "IntRange") return [1, 9, 2];
-  if (typeof shape === "string") return {string:"猫", bigint:2, boolean:true, None:null}[shape];
+  if (typeof shape === "string") return {string:"猫", bigint:2, boolean:true, None:null, rat:"1/3", real:"1.25", f32:"0.5", f64:"0.1"}[shape];
   const [kind, ...args] = shape;
-  if (kind === "Tuple") return args.map(example);
+  if (kind === "Tuple" || kind.startsWith("Tuple:")) return args.map(example);
   if (kind === "Map") return [args.map(example)];
   if (kind === "Option") return example(args[0]);
   return [example(args[0])];
@@ -160,6 +160,11 @@ function readComposite(shape, v) {
     if (Number.isSafeInteger(v) || (typeof v === "string" && /^-?\d+$/.test(v))) return BigInt(v);
     throw new Error("大きな整数は引用符で囲んでください。");
   }
+  if (["rat","real","f32","f64"].includes(shape)) {
+    if (typeof v !== "string" && !Number.isSafeInteger(v))
+      throw new Error("小数、分数、大きな整数は引用符で囲んでください。");
+    return parseInput(shape, String(v));
+  }
   if (shape === "None" && v === null) return {tag:"None"};
   if (typeof shape === "string") {
     if (typeof v === shape) return v;
@@ -168,7 +173,7 @@ function readComposite(shape, v) {
   const [kind, ...args] = shape;
   if (kind === "Option") return v === null ? {tag:"None"} : {tag:"Some", value:readComposite(args[0], v)};
   if (!Array.isArray(v)) throw new Error("JSON 配列を入力してください。");
-  if (kind === "Tuple") {
+  if (kind === "Tuple" || kind.startsWith("Tuple:")) {
     if (args.length !== v.length) throw new Error("タプルの要素数が違います。");
     return args.map((t,i) => readComposite(t, v[i]));
   }
@@ -246,7 +251,7 @@ function renderArgs(index, args, prefix) {
       if (wide && !examples[type]) {
         const hint = document.createElement("small");
         hint.textContent = shape === "IntRange" ? "[始点, 終点（含む）, 歩幅]" : {Map:"[キー, 値] の配列", Set:"要素の配列", Tuple:"宣言順の配列",
-                            Option:"JSON 値で Some、null で None"}[shape[0]] ?? "JSON 配列";
+                            Option:"JSON 値で Some、null で None"}[shape[0].startsWith?.("Tuple:") ? "Tuple" : shape[0]] ?? "JSON 配列";
         box.append(hint);
       }
       if (wide) input.rows = type === "String" && !i && name !== "name" ? 2 : 1;
@@ -273,6 +278,10 @@ const harness = '\nself.onmessage = async ({data}) => {\n' +
   '    const output = []; let size = 0;\n' +
   '    const program = createProgram(s => { if ((size += s.length + 1) > 100000) throw new Error("OutputLimit"); output.push(s); });\n' +
   '    function decode(a) {\n' +
+  '      if (Array.isArray(a)) return a.map(decode);\n' +
+  '      if (a instanceof Set) return new Set(Array.from(a, decode));\n' +
+  '      if (a instanceof Map) return new Map(Array.from(a, ([k,v]) => [decode(k), decode(v)]));\n' +
+  '      if (a?.tag === "Some") return {tag:"Some",value:decode(a.value)};\n' +
   '      if (a?.numeric) return makeNumber(a.numeric, a.n, a.d);\n' +
   '      if (a?.factory) return program[a.factory](...a.args.map(decode));\n' +
   '      if (typeof a?.jsonText !== "string") return a;\n' +

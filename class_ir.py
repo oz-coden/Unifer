@@ -1,10 +1,11 @@
 """Lower checked classes to numbered slots and closed dispatch tables."""
 from ir import Builder
-from objects import Unsupported
+from diagnostics import Unsupported
 from overloads import inputs
-from scalar_ir import Lower
-from typecheck import Nominal, Signature, base, typename, substitute
-import web_ops
+from lowering import Lower
+from ir_conversions import convert, integer_cast, move
+from type_model import Nominal, Signature, base, typename, substitute
+import ir_types
 
 
 class Classes:
@@ -21,10 +22,10 @@ class Classes:
             if not decl.get("typeParams"):
                 self.normalize(name)
 
-    web = True
+    typed = True
 
     def valid(self, typ):
-        return isinstance(typ, str) and (typ in self.layouts or web_ops.class_container(typ, self.layouts) or web_ops.valid(typ))
+        return isinstance(typ, str) and (typ in self.layouts or ir_types.class_container(typ, self.layouts) or ir_types.valid(typ))
 
     def normalize(self, typ):
         name = base(typ)
@@ -42,13 +43,13 @@ class Classes:
             if tag in self.layouts:
                 return tag
             args = typ.args if isinstance(typ, Nominal) else ()
-            params = self.vm.enum_parameters[name]
+            params = self.vm.checked.enum_parameters[name]
             if len(params) != len(args) or len(tag) > 1024 or tag.count("<") > 64:
                 raise Unsupported("Web enum requires concrete type arguments")
             self.layouts[tag] = dict(bases=[], slots=[], concrete=False)
             mapping = dict(zip(params, args))
             for case in self.vm.enums[name]:
-                slots = [self.normalize(substitute(t, mapping)) for t in self.vm.case_types[case]]
+                slots = [self.normalize(substitute(t, mapping)) for t in self.vm.checked.case_types[case]]
                 self.layouts[tag + "$" + case] = dict(bases=[tag], slots=slots, concrete=True)
             return tag
         if name not in self.objects.decls:
@@ -177,7 +178,7 @@ class ClassLower(Lower):
         return self.kind if typ == "Self" and self.kind else self.ctx.normalize(self.concrete(typ))
 
     def arguments_at(self, site):
-        return {k: self.concrete(t) for k, t in self.vm.type_arguments.get(id(site), {}).items()}
+        return {k: self.concrete(t) for k, t in self.vm.checked.type_arguments.get(id(site), {}).items()}
 
     def signature(self, fn, labels=None, callbacks=None):
         self.name = fn.parts[1]
@@ -363,11 +364,6 @@ class ClassLower(Lower):
         child.generic = self.generic
         return child
 
-    def callback(self, value, expected):
-        if isinstance(value, tuple) and value[0] == "bound":
-            return value[1], value[2]
-        return super().callback(value, expected)
-
     def enum_match(self, src, arms, dest):
         typ = self.types[src]
         remaining = {k for k in self.ctx.layouts if k.startswith(typ + "$")}
@@ -397,7 +393,7 @@ class ClassLower(Lower):
             reg = self.expr(body)
             self.locals = saved
             if dest is not None:
-                self.code.append(["copy", dest, reg])
+                move(self, dest, reg)
             if not last:
                 exits.append(["jump", None])
                 self.code.append(exits[-1])
@@ -479,7 +475,7 @@ class ClassLower(Lower):
                 continue
             seq = regs[r]
             length = getattr(plan.types[r], "length", None)
-            if length is None or length > 128 or not web_ops.array(self.types[seq]):
+            if length is None or length > 128 or not ir_types.array(self.types[seq]):
                 self.reject("spread requires a fixed array")
             for pos in range(length):
                 index = self.constant(pos)
@@ -517,11 +513,11 @@ class ClassLower(Lower):
             if args[0] in regs:
                 regs[dst] = regs[args[0]]
             else:
-                fn = self.vm.selected[id(data)]
+                fn = self.vm.checked.selected[id(data)]
                 index = self.ctx.function(fn, {}, (None,) * len(inputs(fn)), {})
                 callees[dst] = ("bound", index, [])
         elif op == "operator":
-            fn = self.vm.operators[id(data[1])]
+            fn = self.vm.checked.operators[id(data[1])]
             lhs, rhs = (regs[r] for r in args)
             if isinstance(fn, str):
                 self.dispatch(lhs, register(), [rhs], fn, self.obj.selected_methods.get(id(data[1])),
@@ -611,99 +607,108 @@ class ClassLower(Lower):
             else:
                 return False
         elif op == "call":
-            target = callees.get(args[0])
-            if isinstance(target, tuple) and target[0] in ("distinct", "extractInt"):
-                if len(args) != 2 or args[1] not in regs:
-                    self.reject("expected one value for conversion")
-                value = regs[args[1]]
-                if target[0] == "extractInt":
-                    if self.types[value].startswith("@distinct::"):
-                        self.code.append(["slot", register(), value, 0])
-                    elif self.types[value] == "int":
-                        self.code.append(["copy", register(), value])
-                    else:
-                        self.reject("unsupported conversion to int")
-                else:
-                    alias = self.vm.aliases[target[1]]
-                    saved = self.locals
-                    self.locals = {"value": value}
-                    for condition in alias.all("condition"):
-                        self.guard(condition.get("expr"), "ConstraintViolation")
-                    self.locals = saved
-                    self.code.append(["instance", register(), self.normalize(target[1]), value])
-                return True
-            if isinstance(target, tuple) and target[0] == "variant":
-                case = target[1]
-                names = self.vm.enums[self.vm.tags[case]][case]
-                if "..." in data[1] or any(r not in regs for r in args[1:]):
-                    self.reject("variant argument")
-                given = self.vm.bind_args(case, names, [(k, regs[r]) for k, r in zip(data[1], args[1:])])
-                out = register()
-                self.code.append(["instance", out, self.types[out] + "$" + case, *(given[n] for n in names)])
-                return True
-            if isinstance(target, tuple) and target[0] == "class":
-                if any(data[1]):
-                    self.reject("named partial constructor")
-                callees[dst] = self.partial_constructor(*target[1:], [regs.get(r, callees.get(r)) for r in args[1:]])
-                return True
-            overload = isinstance(target, tuple) and target[0] == "overload"
-            if overload or (isinstance(target, str) and target in self.ids and
-                            (any(data[1]) or len(args) - 1 != len(inputs(self.vm.functions[target])))):
-                fn = self.vm.selected.get(id(data[0])) if overload else self.vm.functions[target]
-                if fn is None:
-                    self.reject("unresolved overload")
-                self.top_call(fn, target, overload, data, args, plan, regs, register())
-                return True
-            # A generic callback has its own inferred arguments, distinct from
-            # those of the enclosing call, even when both use the name T.
-            for pos, r in enumerate(args[1:]):
-                ref = callees.get(r)
-                if isinstance(ref, tuple) and ref[0] == "generic":
-                    site = data[0]
-                    nodes = Builder.arguments(site.get("arguments") or site)
-                    bindings = self.arguments_at(nodes[pos].get("expr"))
-                    if not bindings:
-                        self.reject("unresolved generic callback")
-                    labels = (None,) * len(inputs(ref[1]))
-                    index = self.ctx.function(ref[1], bindings, labels, {})
-                    callees[r] = ("bound", index, [])
-            if isinstance(target, tuple) and target[0] == "generic":
-                values = [regs.get(r, callees.get(r)) for r in args[1:]]
-                index, values = self.generic_call(target[1], data[0], data[1], values)
-                self.code.append(["call", register(), index, *values])
-                return True
-            if isinstance(target, tuple) and target[0] == "bound":
-                if any(data[1]) or any(r not in regs for r in args[1:]):
-                    self.reject("callback arguments")
-                ret = self.extra[target[1] - len(self.ids)]["returns"] if plan.types[dst] == "?" else None
-                self.code.append(["call", register(ret), target[1], *(regs[r] for r in args[1:]), *target[2]])
-                return True
-            if isinstance(target, str) and target in self.ids and any(
-                    r in callees and callees[r] is None for r in args[1:]):
-                if any(data[1]):
-                    self.reject("named partial")
-                regs[dst] = self.partial(target, [regs.get(r, callees.get(r)) for r in args[1:]])
-                return True
-            if not isinstance(target, tuple) or target[0] not in ("method", "builtin", "free"):
-                return False
-            values = [regs.get(r, callees.get(r)) for r in args[1:]]
-            if "..." in data[1] or None in values:
-                self.reject("spread or partial method call")
-            if target[0] == "builtin":
-                self.code.append([target[1], register(), *values])
-            else:
-                labels = data[1]
-                if target[0] == "free":
-                    if not values:
-                        self.reject("method requires a receiver")
-                    src, key, selected, parent = values.pop(0), target[1], None, None
-                    labels = labels[1:]
-                else:
-                    _, src, key, selected, parent = target
-                selected = self.obj.selected_methods.get(id(data[0]), selected)
-                self.dispatch(src, register(), values, key, selected, parent, labels, data[0])
+            return self.class_call(ins, plan, regs, callees, register)
         else:
             return False
+        return True
+
+    def class_call(self, ins, plan, regs, callees, register):
+        """Dispatch a resolved constructor, overload, method or function value."""
+        dst, data, args = ins.dest, ins.data, ins.inputs
+        target = callees.get(args[0])
+        if isinstance(target, tuple) and target[0] in ("distinct", "extractInt"):
+            if len(args) != 2 or args[1] not in regs:
+                self.reject("expected one value for conversion")
+            value = regs[args[1]]
+            if target[0] == "extractInt":
+                if self.types[value].startswith("@distinct::"):
+                    self.code.append(["slot", register(), value, 0])
+                else:
+                    integer_cast(self, register(), value)
+            else:
+                alias = self.vm.aliases[target[1]]
+                saved = self.locals
+                self.locals = {"value": value}
+                for condition in alias.all("condition"):
+                    self.guard(condition.get("expr"), "ConstraintViolation")
+                self.locals = saved
+                self.code.append(["instance", register(), self.normalize(target[1]), value])
+            return True
+        if isinstance(target, tuple) and target[0] == "variant":
+            case = target[1]
+            names = self.vm.enums[self.vm.tags[case]][case]
+            if "..." in data[1] or any(r not in regs for r in args[1:]):
+                self.reject("variant argument")
+            given = self.vm.bind_args(case, names, [(k, regs[r]) for k, r in zip(data[1], args[1:])])
+            out = register()
+            self.code.append(["instance", out, self.types[out] + "$" + case, *(given[n] for n in names)])
+            return True
+        if isinstance(target, tuple) and target[0] == "class":
+            if any(data[1]):
+                self.reject("named partial constructor")
+            callees[dst] = self.partial_constructor(*target[1:], [regs.get(r, callees.get(r)) for r in args[1:]])
+            return True
+        overload = isinstance(target, tuple) and target[0] == "overload"
+        if overload or (isinstance(target, str) and target in self.ids and
+                        (any(data[1]) or len(args) - 1 != len(inputs(self.vm.functions[target])))):
+            fn = self.vm.checked.selected.get(id(data[0])) if overload else self.vm.functions[target]
+            if fn is None:
+                self.reject("unresolved overload")
+            self.top_call(fn, target, overload, data, args, plan, regs, register())
+            return True
+        # A generic callback has its own inferred arguments, distinct from
+        # those of the enclosing call, even when both use the name T.
+        for pos, r in enumerate(args[1:]):
+            ref = callees.get(r)
+            if isinstance(ref, tuple) and ref[0] == "generic":
+                site = data[0]
+                nodes = Builder.arguments(site.get("arguments") or site)
+                bindings = self.arguments_at(nodes[pos].get("expr"))
+                if not bindings:
+                    self.reject("unresolved generic callback")
+                labels = (None,) * len(inputs(ref[1]))
+                index = self.ctx.function(ref[1], bindings, labels, {})
+                callees[r] = ("bound", index, [])
+        if isinstance(target, tuple) and target[0] == "generic":
+            values = [regs.get(r, callees.get(r)) for r in args[1:]]
+            index, values = self.generic_call(target[1], data[0], data[1], values)
+            self.code.append(["call", register(), index, *values])
+            return True
+        if isinstance(target, tuple) and target[0] == "bound":
+            if any(data[1]) or any(r not in regs for r in args[1:]):
+                self.reject("callback arguments")
+            ret = self.extra[target[1] - len(self.ids)]["returns"] if plan.types[dst] == "?" else None
+            self.code.append(["call", register(ret), target[1], *(regs[r] for r in args[1:]), *target[2]])
+            return True
+        if isinstance(target, str) and target in self.ids and any(
+                r in callees and callees[r] is None for r in args[1:]):
+            if any(data[1]):
+                self.reject("named partial")
+            regs[dst] = self.partial(target, [regs.get(r, callees.get(r)) for r in args[1:]])
+            return True
+        if not isinstance(target, tuple) or target[0] not in ("method", "builtin", "free"):
+            return False
+        values = [regs.get(r, callees.get(r)) for r in args[1:]]
+        if "..." in data[1] or None in values:
+            self.reject("spread or partial method call")
+        if target[0] == "builtin":
+            dest = register()
+            kind = self.types[dest]
+            if kind not in ("int", *ir_types.NUMBERS) or any(self.types[r].startswith("Array<") for r in values):
+                self.reject("min/max requires numeric arguments")
+            opcode = target[1] if kind == "int" else target[1][:3] + "Number"
+            self.code.append([opcode, dest, *(convert(self, r, kind) for r in values)])
+        else:
+            labels = data[1]
+            if target[0] == "free":
+                if not values:
+                    self.reject("method requires a receiver")
+                src, key, selected, parent = values.pop(0), target[1], None, None
+                labels = labels[1:]
+            else:
+                _, src, key, selected, parent = target
+            selected = self.obj.selected_methods.get(id(data[0]), selected)
+            self.dispatch(src, register(), values, key, selected, parent, labels, data[0])
         return True
 
 

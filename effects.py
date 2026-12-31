@@ -7,7 +7,8 @@ from library_ops import CONSOLE
 import npm_bridge
 
 from grammar.parser import Node
-from typecheck import MATH_CALLS, unwrap, Signature, typename
+from intrinsics import MATH_CALLS
+from type_model import unwrap, Signature, typename
 from overloads import inputs as parameters, label as overload_label
 
 PARENT = {
@@ -218,8 +219,8 @@ class Effects:
     def callback_effects(self, callback, sig, node):
         effects = set()
         origins = sig.targets() if isinstance(sig, Signature) else ()
-        if not origins and id(callback) in self.vm.selected:
-            origins = (self.vm.selected[id(callback)],)
+        if not origins and id(callback) in self.vm.checked.selected:
+            origins = (self.vm.checked.selected[id(callback)],)
         words = bare(callback) if callback and callback is not node else ()
         key = words[0] if len(words) == 1 else None
         if not origins and key in self.callbacks:
@@ -427,15 +428,15 @@ class Effects:
             effects.add("DomainError")
         if k in ("sum", "product", "power"):
             for rhs in p[2::2]:
-                if id(rhs) in self.vm.operators:
+                if id(rhs) in self.vm.checked.operators:
                     effects.update(self.invocation(rhs, facts))
         if k == "product":
             for op, rhs in zip(p[1::2], p[2::2]):
-                if id(rhs) not in self.vm.operators and op in ("/", "//", "%") and not known_nonzero(rhs, facts):
+                if id(rhs) not in self.vm.checked.operators and op in ("/", "//", "%") and not known_nonzero(rhs, facts):
                     words = bare(rhs)
                     if len(words) != 4 or words[:2] != ("int", "(") or "".join(words) not in facts:
                         effects.add("DivisionByZero")
-        if k == "power" and len(p) > 1 and id(p[2]) not in self.vm.operators and not known_nonzero(p[0], facts):
+        if k == "power" and len(p) > 1 and id(p[2]) not in self.vm.checked.operators and not known_nonzero(p[0], facts):
             exponent = bare(p[2])
             if len(exponent) != 1 or not exponent[0].isdigit():
                 effects.add("DivisionByZero")

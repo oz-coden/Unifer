@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 import npm_bridge
-from packages import LOCK, MANIFEST, PackageError, Packages, read_json, save, valid_version
+from package_manifest import LOCK, MANIFEST, PackageError, read_json, save, valid_version
 
 HERE = Path(__file__).resolve().parent
 DEMO = HERE / "examples/npm" if (HERE / "examples/npm").is_dir() else HERE.parent / "npm"
@@ -149,8 +149,8 @@ def generate(work, stage, name, args):
     return json.loads(result)
 
 
-def change(root, args):
-    graph = Packages(root)
+def change(root, args, load_graph):
+    graph = load_graph(root)
     manifest = graph.manifests[root]
     original = deepcopy(manifest)
     specs = manifest.setdefault("npm", {})
@@ -198,7 +198,7 @@ def change(root, args):
                 specs[custom]["bindings"] = generate(work, stage, custom, args)
             (stage / MARKER).write_bytes(b"unifer.npm/1\n")
             (stage / ".gitignore").write_text("*\n", encoding="utf-8")
-        Packages(root, manifest)
+        load_graph(root, manifest)
         with commit_guard(target.parent):
             commit(root, target, stage, old, original, manifest, args.op)
     print("npm " + args.op + " OK")

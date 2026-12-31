@@ -1,5 +1,7 @@
 # 中間表現と最適化
 
+[処理系の構成](architecture.md) では、解析結果を保持する範囲、型付き中間表現の検証、ターゲットの選択、名前付きタプルとコールバックの変換規則を説明します。
+
 ## 命令列の読み方
 
 `python3 unifer.py --emit-ir examples/generics.uf` で検査結果を表示します。定数の評価など通常の検査を行いますが、main は呼び出しません。次の関数を例にとります。
@@ -257,6 +259,8 @@ console.log(formatValue(game.blackShare(1n, 2n)));      // 1/3
 console.log(formatValue(game.percent(makeNumber("rat", 1n, 8n)))); // 12.5
 ```
 
+- `int(text)` は前後の空白、符号、Unicode の十進数字、数字間のアンダースコアを受け付けます。`text.toIntOrNone()` は前後の空白を除いた後に符号と ASCII 数字を検査し、形式が合わなければ None を返します。
+- `toJson` で有理数を数値として書き出すには有限小数で表せる必要があります。たとえば 1/3 は `NonTerminatingDecimal` になります。
 - int は bigint です。rat、real、f32、f64 は型を保持した不変値です。JavaScript から渡す値は同じ生成モジュールの makeNumber に型名、分子、必要なら分母を指定して作ります。分母を省略すると 1 になります。通常の number やフィールドを模倣したオブジェクトは公開関数の引数検査で拒否されます。
 - 算術演算は分子と分母を多倍長整数で処理します。rat は約分し、real は指定された十進精度（既定 34 桁）、f32 と f64 は各形式の有効桁数で丸めます。等距離なら偶数側を採用します。数値同士の == は値、=== は型と値を比較します。pi は変換時の精度で埋め込み、sqrt と approxEqual は生成先で評価します。
 - Web の数値対応はスカラー中心です。実数の配列、任意の数値型と標準ライブラリの全組み合わせには対応していません。極端な指数、負のゼロ、指数表示の末尾のゼロについて、インタプリタと同じ表現は保証しません。大きなべき乗には実行環境のメモリと BigInt の上限が適用されます。
@@ -395,16 +399,17 @@ u.heading(u.summary(text)); // "3 words / 2 unique"
 |---|---|---|
 | Map<String, int> | `ReadonlyMap<string, bigint>` | `[["red", 2], ["blue", 1]]` |
 | Set<String> | `ReadonlySet<string>` | `["red", "blue"]` |
+| Set<rat> | `ReadonlySet<rat>` | `["1/2", "2/4", 2]` |
 | Option<int> | `{tag: "Some", value: bigint}` または `{tag: "None"}` | `0` または `null` |
 | (int total, int kinds) | `readonly [bigint, bigint]` | `[3, 2]` |
 
 HTML の複合型の入力で JavaScript の安全な整数範囲を超える値は、`[["red", "9007199254740993"]]` のように整数を引用符で囲んでください。Option<String> の場合、JSON の `"null"` は文字列を格納した Some、`null` は None を表します。
 
-- Map のキーと Set の要素は int、bool、String に対応します。Map の値と Option の要素はこれらの型とその配列を扱えます。Option はこれらを組み合わせた平坦なタプルも扱えます。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
+- Map のキーと Set の要素は int、bool、String に対応します。Set では rat も使用できます。有理数は約分した値で区別するため、上の例の要素数は 2 です。Map の値と Option の要素はこれらの型とその配列を扱えます。Option はこれらを組み合わせた平坦なタプルも扱えます。Map は put、get、keys、values、entries、Set は add、toArray、union、intersection、difference を備えます。両者で size、isEmpty、contains、remove、in が使えます。
 - 反復と表示は挿入順です。既存のキーを更新すると位置は変わらず、削除してから追加すると末尾に移ります。等価比較では挿入順を無視します。
-- 公開関数は受け取った Map と Set をコピーします。更新でも新しいコレクションを作るため、既存の値は変化しません。JavaScript 側で受け取った Map と Set は通常のオブジェクトで、読み取り専用の制約は TypeScript 上のものです。更新ごとにコピーするため、大量の異なるキーを順に追加する処理では総コピー量が二次的に増えます。
+- 公開関数は受け取った Map と Set をコピーします。更新でも新しいコレクションを作るため、既存の値は変化しません。JavaScript 側では Map と Set の API を使えます。読み取り専用の制約は TypeScript 上のものです。有理数の集合は Set を継承し、has、add、delete にも値による比較を適用します。更新ごとにコピーするため、大量の異なるキーを順に追加する処理では総コピー量が二次的に増えます。
 - Option は Some、None、orElse と、ガードのない Some と None の2分岐の match に対応します。配列の find は Option を、partition は条件に合う配列と残りの配列のタプルを返します。
-- タプルのフィールドには int、bool、String とこれらの1次元配列を指定できます。タプルの配列も使用できます。フィールド名は Unifer 側で解決し、生成コードでは位置でアクセスします。負の添字と、不要な値を `_` で捨てる分解を利用できます。
+- タプルのフィールドには int、bool、String、rat などを指定できます。タプルの配列や入れ子のタプルも使用できます。生成コードでは位置でアクセスし、等価比較にはフィールド名とその順序も使います。負の添字と、不要な値を `_` で捨てる分解を利用できます。
 
 ### クラスとインターフェース
 

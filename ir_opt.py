@@ -2,16 +2,18 @@
 from collections import Counter
 from dataclasses import replace
 
+from runtime_values import binary
+
 BRANCHES = {"if_true", "if_false", "jump"}
 INTEGER_OPS = {"+", "-", "*", "//", "%", "<", "<=", ">", ">=", "==", "!=", "===", "!=="}
 
 
-def _constant(ins, values, vm):
+def _constant(ins, values):
     """Fold total scalar operations only. Bound work even in an untaken branch."""
     if ins.op == "literal":
         text = ins.data
         if text in ("true", "false") or len(text) <= 64 and text.isascii() and text.isdigit():
-            return vm.literal(text)
+            return text == "true" if text in ("true", "false") else int(text)
     if not all(r in values for r in ins.inputs):
         return None
     args = [values[r] for r in ins.inputs]
@@ -22,13 +24,13 @@ def _constant(ins, values, vm):
         if type(a) is int and type(b) is int:
             if not b and ins.data in ("//", "%"):
                 return None
-            value = vm.binary(ins.data, a, b, vm.context)
+            value = binary(ins.data, a, b)
             if value.bit_length() <= 256:
                 return value
     return None
 
 
-def _simplify(code, vm):
+def _simplify(code):
     # At joins different predecessors can have assigned different values.
     targets = {i.data for i in code if i.op in BRANCHES}
     reachable = {0}
@@ -47,7 +49,7 @@ def _simplify(code, vm):
                     continue
                 ins = replace(ins, op="jump", inputs=())
         if ins.dest is not None:
-            val = _constant(ins, values, vm)
+            val = _constant(ins, values)
             values.pop(ins.dest, None)
             if val is not None:
                 values[ins.dest] = val
@@ -91,9 +93,9 @@ def _fuse_updates(code):
             del code[j]
 
 
-def optimize(plan, vm):
+def optimize(plan, vm=None):
     """Prune unreachable instructions and unused, non-failing computations."""
-    code = _simplify(plan.code, vm)
+    code = _simplify(plan.code)
     _fuse_updates(code)
     # For each original PC compute the live-in registers and next retained PC.
     # A branch needs the union of both successor sets.
@@ -115,7 +117,7 @@ def optimize(plan, vm):
         if ins.dest is not None:
             bit = 1 << ins.dest
             if not live[pc] & bit and (ins.op == "const" or
-                    ins.op == "literal" and _constant(ins, {}, vm) is not None):
+                    ins.op == "literal" and _constant(ins, {}) is not None):
                 continue
             live[pc] &= ~bit
         for r in ins.inputs:

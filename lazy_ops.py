@@ -7,7 +7,8 @@ from decimal import Decimal
 from fractions import Fraction
 from threading import Lock
 
-from objects import Fault, Instance, Unsupported
+from diagnostics import Fault, Unsupported
+from objects import Instance
 from valueops import Case, Collection, Distinct, TupleValue
 
 
@@ -175,15 +176,14 @@ def _chunk(worker, op, callback, items, start, stop):
     return out
 
 
-def _process_chunk(source, engine, optimize, debug, precision, op, name, items):
+def _process_chunk(machine_type, source, engine, optimize, debug, precision, op, name, items):
     # Dispatch and coercion tables are indexed by node identity. Rebuild them in the
     # child from the parent's checked source snapshot, never by reopening the file.
-    from unifer import Machine, Function
-    worker = Machine(source, debug, precision=precision, engine=engine, optimize=optimize)
+    worker = machine_type(source, debug, precision=precision, engine=engine, optimize=optimize)
     worker.in_parallel = True
     worker.run(check_only=True, suite=True)
     try:
-        return _chunk(worker, op, Function(name), items, 0, len(items)), None
+        return _chunk(worker, op, worker.function(name), items, 0, len(items)), None
     except Fault as exc:
         return None, (worker.offset, exc)
 
@@ -206,7 +206,7 @@ def _processes(vm, op, name, items, workers):
     from multiprocessing import get_context
     result = []
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
-        jobs = [pool.submit(_process_chunk, vm.source, vm.engine, vm.optimize, vm.debug,
+        jobs = [pool.submit(_process_chunk, type(vm), vm.source, vm.engine, vm.optimize, vm.debug,
                             vm.context.prec, op, name, items[i * len(items) // workers:(i + 1) * len(items) // workers])
                 for i in range(workers)]
         for job in jobs:

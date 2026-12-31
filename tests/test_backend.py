@@ -751,7 +751,7 @@ run();
             ir_ts.emit(data)
 
     def test_web_ir_limits(self):
-        for expr in ("[[[1]]]", "[1.2]", "new Set<rat>([1r])", "new Set<Array<int>>([[1, 2]])"):
+        for expr in ("[[[1]]]", "[1.2]", "new Set<real>([1.0])", "new Set<Array<int>>([[1, 2]])"):
             with self.subTest(expr=expr), self.assertRaises(Unsupported):
                 self.web("void main() {\nprintln(" + expr + ");\n}")
 

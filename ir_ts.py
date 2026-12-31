@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 
-from ir_c import BRANCHES, COMPARE, validate, tail_sites
+from ir_schema import BRANCHES, COMPARE, validate, tail_sites
 
 TYPES = {"int": "bigint", "bool": "boolean", "String": "string", "void": "void"}
 TYPES.update({f"Array<{k}>": f"readonly {v}[]" for k, v in TYPES.items() if k != "void"})
@@ -17,7 +17,7 @@ def ts_type(shape):
     if kind == "Instance":
         return "Instance" if not args else "Instance<" + " | ".join(map(string, args)) + ">"
     body = ", ".join(map(ts_type, args))
-    if kind == "Tuple":
+    if kind == "Tuple" or kind.startswith("Tuple:"):
         return f"readonly [{body}]"
     if kind == "Array" and isinstance(args[0], str):
         return f"readonly {body}[]"
@@ -73,14 +73,14 @@ def class_statement(op, dst, args, suspended):
 
 
 def pipeline_statement(op, dst, args, raw, funcs, typed):
-    import web_ops
-    shape = string(web_ops.schema(raw[dst])) if dst is not None else None
+    import typed_ops
+    shape = string(typed_ops.schema(raw[dst])) if dst is not None else None
     dest = f"r{dst} = "
     if op == "memo.new":
         fn, n, cap, *closed = args
         parameters = []
         for i, t in enumerate(funcs[fn]["types"][:n]):
-            typ = "Instance" if t.startswith("@") else ts_type(web_ops.schema(t))
+            typ = "Instance" if t.startswith("@") else ts_type(typed_ops.schema(t))
             parameters.append(f"x{i}" + (": " + typ if typed else ""))
         tail = "".join(f", x{i}" for i in range(n)) + "".join(f", r{r}" for r in closed)
         capacity = "256n" if cap is None else f"r{cap}"
@@ -133,7 +133,7 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
     if op == "text":
         return f"r{dst} = {string(args[0])};"
     if web:
-        import web_ops
+        import typed_ops
         import web_runtime
         import web_numeric
         import web_std
@@ -141,9 +141,9 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
             expr = web_std.expression(op, args, raw)
             if expr is not None:
                 return ("" if dst is None else f"r{dst} = ") + expr + ";"
-        if op in web_ops.LAZY_OPS + web_ops.LAZY_CALLBACKS + ("memo.new", "memo.call"):
+        if op in typed_ops.LAZY_OPS + typed_ops.LAZY_CALLBACKS + ("memo.new", "memo.call"):
             return pipeline_statement(op, dst, args, raw, funcs, typed)
-        if op in web_ops.PARALLEL:
+        if op in typed_ops.PARALLEL:
             method = "map" if op == "parallelMap" else "filter"
             local = web_runtime.callback(method, args)
             fn, seq, *closed = args
@@ -163,7 +163,7 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
             def argument(kind, reg):
                 if isinstance(kind, npm_bridge.Callback):
                     annotation = ": " + TYPES[kind.argument] if typed else ""
-                    shape = string(web_ops.schema(kind.argument))
+                    shape = string(typed_ops.schema(kind.argument))
                     captures = "".join(f", r{r}" for r in reg[1:])
                     return f"(v{annotation}) => f{reg[0]}(depth + 1, checked(v, {shape}){captures})"
                 if isinstance(kind, npm_bridge.Record):
@@ -183,16 +183,20 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
             if method.promise:
                 call = f"await npmPromise({call})"
             if isinstance(method.result, npm_bridge.Record):
-                shape = string(web_ops.schema(method.result.layout()))
+                shape = string(typed_ops.schema(method.result.layout()))
                 keys = string([name for name, _ in method.result.fields])
                 return f"r{dst} = npmRecord({call}, {keys}, {shape});"
             if params[0] != "array":
-                return f"r{dst} = checked({call}, {string(web_ops.schema(method.result))});"
-            array = next(t for t in web_ops.ARRAYS if TYPES[t] == types[regs[0]])
-            shape = web_ops.schema(array)
+                return f"r{dst} = checked({call}, {string(typed_ops.schema(method.result))});"
+            array = next(t for t in typed_ops.ARRAYS if TYPES[t] == types[regs[0]])
+            shape = typed_ops.schema(array)
             if method.result == "option":
                 return f"r{dst} = npmOption({call}, {string(shape[1])});"
             return f"r{dst} = checked({call}, {string(shape)});"
+        if op == "namedTuple":
+            labels = string(",".join(n or "" for n in args[0]))
+            items = ", ".join(f"r{r}" for r in args[1:])
+            return f"r{dst} = namedTuple({labels}, {items});"
         if op in web_numeric.OPS:
             expr = web_numeric.emit(op, args, raw[dst])
             return f"r{dst} = {expr};"
@@ -201,10 +205,10 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
             prefix = "await " if args[0] in suspended else ""
             return (f"try {{ r{dst} = ok({prefix}f{args[0]}(depth + 1{params})); }} "
                     f"catch (e) {{ r{dst} = err(failure(e)); }}")
-        if op in web_ops.CLASS_OPS:
+        if op in typed_ops.CLASS_OPS:
             return class_statement(op, dst, args, suspended)
-        if web_ops.handles(op) or op in COMPARE:
-            expr = web_runtime.expression(op, args, types)
+        if typed_ops.handles(op) or op in COMPARE:
+            expr = web_runtime.expression(op, args, types, raw[dst] if dst is not None else None)
             if expr is not None:
                 return f"r{dst} = {expr};"
     if op == "const":
@@ -221,14 +225,18 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
         value = f"{'quotient' if op == '//' else 'remainder'}(r{args[0]}, r{args[1]})"
     else:
         symbol = {"==": "===", "!=": "!=="}.get(op, op)
-        value = f"r{args[0]} {symbol} r{args[1]}"
+        left = f"r{args[0]}"
+        if typed and symbol in ("===", "!==") and types[args[0]] in ("boolean", "string"):
+            # TS narrows registers to disjoint literals, even for legal constants.
+            left = f"({left} as {types[args[0]]})"
+        value = f"{left} {symbol} r{args[1]}"
     return (f"r{dst} = " if dst is not None else "") + value + ";"
 
 
 def worker_targets(funcs, dialect):
     """Copy only plain data and flat instances whose layouts survive structured clone."""
-    import web_ops
-    plain = web_ops.ITEMS + web_ops.ARRAYS
+    import typed_ops
+    plain = typed_ops.ITEMS + typed_ops.ARRAYS
     classes = getattr(dialect, "classes", {})
     def portable(t):
         return t in plain or (t in classes and all(
@@ -236,12 +244,12 @@ def worker_targets(funcs, dialect):
     targets = {}
     for fn in funcs:
         for op, _, *args in fn["code"]:
-            if op not in web_ops.PARALLEL:
+            if op not in typed_ops.PARALLEL:
                 continue
             i = args[0]
             target = funcs[i]
             params = target["types"][:target["params"]]
-            if (params[0] in web_ops.ITEMS and target["returns"] in web_ops.ITEMS
+            if (params[0] in typed_ops.ITEMS and target["returns"] in typed_ops.ITEMS
                     and all(map(portable, params[1:]))):
                 targets[i] = [j for j, t in enumerate(params[1:]) if t in classes]
     return targets
@@ -250,11 +258,11 @@ def worker_targets(funcs, dialect):
 def emit(program, *, typed=True, npm=None, _worker=None):
     web = isinstance(program, dict) and program.get("format") == "unifer.web/1"
     if web:
-        import web_ops
+        import typed_ops
         import web_runtime
         import npm_bridge
         npm = npm or npm_bridge.DEFAULT
-        dialect = web_ops.dialect(program, npm)
+        dialect = typed_ops.dialect(program, npm)
         validate(program, extension=dialect)
     else:
         validate(program)
@@ -266,17 +274,17 @@ def emit(program, *, typed=True, npm=None, _worker=None):
         public_types[tag] = f"Instance<{variants}>"
         names[tag] = "Instance"
     funcs = program["functions"]
-    suspended = web_ops.async_functions(funcs, npm) if web else set()
+    suspended = typed_ops.async_functions(funcs, npm) if web else set()
     if web:
         for fn in funcs[:program.get("public", len(funcs))]:
-            if any(web_ops.memo(t) for t in (*fn["types"][:fn["params"]], fn["returns"])):
+            if any(typed_ops.memo(t) for t in (*fn["types"][:fn["params"]], fn["returns"])):
                 raise ValueError("memo handles are private")
         for fn in funcs:
             for typ in (*fn["types"], fn["returns"]):
                 if typ not in names:
-                    names[typ] = ts_type(web_ops.schema(typ))
+                    names[typ] = ts_type(typed_ops.schema(typ))
                     if "@" in typ:
-                        public_types[typ] = ts_type(web_ops.schema(typ, dialect.kinds))
+                        public_types[typ] = ts_type(typed_ops.schema(typ, dialect.kinds))
     public = program.get("public") if web else len(funcs)
     if type(public) is not int or not program["entry"] < public <= len(funcs):
         raise ValueError("invalid public function count")
@@ -289,12 +297,12 @@ def emit(program, *, typed=True, npm=None, _worker=None):
     write = ann("(line: string) => void")
     host = f", host{ann('WebHost')} = {{}}" if web else ""
     host_arg = ", host" if web else ""
-    lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
-             *([web_runtime.helpers(typed, bool(classes), public=_worker is None, precision=program.get("precision", 34))] if web else []),
-             ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line){host}) {{"]
     ops = {ins[0] for fn in funcs for ins in fn["code"]}
+    lines = [f"// Generated from {program['format']}. Importing this module does not run main.",
+             *([web_runtime.helpers(typed, bool(classes), public=_worker is None, precision=program.get("precision", 34), ops=ops)] if web else []),
+             ("" if _worker is not None else "export ") + f"function createProgram(write{write} = line => console.log(line){host}) {{"]
     targets = {}
-    if web and _worker is None and "npm" not in ops and ops.intersection(web_ops.PARALLEL):
+    if web and _worker is None and "npm" not in ops and ops.intersection(typed_ops.PARALLEL):
         targets = worker_targets(funcs, dialect)
         if targets:
             source = emit(program, typed=False, npm=npm, _worker=targets)
@@ -372,7 +380,7 @@ def emit(program, *, typed=True, npm=None, _worker=None):
                 kinds = string(dialect.kinds(fn["types"][j]))
                 copies.append(f"      requireKind(r{j}, {kinds});")
             elif web and typ not in ("string", "boolean", "bigint"):
-                shape = string(web_ops.schema(fn["types"][j], getattr(dialect, "kinds", None)))
+                shape = string(typed_ops.schema(fn["types"][j], getattr(dialect, "kinds", None)))
                 copies.append(f"      r{j} = checked(r{j}, {shape});")
             else:
                 checks.append(f'typeof r{j} !== "{typ}"')
@@ -383,8 +391,8 @@ def emit(program, *, typed=True, npm=None, _worker=None):
             result += " as " + public_types[result_type]
         # Export detached collection snapshots, including arrays inside tuples,
         # options and maps. Freezing the outer array alone leaves class fields mutable.
-        if web and result_type not in classes and result_type not in (*web_ops.ITEMS, "void"):
-            shape = web_ops.schema(result_type, getattr(dialect, "kinds", None))
+        if web and result_type not in classes and result_type not in (*typed_ops.ITEMS, "void"):
+            shape = typed_ops.schema(result_type, getattr(dialect, "kinds", None))
             result = f"checked({result}, {string(shape)})"
             if typed and result_type in public_types:
                 result += " as " + public_types[result_type]
@@ -420,7 +428,7 @@ def html(program, source=None, params=None, *, npm_root=None, npm=None):
     js = emit(program, typed=False, npm=npm)
     payload = dict(js=js, ts=emit(program, npm=npm), source=source, ir=program, params=params)
     if program["format"] == "unifer.web/1":
-        import web_ops
+        import typed_ops
         import npm_bridge
         npm = npm or npm_bridge.DEFAULT
         deps = npm.dependencies(program["functions"])
@@ -430,7 +438,7 @@ def html(program, source=None, params=None, *, npm_root=None, npm=None):
             runtime = "".join(npm_bridge.browser_bundle(npm_root, pkg) for pkg in deps)
             payload["worker"] = runtime + js.removeprefix(npm.imports(deps))
             payload["packages"] = {pkg: npm_bridge.BUNDLES[pkg][1] for pkg in deps}
-        payload["shapes"] = {t: web_ops.schema(t) for fn in program["functions"][:program["public"]]
+        payload["shapes"] = {t: typed_ops.schema(t) for fn in program["functions"][:program["public"]]
                              for t in fn["types"][:fn["params"]] if t not in program.get("classes", {})}
     template = Path(__file__).with_name("web_demo.html").read_text(encoding="utf-8")
     return template.replace("/*PROGRAM_DATA*/", string(payload))

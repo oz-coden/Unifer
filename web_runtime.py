@@ -1,7 +1,7 @@
 """ES2020 helpers and expressions for the Web IR. Type annotations are optional."""
 import re
 
-from web_ops import CALLBACKS
+from typed_ops import CALLBACKS
 
 CLASS_HELPERS = r'''
 /*declare const classBrand: unique symbol;*/
@@ -83,7 +83,7 @@ function memoSame(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
   if (a instanceof Map && b instanceof Map || a instanceof Set && b instanceof Set)
     return memoSame([...a], [...b]);
   if (Array.isArray(a) && Array.isArray(b))
-    return a.length === b.length && a.every((x, i) => memoSame(x, b[i]));
+    return tuples.get(a) === tuples.get(b) && a.length === b.length && a.every((x, i) => memoSame(x, b[i]));
   if (a && b && typeof a === "object" && typeof b === "object" && jsonParts.has(a) && jsonParts.has(b))
     return sameJson(a, b);
   /*MEMO_INSTANCES*/
@@ -255,6 +255,11 @@ function parseJson(text/*: string*/)/*: Result<Json,string>*/ {
 function jsonText(x/*: unknown*/)/*: string*/ {
   if (x === null || typeof x === "boolean" || typeof x === "bigint" || x instanceof JsonDecimal)
     return x instanceof JsonDecimal ? x.text : String(x);
+  if (isScalar(x) && x.kind === "rat") {
+    const text = numberText(x);
+    if (text.includes("/")) throw new Error("NonTerminatingDecimal");
+    return text;
+  }
   if (typeof x === "string") return JSON.stringify(validString(x));
   if (Array.isArray(x)) return "[" + x.map(jsonText).join(",") + "]";
   if (x instanceof Map) return "{" + Array.from(x, ([k,v]) => {
@@ -266,7 +271,10 @@ function jsonText(x/*: unknown*/)/*: string*/ {
 }
 function toJson(x/*: unknown*/)/*: Result<string,string>*/ {
   try { return ok(jsonText(x)); }
-  catch (e) { return err(e instanceof Error && e.message === "ExpectedStringMap" ? e.message : "InvalidJsonValue"); }
+  catch (e) {
+    return err(e instanceof Error && ["ExpectedStringMap", "NonTerminatingDecimal"].includes(e.message)
+      ? e.message : "InvalidJsonValue");
+  }
 }
 function jsonGet(j/*: Json*/, key/*: string*/)/*: Option<Json>*/ {
   const x = jsonParts.get(j);
@@ -319,15 +327,52 @@ function withoutKey/*<K, V>*/(m/*: ReadonlyMap<K, V>*/, key/*: K*/) {
   result.delete(key);
   return result;
 }
+// Scalar objects are immutable and reduced. Keep insertion order and use
+// the reduced fraction for key identity, including at the JS module boundary.
+class RationalSet extends Set/*<rat>*/ {
+  #index = new Map/*<string, rat>*/();
+  constructor(values/*: Iterable<rat>*/ = []) {
+    super();
+    for (const x of values) this.add(x);
+  }
+  add(x/*: rat*/) {
+    if (!isScalar(x) || x.kind !== "rat") throw new TypeError("InvalidArguments");
+    const k = x.n + "/" + x.d;
+    if (!this.#index.has(k)) {
+      this.#index.set(k, x);
+      super.add(x);
+    }
+    return this;
+  }
+  has(x/*: rat*/) {
+    return isScalar(x) && x.kind === "rat" && this.#index.has(x.n + "/" + x.d);
+  }
+  delete(x/*: rat*/) {
+    if (!this.has(x)) return false;
+    const k = x.n + "/" + x.d;
+    const item = this.#index.get(k)/* !*/;
+    this.#index.delete(k);
+    return super.delete(item);
+  }
+  clear() { super.clear(); this.#index.clear(); }
+}
+function withoutRational(s/*: ReadonlySet<rat>*/, item/*: rat*/) {
+  const result = new RationalSet(s);
+  result.delete(item);
+  return result;
+}
 function withoutItem/*<T>*/(s/*: ReadonlySet<T>*/, item/*: T*/) {
   const result = new Set(s);
   result.delete(item);
   return result;
 }
-const tuples = new WeakSet/*<object>*/();
-function tuple/*<T extends unknown[]>*/(...items/*: T*/) {
-  tuples.add(items);
+const tuples = new WeakMap/*<object,string>*/();
+function namedTuple/*<T extends unknown[]>*/(names/*: string*/, ...items/*: T*/) {
+  tuples.set(items, names);
   return Object.freeze(items);
+}
+function tuple/*<T extends unknown[]>*/(...items/*: T*/) {
+  return namedTuple("", ...items);
 }
 function partition/*<T>*/(xs/*: readonly T[]*/, predicate/*: (x: T) => boolean*/) {
   const yes/*: T[]*/ = [], no/*: T[]*/ = [];
@@ -413,10 +458,10 @@ function countItems/*<T, K>*/(xs/*: readonly T[]*/, key/*: (x: T) => K*/) {
   }
   return counts;
 }
-function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
+function same(a/*: unknown*/, b/*: unknown*/, strict = false)/*: boolean*/ {
   if (a === b) return true;
   if ((isScalar(a) || isScalar(b)) && (isScalar(a) || typeof a === "bigint")
-      && (isScalar(b) || typeof b === "bigint")) return numberTest("==",a,b);
+      && (isScalar(b) || typeof b === "bigint")) return numberTest(strict ? "===" : "==",a,b);
   if (isRange(a) && isRange(b)) {
     const n = rangeLength(a);
     return n === rangeLength(b) && (!n || (a.start === b.start && (n === 1n || a.step === b.step)));
@@ -426,18 +471,25 @@ function same(a/*: unknown*/, b/*: unknown*/)/*: boolean*/ {
   /*CLASS_EQUALITY*/
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
-    for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k))) return false;
+    for (const [k, v] of a) if (!b.has(k) || !same(v, b.get(k), strict)) return false;
     return true;
   }
   if (a instanceof Set && b instanceof Set) {
     if (a.size !== b.size) return false;
+    if ((a instanceof RationalSet) !== (b instanceof RationalSet)) {
+      if (strict) return !a.size;
+      const [numbers, fractions] = a instanceof RationalSet ? [b, a] : [a, b];
+      for (const x of numbers)
+        if (typeof x !== "bigint" || !fractions.has(makeNumber("rat", x))) return false;
+      return true;
+    }
     for (const x of a) if (!b.has(x)) return false;
     return true;
   }
   if (Array.isArray(a) && Array.isArray(b))
-    return a.length === b.length && a.every((x, i) => same(x, b[i]));
+    return tuples.get(a) === tuples.get(b) && a.length === b.length && a.every((x, i) => same(x, b[i], strict));
   if (a && b && typeof a === "object" && typeof b === "object" && "tag" in a && "tag" in b)
-    return a.tag === b.tag && (a.tag === "None" || ("value" in a && "value" in b && same(a.value, b.value)));
+    return a.tag === b.tag && (a.tag === "None" || ("value" in a && "value" in b && same(a.value, b.value, strict)));
   return false;
 }
 function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
@@ -465,14 +517,18 @@ function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
       for (const [k, x] of v) out.set(inputValue(k, args[0]), inputValue(x, args[1]));
       return out;
     }
-    if (kind === "Set" && v instanceof Set) return new Set(Array.from(v, x => inputValue(x, args[0])));
+    if (kind === "Set" && v instanceof Set) {
+      const items = Array.from(v, x => inputValue(x, args[0]));
+      return args[0] === "rat" ? new RationalSet(items/* as rat[]*/) : new Set(items);
+    }
     if (kind === "Option" && v && typeof v === "object" && "tag" in v) {
       if (v.tag === "None") return none();
       if (v.tag === "Some" && "value" in v) return some(inputValue(v.value, args[0]));
     }
     if (kind === "Array" && Array.isArray(v)) return Object.freeze(Array.from(v, x => inputValue(x, args[0])));
-    if (kind === "Tuple" && Array.isArray(v) && v.length === args.length)
-      return tuple(...args.map((arg, i) => inputValue(v[i], arg)));
+    if (typeof kind === "string" && (kind === "Tuple" || kind.startsWith("Tuple:"))
+        && Array.isArray(v) && v.length === args.length)
+      return namedTuple(kind.slice(6), ...args.map((arg, i) => inputValue(v[i], arg)));
   }
   throw new TypeError("InvalidArguments");
 }
@@ -510,8 +566,15 @@ function formatText(s/*: string*/, ...args/*: unknown[]*/) {
     return formatValue(args[Number(i)]);
   });
 }
+function trimText(text/*: string*/) {
+  const ws = /[\p{White_Space}\x1c-\x1f]/u;
+  let lo = 0, hi = text.length;
+  while (lo < hi && ws.test(text[lo])) lo++;
+  while (lo < hi && ws.test(text[hi-1])) hi--;
+  return text.slice(lo, hi);
+}
 function integerOption(text/*: string*/)/*: Option<bigint>*/ {
-  const s = text.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, "");
+  const s = trimText(text);
   return /^[+-]?[0-9]+$/.test(s) ? some(BigInt(s)) : none();
 }
 function optionMap/*<T, U>*/(v/*: Option<T>*/, f/*: (x: T) => U*/)/*: Option<U>*/ {
@@ -620,7 +683,7 @@ function scan/*<T, U>*/(a/*: readonly T[]*/, seed/*: U*/, step/*: (acc: U, x: T)
 CLASS_EQUALITY = """
   if (a && b && typeof a === "object" && typeof b === "object") {
     const x = instances.get(a), y = instances.get(b);
-    if (x || y) return !!x && !!y && x.kind === y.kind && same(x.slots, y.slots);
+    if (x || y) return !!x && !!y && x.kind.replace(/<.*>/, "") === y.kind.replace(/<.*>/, "") && same(x.slots, y.slots, strict);
   }"""
 CLASS_DISPLAY = """
   if (v && typeof v === "object") {
@@ -662,7 +725,7 @@ function npmOption/*<T>*/(value/*: T | undefined*/, shape/*: Shape*/)/*: Option<
     return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
 
-def helpers(typed, classes=False, *, public=True, precision=34):
+def helpers(typed, classes=False, *, public=True, precision=34, ops=()):
     import web_numeric
     if type(precision) is not int or not 1 <= precision <= 10000:
         raise ValueError("invalid numeric precision")
@@ -670,6 +733,8 @@ def helpers(typed, classes=False, *, public=True, precision=34):
     if not public:
         numbers = numbers.replace("export function makeNumber", "function makeNumber")
     import web_std
+    if "intText" in ops:
+        numbers += web_numeric.integer_parser()
     source = (CLASS_HELPERS if classes else "") + numbers + HELPERS + web_std.HELPERS
     if not public:
         source = source.replace("export function formatValue", "function formatValue")
@@ -679,12 +744,12 @@ def helpers(typed, classes=False, *, public=True, precision=34):
       if (entry && args.includes(entry.kind)) return v;
     }""".strip() if classes else "")
     source = source.replace("/*CLASS_EQUALITY*/", CLASS_EQUALITY.strip() if classes else "")
-    source = source.replace("/*MEMO_INSTANCES*/", CLASS_EQUALITY.strip().replace("same(", "memoSame(") if classes else "")
+    source = source.replace("/*MEMO_INSTANCES*/", CLASS_EQUALITY.strip().replace("same(", "memoSame(").replace(", strict)", ")") if classes else "")
     source = source.replace("/*CLASS_DISPLAY*/", CLASS_DISPLAY.strip() if classes else "")
     return re.sub(r"/\*(.*?)\*/", r"\1" if typed else "", source)
 
 
-def callback(op, args):
+def callback(op, args, result=None):
     fn, seq, *rest = args
     params = "x"
     inputs = "x"
@@ -708,6 +773,8 @@ def callback(op, args):
         helper = {"uniqueBy": "uniqueItems", "groupBy": "groupItems", "countBy": "countItems"}[op]
         return f"{helper}(r{seq}, {arrow})"
     if op == "sumOf":
+        if result and result != "int":
+            return f'r{seq}.reduce((n, x) => numberOp("{result}", "+", n, {call}), makeNumber("{result}",0n))'
         return f"r{seq}.reduce((n, x) => n + {call}, 0n)"
     if op in ("find", "partition"):
         helper = "findItem" if op == "find" else "partition"
@@ -724,17 +791,18 @@ def callback(op, args):
     return f"r{seq}.{method}({arrow})"
 
 
-def expression(op, args, types):
+def expression(op, args, types, result=None):
     if op == "none":
         return "none()"
     if op in ("newMap", "newSet"):
-        return f"new {op[3:]}(" + (f"r{args[1]}" if len(args) > 1 else "") + ")"
+        constructor = "RationalSet" if args[0] == "Set<rat>" else op[3:]
+        return f"new {constructor}(" + (f"r{args[1]}" if len(args) > 1 else "") + ")"
     if op == "field":
         return f"r{args[0]}[{args[1]}]"
     if op == "tuple":
         return "tuple(" + ", ".join(f"r{r}" for r in args) + ")"
     if op in CALLBACKS:
-        return callback(op, args)
+        return callback(op, args, result)
     if op == "array":
         return "[" + ", ".join(("..." if spread else "") + f"r{r}" for spread, r in args[1:]) + "]"
     regs = [f"r{r}" for r in args]
@@ -743,6 +811,8 @@ def expression(op, args, types):
     a, *rest = regs
     typ = types[args[0]]
     if op == "abs":
+        if typ != "bigint":
+            return f"{a}.n < 0n ? negNumber({a}) : {a}"
         return f"{a} < 0n ? -{a} : {a}"
     if op == "json.isNull":
         return f"jsonParts.get({a}) === null"
@@ -829,7 +899,7 @@ def expression(op, args, types):
         seq = f"[...{a}]" if typ == "string" else a
         return f"element({seq}, {rest[0]})"
     if op in ("==", "!=", "===", "!==") and typ not in ("bigint", "string", "boolean"):
-        return ("!" if op.startswith("!") else "") + f"same({a}, {rest[0]})"
+        return ("!" if op.startswith("!") else "") + f"same({a}, {rest[0]}, {str(len(op) == 3).lower()})"
     if op in ("some", "unwrap", "orElse"):
         return ("fallback" if op == "orElse" else op) + "(" + ", ".join(regs) + ")"
     if op == "isSome":
@@ -858,16 +928,18 @@ def expression(op, args, types):
             return f"{a}.has({rest[0]})"
         if op == "put":
             return f"new Map({a}).set({rest[0]}, {rest[1]})"
+        constructor = "RationalSet" if result == "Set<rat>" else "Set"
         if op == "add":
-            return f"new Set({a}).add({rest[0]})"
+            return f"new {constructor}({a}).add({rest[0]})"
         if op == "remove":
-            fn = "withoutKey" if typ.startswith("ReadonlyMap") else "withoutItem"
+            fn = "withoutKey" if typ.startswith("ReadonlyMap") else (
+                "withoutRational" if result == "Set<rat>" else "withoutItem")
             return f"{fn}({a}, {rest[0]})"
         if op == "union":
-            return f"new Set([...{a}, ...{rest[0]}])"
+            return f"new {constructor}([...{a}, ...{rest[0]}])"
         if op in ("intersection", "difference"):
             negate = "!" if op == "difference" else ""
-            return f"new Set([...{a}].filter(x => {negate}{rest[0]}.has(x)))"
+            return f"new {constructor}([...{a}].filter(x => {negate}{rest[0]}.has(x)))"
     if op in ("<", ">", "<=", ">=") and typ == "string":
         return f"compareText({a}, {rest[0]}) {op} 0"
     if op in ("padStart", "padEnd"):
@@ -883,7 +955,7 @@ def expression(op, args, types):
     if op == "chars":
         return f"[...{a}]"
     if op == "trim":
-        return a + r'.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, "")'
+        return f"trimText({a})"
     if op == "isEmpty":
         return f"{a}.length === 0"
     if op == "split":

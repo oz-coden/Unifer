@@ -4,7 +4,7 @@ from http.client import HTTPSConnection, HTTPException
 from urllib.parse import urlsplit
 import json
 
-from objects import Fault, Unsupported
+from diagnostics import Fault, Unsupported
 
 
 def fixture_host(path):

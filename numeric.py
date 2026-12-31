@@ -3,8 +3,9 @@ from decimal import Context, Decimal, DecimalException, MAX_EMAX, MIN_EMIN, ROUN
 from fractions import Fraction
 from functools import lru_cache
 import math
+import unicodedata
 
-from objects import Fault
+from diagnostics import Fault
 
 EXACT = {"nat", "int", "rat"}
 APPROX = ("real", "f64", "f32")
@@ -80,16 +81,51 @@ def convert(value, kind, ctx):
     raise Fault("Overflow")
 
 
+def integer_text(n):
+    """Render exact integers without changing the host's digit limit."""
+    return str(n) if n.bit_length() < 2048 else format(Decimal(n), "f")
+
+
+@lru_cache(maxsize=1)
+def decimal_zeros():
+    """Unicode decimal digits form contiguous runs of ten, starting at zero."""
+    return tuple(cp for cp in range(0x110000) if unicodedata.decimal(chr(cp), None) == 0)
+
+
+def read_integer(text):
+    # Preserve int()'s grammar. Decimal must never receive exponent notation
+    # from a string cast, since that could expand a short input arbitrarily.
+    raw = text.strip()
+    if len(raw) < 640:
+        return int(raw)
+    digits = raw[1:] if raw.startswith(("+", "-")) else raw
+    if not digits.isdecimal():
+        if not all(part.isdecimal() for part in digits.split("_")):
+            raise ValueError("invalid integer")
+        raw = raw.replace("_", "")
+    return int(Decimal(raw))
+
+
+def read_rational(text):
+    """Read an already syntax-checked literal or library argument."""
+    if len(text) < 640:
+        return Fraction(text)
+    if "/" in text:
+        a, b = text.split("/")
+        return Fraction(read_integer(a), read_integer(b))
+    return Fraction(Decimal(text))
+
+
 def literal(text, ctx):
     kind = literal_type(text)
     if kind == "int":
-        return int(text)
+        return read_integer(text)
     raw = text[:-3] if kind in ("f32", "f64") else text.rstrip("rf")
     if kind == "rat":
-        return Fraction(raw)
+        return read_rational(raw)
     if kind == "real":
         return ctx.create_decimal(raw)
-    return convert(Fraction(raw), kind, ctx)
+    return convert(read_rational(raw), kind, ctx)
 
 
 def approximate_op(op, a, b, kind, ctx):

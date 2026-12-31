@@ -2,9 +2,9 @@
 import sys
 
 from grammar.parser import Node, check, location, tokenize
-from objects import Fault, Unsupported
+from diagnostics import Fault, Unsupported
 from taskhost import TaskScope
-from typecheck import StaticError
+from diagnostics import StaticError
 
 HELP = """Enter an expression, binding, function, class or enum.
 :type EXPR     Show the inferred type without evaluating EXPR

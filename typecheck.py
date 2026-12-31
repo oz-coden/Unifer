@@ -3,321 +3,21 @@
 None means that the prototype cannot yet infer the type. It never denotes void.
 """
 import standard_values as std
-from dataclasses import dataclass, field
 import re
 
 from grammar.parser import Node
-from objects import Fault, Unsupported
+from diagnostics import Fault, Unsupported
 from valueops import FILES
 import npm_bridge
+from standard_checks import library_call, npm_call, primitive_call
 import library_ops as lib
 from numeric import APPROX, CONVERSIONS, EXACT, NUMERIC, literal, literal_type, result_type
 
-MATH_CALLS = (*CONVERSIONS, "sqrt", "approxEqual")
-ARRAY_OPS = ("parallelMap", "parallelFilter", "map", "filter", "fold", "any", "all", "count", "find", "flatMap",
-             "partition", "takeWhile", "dropWhile", "mapIndexed", "scan",
-             "sortedBy", "sortedByDescending", "uniqueBy", "groupBy", "countBy", "sumOf")
-
-
-class StaticError(Unsupported):
-    pass
-
-
-@dataclass(frozen=True, eq=False)
-class PendingNew:
-    """An argument whose constructor target depends on the enclosing call."""
-    node: Node
-    args: list
-    probes: dict = field(default_factory=dict)
-
-    def __str__(self):
-        return "new(...)"
-
-
-@dataclass(frozen=True)
-class Candidates:
-    name: str
-    fixed: tuple = field(default=(), compare=False, repr=False)
-
-
-@dataclass(frozen=True)
-class Product:
-    fields: tuple
-    labels: tuple = ()
-
-    def __str__(self):
-        parts = [str(t) if t is not None else "?" for t in self.fields]
-        for i, label in enumerate(self.labels):
-            if label:
-                parts[i] += " " + label
-        return "(" + ", ".join(parts) + ")"
-
-
-@dataclass(frozen=True)
-class Nominal:
-    name: str
-    args: tuple
-
-    def __str__(self):
-        return self.name + "<" + ", ".join("?" if x is None else str(x) for x in self.args) + ">"
-
-
-def base(typ):
-    return typ.name if isinstance(typ, Nominal) else typ
-
-
-@dataclass(frozen=True)
-class Applied:
-    name: str
-    item: object
-    length: int | None = None
-
-    def __str__(self):
-        if self.name == "range":
-            return "Range"
-        name = "Array" if self.name == "array" else self.name
-        size = "" if self.length is None else f", {self.length}"
-        return f"{name}<{self.item if self.item is not None else '?'}{size}>"
-
-
-@dataclass(frozen=True)
-class Signature:
-    inputs: tuple
-    output: object
-    def __str__(self):
-        return "(" + ", ".join(map(str, self.inputs)) + ") -> " + str(self.output)
-
-    # Keep call provenance separate from structural function type identity.
-    target: object = field(default=None, compare=False, repr=False)
-    alternatives: tuple = field(default=(), compare=False, repr=False)
-
-    def targets(self):
-        return (self.target,) if self.target else self.alternatives
-
-
-def substitute(typ, bindings):
-    if isinstance(typ, Nominal):
-        return Nominal(typ.name, tuple(substitute(t, bindings) for t in typ.args))
-    if isinstance(typ, Applied):
-        return Applied(typ.name, substitute(typ.item, bindings), typ.length)
-    if isinstance(typ, Product):
-        return Product(tuple(substitute(t, bindings) for t in typ.fields), typ.labels)
-    if isinstance(typ, Signature):
-        return Signature(tuple(substitute(t, bindings) for t in typ.inputs),
-                         substitute(typ.output, bindings), typ.target, typ.alternatives)
-    return bindings.get(typ, typ)
-
-
-def has_callback(typ):
-    if isinstance(typ, Signature):
-        return True
-    if isinstance(typ, Applied):
-        return has_callback(typ.item)
-    if isinstance(typ, Product):
-        return any(map(has_callback, typ.fields))
-    if isinstance(typ, Nominal):
-        return any(map(has_callback, typ.args))
-    return False
-
-
-def refine_evidence(left, right):
-    """Fill holes such as Option<?> and forget unequal inferred array lengths.
-    The later require() pass checks all original arguments against this type.
-    """
-    if left is None:
-        return right
-    if isinstance(left, Nominal) and isinstance(right, Nominal) and left.name == right.name:
-        return Nominal(left.name, tuple(map(refine_evidence, left.args, right.args)))
-    if isinstance(left, Applied) and isinstance(right, Applied) and left.name == right.name:
-        return Applied(left.name, refine_evidence(left.item, right.item),
-                       left.length if left.length == right.length else None)
-    if isinstance(left, Product) and isinstance(right, Product) and len(left.fields) == len(right.fields):
-        return Product(tuple(map(refine_evidence, left.fields, right.fields)), left.labels)
-    return left
-
-
-def callable_origins(declared, actual, *, merge=False):
-    """Keep the declared type. Copy origins on binding, union them on updates."""
-    def nested(d, a):
-        return callable_origins(d, a, merge=merge)
-
-    if isinstance(declared, Signature) and isinstance(actual, Signature):
-        if not merge or (declared.target is not None and declared.target is actual.target):
-            return Signature(declared.inputs, declared.output, actual.target, actual.alternatives)
-        # An unknown arm must not disappear behind a statically known callback.
-        choices = ()
-        if declared.targets() and actual.targets():
-            choices = tuple({id(fn): fn for fn in declared.targets() + actual.targets()}.values())
-        return Signature(declared.inputs, declared.output, alternatives=choices)
-    if isinstance(declared, Applied) and isinstance(actual, Applied) and declared.name == actual.name:
-        length = declared.length if merge else actual.length
-        return Applied(declared.name, nested(declared.item, actual.item), length)
-    if isinstance(declared, Product) and isinstance(actual, Product):
-        if len(declared.fields) == len(actual.fields):
-            return Product(tuple(map(nested, declared.fields, actual.fields)), declared.labels)
-    if isinstance(declared, Nominal) and isinstance(actual, Nominal) and declared.name == actual.name:
-        return Nominal(declared.name, tuple(map(nested, declared.args, actual.args)))
-    return declared
-
-
-def signature(fn):
-    params = fn.get("parameters").all("parameter")
-    return Signature(tuple(typename(p.get("type")) for p in params), typename(fn.get("type")), fn)
-
-
-def unwrap(node):
-    while len(node.parts) == 1 and isinstance(node.parts[0], Node):
-        node = node.parts[0]
-    return node
-
-
-def typename(node):
-    if not node:
-        return "void"
-    typ = unwrap(node)
-    if typ.kind == "simpleType" and typ.parts[0] == "typeOf":
-        raise StaticError("typeOf requires a binding declaration")
-    if typ.kind == "namedType" and typ.parts[0] == "Range":
-        if typ.all("typeArg"):
-            raise StaticError("Range takes no type arguments")
-        return Applied("range", "int")
-    if typ.kind == "namedType" and typ.parts[0] in ("Task", "Running", "Sequence", "Stream"):
-        args = typ.all("typeArg")
-        if len(args) != 1 or not args[0].get("type"):
-            raise StaticError(f"{typ.parts[0]} requires one type argument")
-        return Applied(typ.parts[0], typename(args[0].get("type")))
-    if typ.kind == "namedType" and typ.parts[0] == "Array" and typ.all("typeArg"):
-        args = typ.all("typeArg")
-        if (not args[0].get("type") or len(args) > 2 or
-                (len(args) == 2 and args[1].get("type"))):
-            raise StaticError("expected Array<T> or Array<T, N>")
-        return Applied("array", typename(args[0].get("type")),
-                       int(args[1].parts[0]) if len(args) == 2 else None)
-    if typ.kind == "namedType" and typ.all("typeArg"):
-        return Nominal(typ.parts[0], tuple(typename(t.get("type")) for t in typ.all("typeArg")))
-    if typ.kind == "functionType":
-        return Signature(tuple(typename(t) for t in typ.all("type")), typename(typ.parts[-1]))
-    if typ.kind == "tupleType":
-        items = typ.all("element")
-        labels = tuple(x.parts[1] if len(x.parts) > 1 else None for x in items)
-        names = [label for label in labels if label is not None]
-        if len(names) != len(set(names)):
-            raise StaticError("duplicate tuple label")
-        return Product(tuple(typename(x.get("type")) for x in items), labels)
-    if len(typ.parts) == 1 and typ.kind in ("simpleType", "namedType"):
-        return typ.parts[0]
-    return None
-
-
-def collection_type(name, args, explicit):
-    if not explicit and len(args) == 1:
-        seq = args[0][1][1]
-        if isinstance(seq, Applied) and seq.name == "array":
-            if name == "Set":
-                explicit = (seq.item,)
-            elif isinstance(seq.item, Product):
-                explicit = seq.item.fields
-    if len(explicit) != (1 if name == "Set" else 2) or None in explicit:
-        return None
-    return Nominal(name, explicit)
-
-
-def opt(item):
-    return Nominal("Option", (item,))
-
-
-def native_methods(typ):
-    methods = value_methods(typ)
-    if (typ in NUMERIC or typ in ("bool", "String", "Json", *std.CONSTRUCTORS) or isinstance(typ, (Applied, Product))
-            or isinstance(typ, Nominal) and typ.name in ("Map", "Set", "Option", "Result")):
-        methods["toString"] = ((), "String")
-    return methods
-
-
-def value_methods(typ):
-    """Method signatures shared by static checking and editor completion."""
-    text = "String"
-    strings = Applied("array", text)
-    if typ in std.METHODS:
-        methods = std.METHODS[typ].copy()
-        if typ == "Path":
-            methods["exists"] = ((), Nominal("Result", ("bool", text)))
-            methods["list"] = ((), Nominal("Result", (strings, text)))
-        return methods
-    if typ == "Json":
-        return {"get": (("String",), opt("Json")), "at": (("int",), opt("Json")),
-                "asBool": ((), opt("bool")), "asInt": ((), opt("int")), "asRat": ((), opt("rat")),
-                "asArray": ((), opt(Applied("array", "Json"))), "asString": ((), opt("String")),
-                "isNull": ((), "bool")}
-    if typ == "Random":
-        return {"nextInt": (("int", "int"), Product(("int", "Random")))}
-    if isinstance(typ, Nominal) and typ.name in ("Option", "Result"):
-        names = ("isSome", "isNone") if typ.name == "Option" else ("isOk", "isErr")
-        return {name: ((), "bool") for name in names}
-    if isinstance(typ, Applied) and typ.name in ("Sequence", "Stream"):
-        finite = Applied("Sequence", typ.item)
-        methods = {"take": (("int",), finite), "drop": (("int",), typ),
-                   "first": ((), opt(typ.item))}
-        if typ.name == "Sequence":
-            methods["toArray"] = ((), Applied("array", typ.item))
-        return methods
-    if typ == Applied("range", "int"):
-        return {"lazy": ((), Applied("Sequence", "int")), "length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
-                "contains": (("int",), "bool"), "step": (("int",), typ),
-                "reversed": ((), typ), "toArray": ((), Applied("array", "int")), "sum": ((), "int")}
-    if typ == text:
-        return {**std.TEXT, "findAll": ((text,), strings), "toIntOrNone": ((), opt("int")), "toRatOrNone": ((), opt("rat")),
-                "length": ((), "int"), "isEmpty": ((), "bool"), "trim": ((), text),
-                "upper": ((), text), "lower": ((), text), "lines": ((), strings),
-                "chars": ((), strings), "contains": ((text,), "bool"),
-                "startsWith": ((text,), "bool"), "endsWith": ((text,), "bool"),
-                "indexOf": ((text,), "int"), "split": ((text,), strings),
-                "replace": ((text, text), text), "substring": (("int", "int"), text)}
-    if isinstance(typ, Applied) and typ.name == "array":
-        item = typ.item
-        seq = Applied("array", item)
-        longer = Applied("array", item, None if typ.length is None else typ.length + 1)
-        methods = {
-            "lazy": ((), Applied("Sequence", item)),
-            "length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
-            "indices": ((), Applied("array", "int", typ.length)),
-            "contains": ((item,), "bool"), "indexOf": ((item,), "int"),
-            "append": ((item,), longer), "prepend": ((item,), longer),
-            "concat": ((seq,), seq), "reversed": ((), typ),
-            "take": (("int",), seq), "drop": (("int",), seq), "slice": (("int", "int"), seq),
-            "updated": (("int", item), typ),
-            "updatedAll": ((Applied("array", "int"), item), typ),
-        }
-        if item is not None:
-            methods.update(get=(("int",), opt(item)), first=((), opt(item)), last=((), opt(item)),
-                           chunked=(("int",), Applied("array", seq)), windowed=(("int",), Applied("array", seq)))
-            if isinstance(item, Product) and len(item.fields) == 2:
-                methods["unzip"] = ((), Product(tuple(Applied("array", t, typ.length) for t in item.fields)))
-            if item in NUMERIC:
-                methods["average"] = ((), opt(result_type(item, "rat")))
-            methods.update(unique=((), seq), frequencies=((), Nominal("Map", (item, "int"))))
-        if item in NUMERIC or item == text:
-            optional = opt(item)
-            methods.update(sorted=((), typ), sortedDescending=((), typ),
-                           minOrNone=((), optional), maxOrNone=((), optional))
-        if item in NUMERIC:
-            total = result_type(item, item)
-            methods.update(sum=((), total), product=((), total))
-        if item == text:
-            methods["join"] = ((text,), text)
-        return methods
-    if not isinstance(typ, Nominal) or typ.name not in ("Map", "Set"):
-        return {}
-    key = typ.args[0]
-    shared = {"size": ((), "int"), "isEmpty": ((), "bool"),
-              "contains": ((key,), "bool"), "remove": ((key,), typ)}
-    if typ.name == "Set":
-        return dict(shared, add=((key,), typ), toArray=((), Applied("array", key)),
-                    union=((typ,), typ), intersection=((typ,), typ), difference=((typ,), typ))
-    value = typ.args[1]
-    return dict(shared, put=((key, value), typ), get=((key,), Nominal("Option", (value,))),
-                keys=((), Applied("array", key)), values=((), Applied("array", value)),
-                entries=((), Applied("array", Product((key, value)))))
+from type_model import (PendingNew, Candidates, Product, Nominal, Applied, Signature, base,
+                        substitute, has_callback, refine_evidence, callable_origins,
+                        signature, unwrap, typename, collection_type, opt)
+from diagnostics import StaticError
+from intrinsics import ARRAY_OPS, MATH_CALLS, SIGNATURES, native_methods
 
 
 class Checker:
@@ -432,19 +132,24 @@ class Checker:
             self.fail(next(iter(self.pending_news.values())), "new(...) requires a known class type")
 
     def require(self, node, want, got):
+        got = self.check_argument(node, want, got)
+        if node.kind == "expr" and want != got and (want in CONVERSIONS or isinstance(want, (Product, Applied))):
+            self.vm.checked.coercions[id(node)] = want
+
+    def check_argument(self, node, want, got):
+        """Check compatibility. A callback parameter has no argument expression here."""
         if isinstance(got, PendingNew):
             got = self.contextual_new(got.node, want, got.args)
 
         if want == "nat" and got == "int":
             raw = list(node.words())
             if len(raw) == 1 and raw[0].isdigit():
-                return
+                return got
         if has_callback(want) and has_callback(got):
             self.check_callback_types(node, want, got)
         if not self.fits(want, got):
             self.fail(node, f"expected {want}, got {got}")
-        if node.kind == "expr" and want != got and (want in CONVERSIONS or isinstance(want, (Product, Applied))):
-            self.vm.coercions[id(node)] = want
+        return got
 
     def check_callback_types(self, node, want, got):
         # Validate the constraint before a type annotation hides an open input.
@@ -518,6 +223,15 @@ class Checker:
             return Applied("array", item, length)
         if left in NUMERIC and right in NUMERIC and left != right:
             return result_type(left, right)
+        if isinstance(left, Product) and isinstance(right, Product):
+            # A positional literal supplies values, but no competing field names.
+            # Join fields separately: each arm may need a different numeric promotion.
+            if len(left.fields) != len(right.fields) or (
+                    any(left.labels) and any(right.labels) and left.labels != right.labels):
+                self.fail(node, f"incompatible branches: {left} and {right}")
+            labels = left.labels if any(left.labels) else right.labels
+            return Product(tuple(self.join(node, a, b) for a, b in zip(left.fields, right.fields)),
+                           labels if any(labels) else ())
         if isinstance(left, Signature) and isinstance(right, Signature):
             # A concrete arm constrains an open built-in in either order.
             left = self.resolve_builtins(node, left, right.inputs)
@@ -539,9 +253,6 @@ class Checker:
                 for a, b in zip(left.args, right.args)))
         if isinstance(common, Applied):
             return Applied(common.name, self.join(node, left.item, right.item))
-        if isinstance(common, Product):
-            return Product(tuple(self.join(node, a, b) for a, b in zip(left.fields, right.fields)),
-                           common.labels)
         return common
 
     def check_type_uses(self, node, scope=frozenset(), parent=None):
@@ -831,7 +542,7 @@ class Checker:
             keys = [node.parts[node.parts.index("=")-1]]
             if node.get("type"):
                 if isinstance(typ, Product):
-                    self.vm.tuple_types[id(node)] = typ
+                    self.vm.checked.tuple_types[id(node)] = typ
                 if isinstance(typ, Signature) and isinstance(got, Candidates):
                     got = self.select_value(expr, got, typ.inputs)
                 if isinstance(typ, Signature) and unwrap(expr).kind == "lambda":
@@ -914,7 +625,7 @@ class Checker:
                         env[key] = typ = Applied("array", typ.item, length)
                     if typ is None or has_callback(typ) or "?" in str(typ):
                         self.fail(state, "loop state requires a concrete data type")
-                    self.vm.loop_types[id(state)] = typ
+                    self.vm.checked.loop_types[id(state)] = typ
                 self.condition(loop, env)
                 body = loop.get("loopBody")
                 local = env.copy()
@@ -944,7 +655,7 @@ class Checker:
                 if isinstance(result, list):
                     result.append(typ)
                 else:
-                    self.require(stmt, result, typ)
+                    self.require(expr if expr is not None else stmt, result, typ)
                 returned = True
             elif expr := stmt.get("expr"):
                 value = self.infer(expr, env)
@@ -1241,7 +952,7 @@ class Checker:
         return sig.output
 
     def record_selection(self, node, fn):
-        self.remember(self.vm.selected, node, fn)
+        self.remember(self.vm.checked.selected, node, fn)
 
     def remember(self, table, node, fn):
         # A shared lambda body has one dispatch table, even when checked repeatedly.
@@ -1280,7 +991,7 @@ class Checker:
             self.type_arguments[id(node)] = mapping
             sig = substitute(sig, mapping)
         for want, got in zip(sig.inputs, inputs):
-            self.require(node, want, got)
+            self.check_argument(node, want, got)
         return self.resolve_builtins(node, sig, inputs)
 
     def composition(self, node, env, initial=None):
@@ -1392,7 +1103,7 @@ class Checker:
         expr, callback = args[0][1]
         sig = self.callback(expr, callback, (item,), env)
         self.callbacks[id(node)] = [(expr, sig)]
-        self.vm.native[id(node)] = key
+        self.vm.checked.native[id(node)] = key
         out = sig.output
         if out == "void":
             self.fail(expr, f"{key} cannot return void")
@@ -1482,24 +1193,13 @@ class Checker:
                 result = Applied(receiver.name, out.item)
             else:
                 result = Applied(receiver.name, out)
-        self.vm.native[id(node)] = key
+        self.vm.checked.native[id(node)] = key
         self.callbacks[id(node)] = [(expr, sig)]
         self.restricted_callbacks[id(node)] = (node, key)
         return result
 
     def standard_call(self, node, key, args):
-        inputs, out = {
-            "utcNow": ((), "DateTime"), "assert": (("bool",), "void"),
-            "assertEqual": ((None, None), "void"),
-            "gcd": (("int", "int"), "int"), "lcm": (("int", "int"), "int"),
-            "factorial": (("int",), "int"), "floor": ((None,), "int"),
-            "ceil": ((None,), "int"), "round": ((None,), "int"),
-            "print": ((None,), "void"), "readLine": ((), opt("String")), "readInt": ((), opt("int")),
-            "toIntOrNone": (("String",), opt("int")), "toRatOrNone": (("String",), opt("rat")),
-            "toString": ((None,), "String"), "average": ((None,), opt("rat")),
-            "toJson": ((None,), Nominal("Result", ("String", "String"))),
-            "parseJson": (("String",), Nominal("Result", ("Json", "String"))),
-        }[key]
+        inputs, out = SIGNATURES[key]
         self.native_call(node, key, args, inputs)
         if key == "assertEqual" and any(t == "void" for _, (_, t) in args):
             self.fail(node, "assertEqual needs two values")
@@ -1519,7 +1219,7 @@ class Checker:
 
     def aggregate_type(self, node, kind):
         # The identity for an empty sum or product has this numeric type too.
-        self.vm.aggregate_types[id(node)] = kind
+        self.vm.checked.aggregate_types[id(node)] = kind
         if kind in APPROX:
             self.overflow_checks.add(id(node))
         return kind
@@ -1530,7 +1230,7 @@ class Checker:
         for want, (_, (expr, got)) in zip(inputs, args):
             self.require(expr, want, got)
         self.calls[id(node)] = ("native." + name, args)
-        self.vm.native[id(node)] = name
+        self.vm.checked.native[id(node)] = name
 
     def call(self, node, key, args, env, receiver=None, explicit=()):
         self.calls[id(node)] = (key, args)
@@ -1539,112 +1239,11 @@ class Checker:
         partial = any(x is None for _, (x, _) in args)
         if receiver is None and self.owner and key in self.classes[self.owner].methods:
             receiver = env["this"]
-        if key in npm_bridge.for_vm(self.vm).calls and receiver is None:
-            if not self.vm.project or not self.vm.project.allowed(key, node.offset):
-                self.fail(node, "npm call requires an import in this file")
-            method = npm_bridge.for_vm(self.vm).calls[key]
-            if method.promise and id(node) not in self.await_sites:
-                self.fail(node, f"Promise result requires direct await: {method.signature()}")
-            params = method.parameters(len(args))
-            if params is None or partial or any(k for k, _ in args):
-                self.fail(node, f"expected positional arguments for {method.signature()}")
-            if params[0] != "array":
-                def concrete(kind):
-                    if isinstance(kind, npm_bridge.Record):
-                        return Product(tuple(concrete(t) for _, t in kind.fields),
-                                       tuple(name for name, _ in kind.fields))
-                    return Applied("array", "String") if kind == "Array<String>" else kind
-                callbacks = []
-                for kind, (_, (expr, typ)) in zip(params, args):
-                    if isinstance(kind, npm_bridge.Callback):
-                        sig = self.callback(expr, typ, (kind.argument,), env)
-                        self.require(expr, kind.result, sig.output)
-                        callbacks.append((expr, sig))
-                    else:
-                        self.require(expr, concrete(kind), typ)
-                if callbacks:
-                    self.callbacks[id(node)] = callbacks
-                result = concrete(method.result)
-                return Applied("NpmPromise", result) if method.promise else result
-            item = None
-            for kind, (_, (expr, typ)) in zip(params, args):
-                if kind == "index?":
-                    self.require(expr, "int", typ)
-                    continue
-                if (not isinstance(typ, Applied) or typ.name != "array" or
-                        (typ.item not in ("int", "String", "bool") and typ.item not in self.generic)):
-                    self.fail(expr, f"{key} requires Array<int>, Array<String> or Array<bool>")
-                if item is not None and item != typ.item:
-                    self.fail(expr, f"{key} requires arrays of the same element type")
-                item = typ.item
-            if method.result == "option":
-                return Nominal("Option", (item,))
-            return Applied("array", item)
-        if key in FILES and receiver is None:
-            self.native_call(node, key, args, ("String",) if key == "readText" else ("String", "String"))
-            return Nominal("Result", ("String" if key == "readText" else "int", "String"))
-        if receiver is None and key in lib.FUNCTIONS and key not in self.vm.functions:
-            if key in ("generate", "unfold", "memoize"):
-                return self.deferred_call(node, key, args, env, None)
-            return self.standard_call(node, key, args)
-        if isinstance(receiver, Applied) and receiver.name in ("Stream", "Sequence"):
-            if key in ("map", "filter", "flatMap", "takeWhile"):
-                return self.deferred_call(node, key, args, env, receiver)
-            if receiver.name == "Stream" and key == "toArray":
-                self.fail(node, "use take(n) before collecting an unbounded Stream")
-            if key in ("take", "drop") and not (len(args) == 1 and args[0][1][0]
-                    and "".join(args[0][1][0].words()).isdigit()):
-                self.domain_checks.add(id(node))
-            if key in ("first", "toArray"):
-                self.lazy_forces.add(id(node))
-        if isinstance(receiver, Nominal) and receiver.name in ("Option", "Result") and key in lib.CASE_CALLS:
-            return self.case_method(node, key, receiver, args, env)
-        if receiver == "Random" and key in lib.RANDOM:
-            return self.random_call(node, key, args, True)
-        if isinstance(receiver, Applied) and receiver.name == "array":
-            if key == "zip":
-                other = args[0][1][1] if args else None
-                if (not isinstance(other, Applied) or other.name != "array" or
-                        other.item is None or receiver.item is None):
-                    self.fail(node, "zip requires two typed arrays")
-                self.native_call(node, key, args, (other,))
-                n = None if None in (receiver.length, other.length) else min(receiver.length, other.length)
-                return Applied("array", Product((receiver.item, other.item)), n)
-            if key in ("chunked", "windowed") and receiver.item is not None:
-                count = 2 if key == "windowed" and len(args) == 2 else 1
-                self.native_call(node, key, args, ("int",) * count)
-                self.domain_checks.add(id(node))
-                return Applied("array", Applied("array", receiver.item))
-        method = native_methods(receiver).get(key)
-        if method:
-            self.native_call(node, key, args, method[0])
-            if isinstance(receiver, Applied) and receiver.name == "range":
-                if key == "step":
-                    raw = "".join(args[0][1][0].words())
-                    if not raw.isdigit() or not raw.strip("0"):
-                        self.domain_checks.add(id(node))
-                if key == "toArray":
-                    self.overflow_checks.add(id(node))
-                return method[1]
-            if key in ("sum", "product"):
-                return self.aggregate_type(node, method[1])
-            if isinstance(receiver, Applied) and key in ("updated", "updatedAll", "append", "prepend", "concat"):
-                if receiver.item is None:
-                    self.fail(node, f"{key} needs a known array element type")
-                result = method[1]
-                incoming = args[-1][1][1]
-                if key == "concat":
-                    if isinstance(incoming, Applied) and receiver.length is not None and incoming.length is not None:
-                        result = Applied("array", receiver.item, receiver.length + incoming.length)
-                else:
-                    incoming = Applied("array", incoming)
-                return callable_origins(result, incoming, merge=True) if has_callback(receiver) else result
-            if key in ("put", "add") and has_callback(receiver):
-                incoming = Nominal(receiver.name, tuple(pair[1] for _, pair in args))
-                return callable_origins(receiver, incoming, merge=True)
-            if key == "union" and has_callback(receiver):
-                return callable_origins(receiver, args[0][1][1], merge=True)
-            return method[1]
+        if receiver is None and key in npm_bridge.for_vm(self.vm).calls:
+            return npm_call(self, node, key, args, env, partial)
+        standard = library_call(self, node, key, args, env, receiver)
+        if standard is not NotImplemented:
+            return standard
         outer = {}
         if base(receiver) in self.classes and key in self.classes[base(receiver)].methods:
             self.vm.offset = node.offset
@@ -1707,49 +1306,7 @@ class Checker:
                 self.fail(node, f"{key} requires one argument")
             self.require(node, typename(self.vm.aliases[key].get("type")), args[0][1][1])
             return None if partial else key
-        elif receiver is None and key == "fetchText":
-            if len(args) != 1 or args[0][0] not in (None, "url"):
-                self.fail(node, "fetchText requires a String URL")
-            self.require(node, "String", args[0][1][1])
-            return Applied("Task", "String") if not partial else None
-        elif receiver is None and key in MATH_CALLS and key not in self.vm.functions:
-            count = 3 if key == "approxEqual" else 1
-            if (len(args) != count or partial or any(k for k, _ in args[:2])
-                    or (count == 3 and args[2][0] not in (None, "tolerance"))):
-                self.fail(node, f"{key} expects {count} numeric arguments")
-            for _, (expr, got) in args:
-                self.numeric(expr, got)
-            if key in ("sqrt", "approxEqual"):
-                check = args[-1][1][0]
-                if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:r|f|f32|f64)?", "".join(check.words())):
-                    self.domain_checks.add(id(node))
-            elif key in ("f32", "f64") and args[0][1][1] != key:
-                self.overflow_checks.add(id(node))
-            return {"sqrt": "real", "approxEqual": "bool"}.get(key, key)
-        elif receiver is None and key in ("min", "max"):
-            if not args:
-                self.fail(node, f"{key} requires arguments")
-            if len(args) == 1:
-                item = self.element(node, args[0][1][1])
-                if item != "String":
-                    self.numeric(node, item)
-                return item
-            result = args[0][1][1]
-            for _, (expr, typ) in args:
-                if expr:
-                    if typ != "String":
-                        self.numeric(expr, typ)
-                    result = self.join(node, result, typ)
-            return None if partial else result
-        elif receiver is None and key in ("println", "abs", "int"):
-            if len(args) != 1:
-                self.fail(node, f"{key} requires one argument")
-            typ = args[0][1][1]
-            result = self.builtin_result(node, key, typ)
-            if partial:
-                return Signature((None,), result, Node("builtin", [key], node.offset))
-            if key == "int" and self.int_source(typ) == "String":
-                self.domain_checks.add(id(node))
+        elif receiver is None and (result := primitive_call(self, node, key, args, partial)) is not NotImplemented:
             return result
         elif receiver is None and key in self.vm.functions:
             fn = self.vm.functions[key]
@@ -1897,7 +1454,7 @@ class Checker:
                                          fallback if primary is None else primary)
                         elif key == "Random" and direct and label in lib.RANDOM:
                             value = self.random_call(args_node, label, args, False)
-                            self.vm.native[id(member)] = label
+                            self.vm.checked.native[id(member)] = label
                         elif key == "String" and label == "format":
                             if not args or any(k or x is None for k, (x, _) in args):
                                 self.fail(args_node, "String.format requires a template and positional arguments")
@@ -1908,8 +1465,8 @@ class Checker:
                             value = "String"
                         elif value is not None:
                             value = self.call(args_node, label, args, env, value)
-                            if id(args_node) in self.vm.native:
-                                self.vm.native[id(member)] = label
+                            if id(args_node) in self.vm.checked.native:
+                                self.vm.checked.native[id(member)] = label
                             method = self.vm.objects.selected_methods.get(id(args_node))
                             if method and tuple(atom.words()) == ("super",) and self.vm.objects.is_abstract(method):
                                 self.fail(member, f"cannot call abstract method {label}")
@@ -1985,7 +1542,7 @@ class Checker:
         # Branches and collection literals can join values of different numeric types.
         if term.kind in ("conditional", "matchExpr", "array", "postfix", "genericCall"):
             if typ in CONVERSIONS or isinstance(typ, (Product, Applied)):
-                self.vm.coercions[id(node)] = typ
+                self.vm.checked.coercions[id(node)] = typ
         return typ
 
     def infer_value(self, node, env, expected=None):
@@ -2163,10 +1720,10 @@ class Checker:
                             if any(rank(self, fn, args, (), {}) is not None for fn in self.vm.groups[key]):
                                 self.fail(right, f"ambiguous member and free {key}")
                         left = self.call(right, key, args[1:], env, left)
-                        self.vm.operators[id(right)] = key
+                        self.vm.checked.operators[id(right)] = key
                     elif key in self.vm.groups:
                         left = self.overloaded(right, key, args, env)
-                        self.vm.operators[id(right)] = self.vm.selected[id(right)]
+                        self.vm.checked.operators[id(right)] = self.vm.checked.selected[id(right)]
                     else:
                         self.fail(right, f"no matching {key}")
                     self.step_types[id(right)] = left
@@ -2209,7 +1766,7 @@ def mark_tail_calls(checker, root):
     def tail(node):
         if node is None:
             return
-        if id(node) in vm.coercions and vm.coercions[id(node)] != checker.expr_types.get(id(node)):
+        if id(node) in vm.checked.coercions and vm.checked.coercions[id(node)] != checker.expr_types.get(id(node)):
             return
         if node.kind == "conditional" and len(node.parts) > 1:
             for branch in node.all("expr"):
@@ -2243,4 +1800,4 @@ def mark_tail_calls(checker, root):
                         sites.add(id(site))
         if required and (not sites or direct != sites):
             checker.fail(fn, "tailrec requires direct tail calls without pending work")
-        vm.tail_sites.update(dict.fromkeys(sites, fn))
+        vm.checked.tail_sites.update(dict.fromkeys(sites, fn))

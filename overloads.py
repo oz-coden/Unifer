@@ -1,8 +1,8 @@
 """Static selection of overloads. Effects and return types do not break ties."""
 from collections import defaultdict
 
-from objects import Unsupported
-from typecheck import Applied, Product, collection_type, Nominal, PendingNew, StaticError, base, signature, substitute, typename
+from diagnostics import Unsupported
+from type_model import Applied, Product, collection_type, Nominal, PendingNew, StaticError, base, signature, substitute, typename
 
 
 def inputs(fn):

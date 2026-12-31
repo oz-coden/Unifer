@@ -5,7 +5,8 @@ import os
 import stat
 import sys
 
-from objects import Fault, Instance, Unsupported
+from diagnostics import Fault, Unsupported
+from objects import Instance
 
 FILES = {"readText": "FileRead", "writeText": "FileWrite"}
 LIMIT = 4 * 1024 * 1024
@@ -109,6 +110,11 @@ def underlying(value):
 class TupleValue:
     items: tuple
     labels: tuple = ()
+
+    def __post_init__(self):
+        # Typed positional tuples and literals have the same equality and hash.
+        if self.labels and not any(self.labels):
+            self.labels = ()
 
 
 @dataclass(frozen=True)
