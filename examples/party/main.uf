@@ -1,0 +1,16 @@
+import "lib/player.uf";
+import "lib/party.uf";
+
+void main() {
+    auto teams = [[new Player("Knight", 80), new Player("Mage", 25)],
+                  [new Player("Archer", 40), new Player("Healer", 90)]];
+    auto party = teams.flatMap(team => team);
+    println(injuredCount(party)); 2
+    println(party.any(p => p.hp == 0)); false
+    println(party.all(p => p.hp > 0)); true
+    auto target = match (firstInjured(party)) {
+        Some(p) => p.name,
+        None => "Nobody"
+    };
+    println(target); Mage
+}

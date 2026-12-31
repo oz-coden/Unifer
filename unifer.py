@@ -8,6 +8,7 @@ from fractions import Fraction
 from functools import cache
 from pathlib import Path
 
+from modules import Project, ModuleError, SYNTAX
 from grammar.parser import Node, check, location
 
 from typecheck import ARRAY_OPS, Checker, Product, StaticError, typename
@@ -202,6 +203,7 @@ class Machine:
         self.globals, self.functions, self.aliases = {}, {}, {}
         self.enums, self.tags = {}, {}
         self.offset = 0
+        self.project = None
         self.constant = False
         self.tuple_types = {}
         self.constants = {}
@@ -211,6 +213,8 @@ class Machine:
 
     def resolve(self, root, entry=None, *, interactive=False):
         """Resolve declarations and check a fresh program without evaluating it."""
+        if self.project:
+            self.project.validate(root, self)
         # Identical local declarations from standalone examples need no second copy.
         local = {tuple(d.words()) for d in root.parts if d.get("enumDecl")}
         root.parts[:0] = [d for d in core_declarations() if tuple(d.words()) not in local]
@@ -244,7 +248,7 @@ class Machine:
         for name in self.objects.decls:
             self.objects.layout(name)
         self.objects.check_permits(interactive)
-        checker = Checker(self)
+        checker = getattr(self, "checker_class", Checker)(self)
         checker.run(root)
         return checker
 
@@ -259,6 +263,13 @@ class Machine:
         if "Network" in effects and self.fetch_text is None:
             self.offset = offset
             raise Unsupported("Network host unavailable: supply --responses FILE or --allow-url URL")
+
+    @classmethod
+    def from_file(cls, path, debug=False, fetch_text=None, buffers=None):
+        project = Project(path, buffers)
+        vm = cls(project.source, debug, fetch_text=fetch_text)
+        vm.project = project
+        return vm
 
     def run(self, check_only=False):
         root = check(self.source, tree=True)
@@ -348,13 +359,30 @@ class Machine:
                 acc = self.call(callback, [(None, acc), (None, item)])
             return acc
         result = []
+        count = 0
         for item in items:
             value = self.call(callback, [(None, item)])
             if name == "map":
                 result.append(value)
+            elif name == "flatMap":
+                result.extend(value)
+            elif name == "all":
+                if not boolean(value):
+                    return False
             elif boolean(value):
-                result.append(item)
-        return result
+                if name == "any":
+                    return True
+                if name == "find":
+                    return Case("Option", "Some", (item,))
+                if name == "count":
+                    count += 1
+                else:
+                    result.append(item)
+        if name == "find":
+            return Case("Option", "None", ())
+        if name in ("any", "all"):
+            return name == "all"
+        return count if name == "count" else result
 
     def call(self, fn, args, site=None):
         if isinstance(fn, Function) and id(site) in self.selected:
@@ -767,17 +795,25 @@ if __name__ == "__main__":
         from repl import interact
         sys.exit(interact(Machine, display, args.debug, host))
     try:
-        machine = Machine(args.file.read_text(encoding="utf-8"), args.debug, fetch_text=host)
+        machine = Machine.from_file(args.file, args.debug, fetch_text=host)
         machine.run(args.check or args.effects)
         if args.effects:
             for name, effects in machine.effects.items():
                 print(name, "{" + ", ".join(effects) + "}")
-    except (OSError, SyntaxError, UnicodeError) as exc:
+    except ModuleError as exc:
+        sys.exit(str(exc))
+    except SyntaxError as exc:
+        match = SYNTAX.match(str(exc))
+        if match:
+            at = sum(len(x)+1 for x in machine.source.split('\n')[:int(match[1])-1]) + int(match[2])-1
+            sys.exit(f"{machine.project.describe(at)}: {match[3]}")
+        sys.exit(f"{args.file}: {exc}")
+    except (OSError, UnicodeError) as exc:
         sys.exit(f"{args.file}: {exc}")
     except StaticError as exc:
-        sys.exit(f"{args.file}:{location(machine.source, machine.offset)}: type error: {exc}")
+        sys.exit(f"{machine.project.describe(machine.offset)}: type error: {exc}")
     except Unsupported as exc:
-        sys.exit(f"{args.file}:{location(machine.source, machine.offset)}: unsupported or invalid: {exc}")
+        sys.exit(f"{machine.project.describe(machine.offset)}: unsupported or invalid: {exc}")
     except (Fault, ArithmeticError, ValueError, TypeError, LookupError,
             AttributeError, StopIteration, RecursionError) as exc:
-        sys.exit(f"{args.file}:{location(machine.source, machine.offset)}: {exc}")
+        sys.exit(f"{machine.project.describe(machine.offset)}: {exc}")

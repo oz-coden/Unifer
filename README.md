@@ -6,6 +6,10 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。外部パッケージは不要です。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 複数ファイルで試す
+
+`python3 unifer.py examples/party/main.uf` で、別ファイルのクラスと関数を読み込む例を実行できます。[import の規則と配列検索](docs/modules.md)を参照してください。
+
 ## 対話モードで試す
 
 `python3 unifer.py` または `python3 unifer.py --repl` で起動します。Windows では `py unifer.py` を使えます。main は不要です。
@@ -144,6 +148,11 @@ void main() {
 |---|---|---|
 | `xs.map(f)` | `map(xs, f)` | 各要素に f を適用した同じ長さの配列 |
 | `xs.filter(p)` | `filter(xs, p)` | p が true を返す要素を元の順に並べた配列 |
+| `xs.any(p)` | `any(xs, p)` | いずれかが条件を満たすか |
+| `xs.all(p)` | `all(xs, p)` | すべてが条件を満たすか |
+| `xs.count(p)` | `count(xs, p)` | 条件を満たす要素数 |
+| `xs.find(p)` | `find(xs, p)` | 最初の一致を表す Some または None |
+| `xs.flatMap(f)` | `flatMap(xs, f)` | f が返す配列を順に連結した配列 |
 | `xs.fold(seed, f)` | `fold(xs, seed, f)` | 左から f に累積値と要素を渡した最終値。空なら seed |
 
 `f >> g` は単項関数を左から合成します。合成した関数を呼び出した時点で f、g の順に本体を実行します。各段の効果は呼び出し側に伝播します。整数同士の `>>` と `<<` はシフトで、負のシフト量は DomainError です。
@@ -340,4 +349,4 @@ Python 3.10 以上で `python3 tests/check_grammar.py` を実行すると、[EBN
 | [delivery.uf](examples/delivery.uf) | データ付き列挙型と網羅的な分岐 |
 | [tasks.uf](examples/tasks.uf) | 非同期処理とホストの提供能力 |
 
-各ファイルは独立したプログラムです。標準ライブラリの名前や非同期構文には暫定表記を含みます。
+examples 直下の各 .uf は独立したプログラムです。標準ライブラリの名前や非同期構文には暫定表記を含みます。

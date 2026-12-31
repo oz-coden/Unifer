@@ -1,0 +1,6 @@
+import "player.uf";
+
+private bool wounded(Player p) = p.hp < 50;
+
+public int injuredCount(Array<Player> team) = team.count(wounded);
+public Option<Player> firstInjured(Array<Player> team) = team.find(wounded);

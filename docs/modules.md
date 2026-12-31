@@ -1,0 +1,44 @@
+# ファイル分割と配列の検索
+
+[実行例](../examples/party/main.uf) は Player 型とパーティーの判定処理を別ファイルに置いています。リポジトリ直下で次のコマンドを実行します。
+
+```sh
+python3 unifer.py --check examples/party/main.uf
+python3 unifer.py --effects examples/party/main.uf
+python3 unifer.py examples/party/main.uf
+```
+
+実行結果は順に 2、false、true、Mage です。HP が 50 未満のメンバーは 2 人で、最初に見つかるのは Mage です。
+
+## 読み込み規則
+
+```unifer
+import "lib/player.uf";
+import "lib/party.uf";
+```
+
+ファイル先頭に 1 行 1 件ずつ書きます。空行とコメント行を挟めます。パスは各ファイルからの相対指定で、同じディレクトリかその配下の .uf を指します。区切りは / です。絶対パス、親への移動、外部に出るシンボリックリンクは使えません。ファイルローダーが構文解析の前に処理するため、REPL では使えません。
+
+依存先を先に読み、同一の解決済みパスは一度だけ処理します。循環はエラーです。試作版の上限は深さ 64、合計 256 ファイル、合計 4,194,304 文字です。
+
+起点と推移的な依存先を合わせて一つのモジュールとして検査します。全体で名前空間を共有するため、別ファイル同士の同名宣言は非公開でも衝突します。別名や修飾名は使えません。main を宣言できるのは起点だけです。単体でも検査できるよう、各ファイルが使う定義を直接 import することを推奨します。
+
+| トップレベルの指定 | 参照できる範囲 |
+|---|---|
+| private | 宣言と同じファイル |
+| package | 宣言と同じディレクトリ |
+| internal | モジュール内 |
+| public または省略 | モジュール内。外部モジュールとの連携は未実装 |
+
+## 配列操作
+
+```unifer
+auto xs = [[1, 2], [3, 4]].flatMap(row => row);
+auto first = xs.find(x => x > 2);
+auto value = match (first) {
+    Some(x) => x,
+    None => 0
+};
+```
+
+flatMap は各コールバックが返す配列を順に 1 段だけ連結します。find は最初の一致を Option に包みます。any、all、find は結果が決まった時点で探索を終えます。count は条件を満たす要素を最後まで数えます。これらの判定には bool が必要です。空配列では順に any は false、all は true、find は None、count は 0 です。コールバックが持つ効果は呼び出し側の解析にも使われます。

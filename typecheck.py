@@ -9,7 +9,7 @@ from grammar.parser import Node
 from objects import Unsupported
 
 NUMERIC = {"nat", "int", "rat"}
-ARRAY_OPS = ("map", "filter", "fold")
+ARRAY_OPS = ("map", "filter", "fold", "any", "all", "count", "find", "flatMap")
 
 
 class StaticError(Unsupported):
@@ -169,6 +169,18 @@ class Checker:
     def fail(self, node, message):
         self.vm.offset = node.offset
         raise StaticError(message)
+
+    def accessible(self, node, key):
+        if self.vm.project:
+            self.vm.offset = node.offset
+            self.vm.project.require(key, node.offset)
+
+    def package_access(self, node, owner, mode):
+        project = self.vm.project
+        if project and mode == "package":
+            path = project.origin(self.vm.objects.decls[owner].offset)[0]
+            if path.parent != project.origin(node.offset)[0].parent:
+                self.fail(node, f"package member of {owner}")
 
     def instance(self, name, mapping):
         keys = self.variables.get(name, ())
@@ -556,6 +568,7 @@ class Checker:
         if key not in fields:
             self.fail(node, f"unknown field {receiver}.{key}")
         owner, visibility = fields[key]
+        self.package_access(node, owner, visibility)
         self.vm.objects.visible(owner, visibility, self.owner)
         return substitute(self.fields[owner, key], self.owner_bindings(receiver, owner))
 
@@ -664,6 +677,7 @@ class Checker:
         return self.construct_args(node, name, args, explicit)
 
     def construct_args(self, node, name, args, explicit):
+        self.accessible(node, name)
         decl = self.vm.objects.decls.get(name)
         if not decl:
             self.fail(node, f"unknown class {name}")
@@ -919,15 +933,24 @@ class Checker:
         self.callbacks[id(node)] = [(expr, sig)]
         if sig.output == "void":
             self.fail(expr, f"{key} callback cannot return void")
-        if key == "filter":
+        if key == "flatMap":
+            if not isinstance(sig.output, Applied) or sig.output.name != "array":
+                self.fail(expr, "flatMap callback must return an array")
+            return Applied("array", sig.output.item)
+        if key in ("filter", "any", "all", "count", "find"):
             self.require(expr, "bool", sig.output)
-            return Applied("array", seq.item)
+            if key == "find":
+                return Nominal("Option", (seq.item,))
+            if key == "filter":
+                return Applied("array", seq.item)
+            return "int" if key == "count" else "bool"
         if key == "fold":
             self.require(expr, inputs[0], sig.output)
             return inputs[0]
         return Applied("array", sig.output, seq.length)
 
     def overloaded(self, node, key, args, env, explicit=()):
+        self.accessible(node, key)
         from overloads import choose
         if self.pending_lambda and any(expr is not None and t is None for _, (expr, t) in args):
             self.calls[id(node)] = (None, args)
@@ -965,6 +988,9 @@ class Checker:
                 if selected is None:
                     self.fail(node, f"ambiguous method {key}")
             owner, fn = self.vm.objects.resolve_method(base(receiver), key, self.owner, selected)
+            for origin, visibility, method in group.values():
+                if method is fn:
+                    self.package_access(node, origin, visibility)
             self.remember(self.vm.objects.selected_methods, node, fn)
             outer = self.owner_bindings(receiver, owner)
         elif len(self.vm.groups.get(key, ())) > 1:
@@ -1034,6 +1060,7 @@ class Checker:
                 args = [(None, (node, receiver))] + args
             return self.array_call(node, key, args, env)
         elif receiver is not None and key in self.vm.functions:
+            self.accessible(node, key)
             fn = self.vm.functions[key]
             args = [(None, (node, receiver))] + args
         else:
@@ -1081,6 +1108,8 @@ class Checker:
                         if update == ")":
                             break
                         if isinstance(update, Node):
+                            if hasattr(self, "observe_member"):
+                                self.observe_member(update, value)
                             typ = self.field(update, value, update.parts[0])
                             expr = update.get("expr")
                             self.require(expr, typ, self.infer(expr, env, typ))
@@ -1088,6 +1117,8 @@ class Checker:
                     if member.get("genericCall"):
                         self.fail(member, "explicit type arguments require a free function call")
                     label = member.parts[0]
+                    if hasattr(self, "observe_member"):
+                        self.observe_member(member, value)
                     if isinstance(value, Product) and label in value.labels:
                         value = value.fields[value.labels.index(label)]
                     elif base(value) in self.classes and label in self.classes[base(value)].fields:
@@ -1098,6 +1129,9 @@ class Checker:
                             if base(value) in self.classes and label in self.classes[base(value)].methods:
                                 self.vm.offset = member.offset
                                 _, fn = self.vm.objects.resolve_method(base(value), label, self.owner)
+                                for origin, visibility, method in self.classes[base(value)].methods[label].values():
+                                    if method is fn:
+                                        self.package_access(member, origin, visibility)
                                 self.remember(self.vm.objects.selected_methods, member, fn)
                             if isinstance(value, Product):
                                 self.fail(member, f"unknown tuple label {label}")
@@ -1186,6 +1220,7 @@ class Checker:
         k, p = node.kind, node.parts
         if k == "genericCall":
             key = p[0]
+            self.accessible(node, key)
             if key not in self.vm.tags and (key not in self.vm.functions or key in env):
                 self.fail(node, "expected a generic function: " + key)
             types = tuple(typename(t.get("type")) if t.get("type") else None
@@ -1200,6 +1235,8 @@ class Checker:
             return self.call(node, key, args, env, explicit=types)
         if k == "nameUse":
             key = p[0]
+            if key not in env or key in self.globals:
+                self.accessible(node, key)
             if key in env:
                 return env[key]
             if key in self.vm.functions:
