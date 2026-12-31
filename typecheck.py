@@ -9,6 +9,7 @@ from grammar.parser import Node
 from objects import Fault, Unsupported
 from valueops import FILES
 import npm_bridge
+import library_ops as lib
 from numeric import APPROX, CONVERSIONS, EXACT, NUMERIC, literal, literal_type, result_type
 
 MATH_CALLS = (*CONVERSIONS, "sqrt", "approxEqual")
@@ -204,16 +205,39 @@ def collection_type(name, args, explicit):
     return Nominal(name, explicit)
 
 
+def opt(item):
+    return Nominal("Option", (item,))
+
+
 def native_methods(typ):
+    methods = value_methods(typ)
+    if (typ in NUMERIC or typ in ("bool", "String", "Json") or isinstance(typ, (Applied, Product))
+            or isinstance(typ, Nominal) and typ.name in ("Map", "Set", "Option", "Result")):
+        methods["toString"] = ((), "String")
+    return methods
+
+
+def value_methods(typ):
     """Method signatures shared by static checking and editor completion."""
     text = "String"
     strings = Applied("array", text)
+    if typ == "Json":
+        return {"get": (("String",), opt("Json")), "at": (("int",), opt("Json")),
+                "asBool": ((), opt("bool")), "asInt": ((), opt("int")), "asRat": ((), opt("rat")),
+                "asArray": ((), opt(Applied("array", "Json"))), "asString": ((), opt("String")),
+                "isNull": ((), "bool")}
+    if typ == "Random":
+        return {"nextInt": (("int", "int"), Product(("int", "Random")))}
+    if isinstance(typ, Nominal) and typ.name in ("Option", "Result"):
+        names = ("isSome", "isNone") if typ.name == "Option" else ("isOk", "isErr")
+        return {name: ((), "bool") for name in names}
     if typ == Applied("range", "int"):
         return {"length": ((), "int"), "size": ((), "int"), "isEmpty": ((), "bool"),
                 "contains": (("int",), "bool"), "step": (("int",), typ),
                 "reversed": ((), typ), "toArray": ((), Applied("array", "int")), "sum": ((), "int")}
     if typ == text:
-        return {"length": ((), "int"), "isEmpty": ((), "bool"), "trim": ((), text),
+        return {"toIntOrNone": ((), opt("int")), "toRatOrNone": ((), opt("rat")),
+                "length": ((), "int"), "isEmpty": ((), "bool"), "trim": ((), text),
                 "upper": ((), text), "lower": ((), text), "lines": ((), strings),
                 "chars": ((), strings), "contains": ((text,), "bool"),
                 "startsWith": ((text,), "bool"), "endsWith": ((text,), "bool"),
@@ -234,11 +258,17 @@ def native_methods(typ):
             "updatedAll": ((Applied("array", "int"), item), typ),
         }
         if item is not None:
+            methods.update(get=(("int",), opt(item)), first=((), opt(item)), last=((), opt(item)),
+                           chunked=(("int",), Applied("array", seq)), windowed=(("int",), Applied("array", seq)))
+            if isinstance(item, Product) and len(item.fields) == 2:
+                methods["unzip"] = ((), Product(tuple(Applied("array", t, typ.length) for t in item.fields)))
+            if item in NUMERIC:
+                methods["average"] = ((), opt(result_type(item, "rat")))
             methods.update(unique=((), seq), frequencies=((), Nominal("Map", (item, "int"))))
         if item in NUMERIC or item == text:
-            opt = Nominal("Option", (item,))
+            optional = opt(item)
             methods.update(sorted=((), typ), sortedDescending=((), typ),
-                           minOrNone=((), opt), maxOrNone=((), opt))
+                           minOrNone=((), optional), maxOrNone=((), optional))
         if item in NUMERIC:
             total = result_type(item, item)
             methods.update(sum=((), total), product=((), total))
@@ -499,7 +529,7 @@ class Checker:
                         self.fail(node, f"unsupported type argument to {name}")
                     if (isinstance(typ, str) and typ not in self.variables and typ not in scope
                             and typ not in self.vm.aliases and typ not in NUMERIC
-                            and typ not in ("String", "bool", "Failure", "Self")):
+                            and typ not in ("String", "bool", "Failure", "Self", "Json", "Random")):
                         self.fail(arg, f"unknown type argument {typ}")
             elif name in ("Array", "Task", "Running"):
                 if not args:
@@ -510,7 +540,7 @@ class Checker:
                     self.fail(node, "Comparable requires a type argument")
             elif args:
                 self.fail(node, f"unknown generic type {name}")
-            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure", "Range"}:
+            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure", "Range", "Json", "Random"}:
                 self.fail(node, f"unknown type {name}")
         for part in node.parts:
             if isinstance(part, Node):
@@ -523,7 +553,7 @@ class Checker:
                 name = d.parts[1]
                 params = d.get("typeParams")
                 keys = tuple(params.parts[1:-1:2]) if params else ()
-                if name == "Range" or name in self.variables or len(keys) != len(set(keys)):
+                if name in ("Range", "Random", "Json") or name in self.variables or len(keys) != len(set(keys)):
                     self.fail(d, f"duplicate type or type parameter in {name}")
                 self.variables[name] = keys
             for v in d.all("variant"):
@@ -908,7 +938,7 @@ class Checker:
 
     def contextual_new(self, node, expected, args):
         name = base(expected)
-        if name not in self.classes and name not in ("Map", "Set"):
+        if name not in self.classes and name not in ("Map", "Set", "Random"):
             self.fail(node, "new(...) requires a known class type")
         names = self.vm.objects.creation_names
         if names.get(id(node), name) != name:
@@ -920,6 +950,9 @@ class Checker:
 
     def construct_args(self, node, name, args, explicit):
         self.accessible(node, name)
+        if name == "Random":
+            self.native_call(node, name, args, ("int",))
+            return "Random"
         if name in ("Map", "Set"):
             if named := node.get("namedType"):
                 explicit = tuple(typename(t.get("type")) for t in named.all("typeArg"))
@@ -1261,6 +1294,85 @@ class Checker:
         self.record_selection(node, fn)
         return self.specialize(node, fn, args, env, explicit)
 
+    def case_method(self, node, key, receiver, args, env):
+        is_result = receiver.name == "Result"
+        if key == "mapError" and not is_result:
+            self.fail(node, "mapError requires Result")
+        arity = 2 if is_result and key == "filter" else 1
+        if len(args) != arity or any(label or not e for label, (e, _) in args):
+            self.fail(node, f"{key} expects {arity} positional arguments")
+        primary = receiver.args[0]
+        error = receiver.args[1] if is_result else None
+        item = error if key == "mapError" else primary
+        expr, callback = args[0][1]
+        sig = self.callback(expr, callback, (item,), env)
+        self.callbacks[id(node)] = [(expr, sig)]
+        self.vm.native[id(node)] = key
+        out = sig.output
+        if out == "void":
+            self.fail(expr, f"{key} cannot return void")
+        if key == "filter":
+            self.require(expr, "bool", out)
+            if is_result:
+                other, got = args[1][1]
+                self.require(other, error, got)
+                error = got if error is None else callable_origins(error, got, merge=True)
+                return Nominal("Result", (primary, error))
+            return receiver
+        if key == "mapError":
+            return Nominal("Result", (primary, out))
+        if key == "flatMap":
+            if not isinstance(out, Nominal) or out.name != receiver.name:
+                self.fail(expr, f"flatMap requires a {receiver.name} result")
+            if is_result:
+                got = out.args[1]
+                if not self.fits(got, error) or not self.fits(error, got):
+                    self.fail(expr, "flatMap error types must match")
+                error = got if error is None else callable_origins(error, got, merge=True)
+            out = out.args[0]
+        return Nominal("Result", (out, error)) if is_result else opt(out)
+
+    def random_call(self, node, name, args, seeded):
+        if name == "nextInt":
+            self.native_call(node, name, args, ("int", "int"))
+            self.domain_checks.add(id(node))
+            out = "int"
+        else:
+            seq = args[0][1][1] if args else None
+            if not isinstance(seq, Applied) or seq.name != "array" or seq.item is None:
+                self.fail(node, f"{name} needs a typed array")
+            self.native_call(node, name, args, (seq,))
+            out = opt(seq.item) if name == "choice" else seq
+        if not seeded:
+            self.calls[id(node)] = ("native.Random." + name, args)
+        return Product((out, "Random")) if seeded else out
+
+    def standard_call(self, node, key, args):
+        inputs, out = {
+            "gcd": (("int", "int"), "int"), "lcm": (("int", "int"), "int"),
+            "factorial": (("int",), "int"), "floor": ((None,), "int"),
+            "ceil": ((None,), "int"), "round": ((None,), "int"),
+            "print": ((None,), "void"), "readLine": ((), opt("String")), "readInt": ((), opt("int")),
+            "toIntOrNone": (("String",), opt("int")), "toRatOrNone": (("String",), opt("rat")),
+            "toString": ((None,), "String"), "average": ((None,), opt("rat")),
+            "toJson": ((None,), Nominal("Result", ("String", "String"))),
+            "parseJson": (("String",), Nominal("Result", ("Json", "String"))),
+        }[key]
+        self.native_call(node, key, args, inputs)
+        if inputs == (None,):
+            expr, got = args[0][1]
+            if got == "void":
+                self.fail(expr, f"{key} needs a value")
+            if key in ("floor", "ceil", "round"):
+                self.numeric(expr, got)
+            if key == "average":
+                if not (isinstance(got, Applied) and got.name == "array" and got.item in NUMERIC):
+                    self.fail(expr, "average requires a numeric array")
+                out = opt(result_type(got.item, "rat"))
+        if key == "factorial":
+            self.domain_checks.add(id(node))
+        return out
+
     def aggregate_type(self, node, kind):
         # The identity for an empty sum or product has this numeric type too.
         self.vm.aggregate_types[id(node)] = kind
@@ -1327,6 +1439,26 @@ class Checker:
         if key in FILES and receiver is None:
             self.native_call(node, key, args, ("String",) if key == "readText" else ("String", "String"))
             return Nominal("Result", ("String" if key == "readText" else "int", "String"))
+        if receiver is None and key in lib.FUNCTIONS and key not in self.vm.functions:
+            return self.standard_call(node, key, args)
+        if isinstance(receiver, Nominal) and receiver.name in ("Option", "Result") and key in lib.CASE_CALLS:
+            return self.case_method(node, key, receiver, args, env)
+        if receiver == "Random" and key in lib.RANDOM:
+            return self.random_call(node, key, args, True)
+        if isinstance(receiver, Applied) and receiver.name == "array":
+            if key == "zip":
+                other = args[0][1][1] if args else None
+                if (not isinstance(other, Applied) or other.name != "array" or
+                        other.item is None or receiver.item is None):
+                    self.fail(node, "zip requires two typed arrays")
+                self.native_call(node, key, args, (other,))
+                n = None if None in (receiver.length, other.length) else min(receiver.length, other.length)
+                return Applied("array", Product((receiver.item, other.item)), n)
+            if key in ("chunked", "windowed") and receiver.item is not None:
+                count = 2 if key == "windowed" and len(args) == 2 else 1
+                self.native_call(node, key, args, ("int",) * count)
+                self.domain_checks.add(id(node))
+                return Applied("array", Applied("array", receiver.item))
         method = native_methods(receiver).get(key)
         if method:
             self.native_call(node, key, args, method[0])
@@ -1484,7 +1616,7 @@ class Checker:
         return receiver if result == "Self" else result
 
     def call_only(self, key):
-        return (key in npm_bridge.for_vm(self.vm).calls or key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
+        return (key in lib.FUNCTIONS or key == "Random" or key in npm_bridge.for_vm(self.vm).calls or key in self.vm.tags or key in self.vm.aliases or key in ARRAY_OPS or key in MATH_CALLS
                 or key in ("println", "fetchText", "String", "abs", "min", "max", "int")
                 or any(key in layout.methods for layout in self.classes.values()))
 
@@ -1498,6 +1630,7 @@ class Checker:
         if key and key not in env and key not in self.vm.functions and self.call_only(key):
             self.accessible(name, key)
             if (getattr(node.parts[1], "kind", "") != "arguments"
+                    and not (key == "Random" and node.parts[1] == "." and node.parts[2].parts[0] in lib.RANDOM)
                     and not (key == "String" and node.parts[1] == "." and node.parts[2].parts[0] == "format")):
                 self.fail(atom, f"{key} requires a call")
             direct = True
@@ -1606,6 +1739,9 @@ class Checker:
                                 value = (self.join(args_node, primary, fallback)
                                          if primary is not None and fallback is not None else
                                          fallback if primary is None else primary)
+                        elif key == "Random" and direct and label in lib.RANDOM:
+                            value = self.random_call(args_node, label, args, False)
+                            self.vm.native[id(member)] = label
                         elif key == "String" and label == "format":
                             if not args or any(k or x is None for k, (x, _) in args):
                                 self.fail(args_node, "String.format requires a template and positional arguments")
@@ -1708,7 +1844,7 @@ class Checker:
             if None in types:
                 self.fail(node, "expected type argument")
             for typ in types:
-                if (isinstance(typ, str) and typ not in NUMERIC | {"String", "bool", "Failure"} | self.generic
+                if (isinstance(typ, str) and typ not in NUMERIC | {"String", "bool", "Failure", "Json", "Random"} | self.generic
                         and typ not in self.classes and typ not in self.vm.enums and typ not in self.vm.aliases):
                     self.fail(node, "unknown type argument " + typ)
             args = self.arguments(node.get("arguments"), env)

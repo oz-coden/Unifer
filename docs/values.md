@@ -16,6 +16,86 @@ blue: 2
 猫: 2
 ```
 
+## 入力と変換
+
+```unifer
+int score(String text) =
+    text.toIntOrNone()
+        .filter(n => 0 <= n <= 100)
+        .map(n => n * 2)
+        .orElse(0);
+```
+
+`score("45")` は 90、`score("101")` と `score("abc")` は 0 です。
+
+- `print(value)` は改行なしで出力し、`println(value)` は改行を付けます。両者と標準入力の操作は Console エフェクトを持ちます。
+- `readLine()` は末尾の改行を除いて `Some(text)` を返します。空行は `Some("")`、入力終了は `None` です。`readInt()` は1行を読み、整数にできない場合と入力終了時に `None` を返します。両者を区別する場合は先に `readLine()` を使います。
+- `toIntOrNone(text)` は前後の空白を取り除き、符号付きまたは符号なしの10進整数を読みます。`toRatOrNone(text)` は整数、小数、分数（例 `"-3/4"`）を正確に読み取ります。どちらも ASCII 数字を使い、変換失敗や分母 0 は `None` です。文字列のメソッドとしても使えます。
+- `toString(value)` は表示用の文字列を返します。数値や配列などでは `value.toString()` も使えます。
+
+## Option と Result
+
+| 操作 | Option | Result |
+| --- | --- | --- |
+| `map(f)` | Some の値を変換 | Ok の値を変換 |
+| `flatMap(f)` | f が返す Option をそのまま返す | f が返す Result をそのまま返す。エラー型は共通 |
+| `filter(p)` | 条件を満たさない場合は None | `filter(p, error)` で条件を満たさない場合は Err(error) |
+| `mapError(f)` | 対象外 | Err の値を変換 |
+| 状態の判定 | `isSome()`、`isNone()` | `isOk()`、`isErr()` |
+| `orElse(value)` | None なら代替値 | Err なら代替値 |
+
+対象のケースでだけコールバックを1回呼びます。コールバックのエフェクトは呼び出し元にも伝播します。代替値やエラー値を渡す引数は通常の引数と同様に先に評価します。
+
+## 配列の組み合わせと切り出し
+
+| 操作 | 結果 |
+| --- | --- |
+| `xs.zip(ys)` | 短い方の長さまで対応する要素をペアにする |
+| `pairs.unzip()` | ペアの配列から2本の配列を作り、タプルで返す |
+| `xs.chunked(n)` | n 個ずつ分割。末尾に余った要素も残す |
+| `xs.windowed(n, step)` | 長さ n の完全な区間だけを step 個ずつずらして取得。step の既定値は 1 |
+| `xs.get(i)` | 負の添字にも対応。範囲外なら None |
+| `xs.first()`、`xs.last()` | 先頭、末尾を Option で取得。空なら None |
+
+n と step は正の整数で、それ以外では DomainError になります。`[1,2,3,4].windowed(3)` は `[[1,2,3], [2,3,4]]` です。
+
+## 数学
+
+`gcd(a,b)`、`lcm(a,b)` は非負の最大公約数、最小公倍数を返します。`gcd(0,0)` と 0 を含む lcm は 0 です。`factorial(n)` は 0 で 1、負数で DomainError になります。`floor`、`ceil`、`round` は整数を返し、round のちょうど中間の値は偶数側に丸めます。
+
+`average(xs)` と `xs.average()` は空なら None、整数と有理数の配列なら `Option<rat>` を返します。近似値の配列は格納済みの値を分数に変換して平均を求め、最後に元の近似型へ丸めます。
+
+## ゲーム用乱数
+
+```unifer
+auto rng = new Random(42);
+auto (roll, next) = rng.nextInt(1, 6);
+auto (deck, after) = next.shuffle([1, 2, 3, 4, 5]);
+auto (card, _) = after.choice(deck);
+```
+
+シードの下位64ビットから SplitMix64 の列を作ります。同じ生成器を同じ引数で使うと同じ結果になります。連続して引くときは戻り値の2番目にある生成器を渡します。ゲームや再現可能なシミュレーション向けです。
+
+- `nextInt(low, high)` は両端を含み、low が high より大きい場合は DomainError です。
+- `choice(xs)` は1要素を Option で返し、空なら None です。`shuffle(xs)` は元の配列を保って並べ替えます。
+- `Random.nextInt(1, 6)`、`Random.choice(xs)`、`Random.shuffle(xs)` は生成器を返さず、Random エフェクトを持ちます。
+
+## JSON
+
+```unifer
+auto data = new Map([("title", "Unifer")]);
+auto text = toJson(data);
+auto doc = text.flatMap(s => parseJson(s));
+auto title = doc.map(j => j.get("title").flatMap(v => v.asString()));
+```
+
+ここで title は `Ok(Some("Unifer"))` です。`parseJson` は `Result<Json, String>`、`toJson` は `Result<String, String>` を返します。
+
+- `get(key)` と `at(i)` は `Option<Json>` を返します。存在しないキーや範囲外は None、JSON の null は `Some` で受け取り `isNull()` で確認します。
+- `asString()`、`asBool()`、`asInt()`、`asRat()`、`asArray()` は型が合えば Some、合わなければ None を返します。asInt は整数表記、asRat は整数・小数に使えます。小数の指数の絶対値が 10,000 を超える場合、asRat は None を返します。
+- 不正な JSON、重複キー、NaN、Infinity は `Err("InvalidJson")` です。数値を読むときに浮動小数点を経由しません。
+- 出力対象は Json、文字列、真偽値、数値、配列、文字列キーの Map です。有限小数で表せない有理数は `Err("NonTerminatingDecimal")`、対応しないキーや型は Err になります。任意のクラスからフィールドを自動抽出する機能はありません。
+
 ## 配列の基本操作
 
 ```unifer

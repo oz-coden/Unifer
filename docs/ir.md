@@ -233,6 +233,8 @@ u.last("猫🐾");                  // "🐾"
 公開関数は配列引数をコピーし、各要素の型を検査します。戻り値の配列は Object.freeze で変更を禁止します。負の添字は末尾から数え、範囲外の添字や不正な substring の区間は IndexOutOfBounds になります。配列の等価比較は要素ごとに行います。
 
 - 文字列は連結、補間、String.format、length、isEmpty、trim、lower、upper、lines、chars、split、replace、substring、contains、startsWith、endsWith、indexOf と文字列配列の join に対応します。結合文字や絵文字の並びが複数のコードポイントになることがあります。大小文字変換には実行環境の Unicode データを使います。
+- [入力と配列の例](../examples/web_inputs.uf)では Option の map、flatMap、filter、isSome、isNone、orElse と toIntOrNone を使えます。Web IR では型が確定した Option のコールバックを検査し、Some のときだけ実行します。
+- 基本要素型の配列には get、first、last、zip、unzip、chunked、windowed を使えます。toString と整数の gcd、lcm、factorial、floor、ceil、round にも対応します。Result、Json、Random、有理数変換、average、print、readLine、readInt はインタプリタで使用してください。
 - [配列の基本操作](values.md#配列の基本操作)は Web IR で `array.updatedAll` などの命令になります。分岐の結果の要素型が確定していれば、空の配列リテラル `[]` もその型で変換します。
 - 配列はリテラル、リテラル内の展開、添字、in、map、mapIndexed、flatMap、filter、fold、scan、any、all、count、takeWhile、dropWhile に対応します。コールバックには名前付き関数と式形式のラムダを使用できます。
 - [並べ替え、重複除去、集計](values.md#並べ替え重複除去集計)に対応します。Web の数値集計は int を使います。Map のキー、groupBy の要素とキーは int、bool、String が対象です。Map の値と Option の中身にはこれらの型の配列も使えます。グループ一覧などの2次元配列は `Array<Array<int>>`、`Array<Array<bool>>`、`Array<Array<String>>` に対応します。

@@ -2,6 +2,7 @@
 from fractions import Fraction
 from numeric import literal
 from valueops import FILES
+from library_ops import CONSOLE
 import npm_bridge
 
 from grammar.parser import Node
@@ -263,6 +264,10 @@ class Effects:
         if not isinstance(target, Node):
             if isinstance(target, str) and target.startswith("native."):
                 op = target[7:]
+                if op in CONSOLE:
+                    return {"Console"}
+                if op.startswith("Random."):
+                    return {"Random"}
                 if op in FILES:
                     return {FILES[op]}
                 return {"IndexOutOfBounds"} if op in ("substring", "updated", "updatedAll") else set()

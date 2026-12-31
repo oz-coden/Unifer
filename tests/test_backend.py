@@ -557,6 +557,37 @@ run();
         vm.run(check_only=True)
         return json.loads(json.dumps(scalar_ir.export(vm, web=True)))
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("tsc"), "requires tsc and Node.js")
+    def test_standard_web(self):
+        sample = (EXAMPLES / "web_inputs.uf").read_text(encoding="utf-8")
+        reference = run(sample, "ast")[1]
+        self.assertEqual(reference.splitlines(), ["90", "0", "Some(7)", "[6, 9, 12]",
+                         "([1, 2], ['a', 'b'])", "[[1, 2], [3, 4], [5]]", "true", "true",
+                         "Some(3)", "6", "12", "3628800"])
+        with TemporaryDirectory() as temp:
+            for typed in (False, True):
+                file = Path(temp) / ("inputs.mts" if typed else "inputs.mjs")
+                file.write_text(ir_ts.emit(self.web(sample, typed), typed=typed) + """
+const p = createProgram();
+if (p.score("  +99 ") !== 198n || p.score("101") !== 0n) throw Error("score");
+if (p.firstNumber([]).tag !== "None") throw Error("missing");
+run();
+""", encoding="utf-8")
+                if typed:
+                    subprocess.run(["tsc", "--strict", "--target", "ES2020", "--module", "ES2020",
+                                    file.name], cwd=temp, check=True, timeout=45)
+                out = subprocess.check_output(["node", "inputs.mjs"], cwd=temp, text=True, timeout=15)
+                self.assertEqual(out, reference)
+
+    def test_standard_web_ir_validation(self):
+        sample = (EXAMPLES / "web_inputs.uf").read_text(encoding="utf-8")
+        for op in ("gcd", "option.map", "array.zip", "array.windowed", "array.last"):
+            program = self.web(sample)
+            ins = next(i for f in program["functions"] for i in f["code"] if i[0] == op)
+            ins.pop()
+            with self.subTest(op=op), self.assertRaises(ValueError):
+                ir_ts.emit(program)
+
     def test_sequence_queries(self):
         vm, out = run(QUERIES, "ast")
         self.assertEqual(out.splitlines(), [

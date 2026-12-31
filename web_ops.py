@@ -63,6 +63,7 @@ def collection(op, types):
 COLLECTIONS = ("size", "add", "remove", "union", "intersection", "difference", "toArray",
                "put", "get", "keys", "values", "entries")
 TEXT = {
+    "toIntOrNone": ([], "Option<int>"),
     "length": ([], "int"), "isEmpty": ([], "bool"),
     "lower": ([], "String"), "upper": ([], "String"), "trim": ([], "String"),
     "lines": ([], "Array<String>"), "chars": ([], "Array<String>"),
@@ -71,7 +72,9 @@ TEXT = {
     "contains": (["String"], "bool"), "startsWith": (["String"], "bool"),
     "endsWith": (["String"], "bool"),
 }
-CALLBACKS = ("find", "partition", "map", "mapIndexed", "flatMap", "filter", "fold", "scan", "any", "all",
+STANDARD = ("gcd", "lcm", "factorial", "floor", "ceil", "round", "toIntOrNone", "toString")
+OPTION_CALLBACKS = ("option.map", "option.flatMap", "option.filter")
+CALLBACKS = (*OPTION_CALLBACKS, "find", "partition", "map", "mapIndexed", "flatMap", "filter", "fold", "scan", "any", "all",
              "count", "takeWhile", "dropWhile", "sortedBy", "sortedByDescending", "uniqueBy",
              "groupBy", "countBy", "sumOf")
 
@@ -86,6 +89,8 @@ RANGE_METHODS = {
 
 
 ARRAY_METHODS = {
+    "array.get": (("int",), "Option<T>"), "array.last": ((), "Option<T>"),
+    "array.first": ((), "Option<T>"),
     "array.sorted": ((), "A"), "array.sortedDescending": ((), "A"),
     "array.sum": ((), "int"), "array.product": ((), "int"),
     "array.minOrNone": ((), "Option<T>"), "array.maxOrNone": ((), "Option<T>"),
@@ -101,7 +106,7 @@ ARRAY_METHODS = {
 
 
 def handles(op):
-    return op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
+    return op in ("array.zip", "array.unzip", "array.chunked", "array.windowed", "isNone") or op in STANDARD or op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
         "text", "format", "join", "concat", "display", "array", "index", "in")
 
@@ -156,11 +161,14 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
     if op == "orElse" and len(args) == 2 and read(args[0]) == "None":
         require(read(args[1]) in ITEMS + ARRAYS, "fallback type")
         return read(args[1])
-    if op in ("isSome", "unwrap", "orElse"):
+    if op in ("isSome", "isNone"):
+        require(len(args) == 1 and read(args[0]) in (*OPTIONS, "None"), "option tag")
+        return "bool"
+    if op in ("unwrap", "orElse"):
         require(len(args) == (2 if op == "orElse" else 1) and read(args[0]) in OPTIONS, "option")
         item = read(args[0])[7:-1]
         require(op != "orElse" or read(args[1]) == item, "fallback type")
-        return "bool" if op == "isSome" else item
+        return item
     if op == "text":
         require(len(args) == 1 and isinstance(args[0], str), "text literal")
         return "String"
@@ -174,6 +182,18 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
     if op in CALLBACKS:
         require(len(args) >= 2 and index(args[0], len(funcs)), "callback")
         fn, seq = funcs[args[0]], read(args[1])
+        if op in OPTION_CALLBACKS:
+            require(seq in OPTIONS, "option receiver")
+            require(fn["types"][:fn["params"]] == [seq[7:-1], *map(read, args[2:])], "option callback")
+            out = fn["returns"]
+            if op == "option.filter":
+                require(out == "bool", "option predicate")
+                return seq
+            if op == "option.flatMap":
+                require(out in OPTIONS, "option flatMap")
+                return out
+            require(out in ITEMS + ARRAYS, "option map")
+            return f"Option<{out}>"
         require(array(seq), "callback receiver")
         rest = [read(r) for r in args[2:]]
         inputs = [seq[6:-1]]
@@ -211,6 +231,24 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
             return f"Option<{seq[6:-1]}>" if op == "find" else f"({seq}, {seq})"
         return {"any": "bool", "all": "bool", "count": "int"}.get(op, seq)
     types = [read(r) for r in args]
+    if op in ("gcd", "lcm", "factorial", "floor", "ceil", "round"):
+        require(types == ["int"] * (2 if op in ("gcd", "lcm") else 1), "integer math")
+        return "int"
+    if op == "toString":
+        require(len(types) == 1, "toString")
+        return "String"
+    if op == "array.zip":
+        require(len(types) == 2 and all(t in ARRAYS for t in types), "zip")
+        return f"Array<({types[0][6:-1]}, {types[1][6:-1]})>"
+    if op == "array.unzip":
+        require(len(types) == 1 and array(types[0]) and product(types[0][6:-1]), "unzip")
+        pair = fields(types[0][6:-1])
+        require(len(pair) == 2 and all(t in ITEMS for t in pair), "unzip pair")
+        return f"(Array<{pair[0]}>, Array<{pair[1]}>)"
+    if op in ("array.windowed", "array.chunked"):
+        require(len(types) in ((2, 3) if op == "array.windowed" else (2,)) and
+                types[0] in ARRAYS and all(t == "int" for t in types[1:]), "windows")
+        return f"Array<{types[0]}>"
     if op in RANGE_METHODS:
         params, out = RANGE_METHODS[op]
         require(types == params, "range arguments")

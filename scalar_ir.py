@@ -121,6 +121,14 @@ class Lower:
         if isinstance(callee, tuple) and callee[0] == "member":
             _, callee, receiver, native = callee
             if native:
+                typ = self.types[receiver[0]] if receiver else None
+                if self.web and typ in web_ops.OPTIONS and "option." + callee in web_ops.OPTION_CALLBACKS:
+                    idx, closed = self.callback(args[0], [typ[7:-1]])
+                    self.code.append(["option." + callee, dest, idx, *receiver, *closed])
+                    return
+                if self.web and callee == "toString":
+                    self.code.append(["display", dest, *receiver])
+                    return
                 if any(type(a) is not int for a in args):
                     self.reject("non-value method argument")
                 if self.web and receiver and web_ops.array(self.types[receiver[0]]) and callee != "join":
@@ -159,6 +167,8 @@ class Lower:
             self.reject("function argument")
         elif self.web and callee == "Some" and callee not in self.ids:
             self.code.append(["some", dest, *args])
+        elif self.web and callee in web_ops.STANDARD and callee not in self.ids:
+            self.code.append(["display" if callee == "toString" else callee, dest, *args])
         elif callee == "println":
             self.code.append(["print", *args])
         elif callee in self.ids:
@@ -224,7 +234,7 @@ class Lower:
                 continue
             if op == "load" and data not in self.locals:
                 if (data not in self.ids and data != "println" and
-                        not (self.web and data in (*web_ops.CALLBACKS, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
+                        not (self.web and data in (*web_ops.CALLBACKS, *web_ops.STANDARD, *npm_bridge.for_vm(self.vm).calls, "String", "Some"))):
                     self.reject(f"global {data}")
                 callees[dst] = data
                 continue

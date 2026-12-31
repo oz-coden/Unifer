@@ -1,0 +1,26 @@
+Result<String, String> title(String text) {
+    auto doc = parseJson(text);
+    return doc.map(j => j.get("title").flatMap(v => v.asString()).orElse("Untitled"));
+}
+
+void main() {
+    auto values = [1, 2, 3, 4, 5];
+    println(values.average());
+    println("7/8".toRatOrNone());
+    println(round(2.5r));
+    println(values.windowed(3));
+    println(values.chunked(3));
+
+    auto rng = new Random(42);
+    auto (roll, next) = rng.nextInt(1, 6);
+    auto (deck, after) = next.shuffle(values);
+    auto (card, _) = after.choice(deck);
+    println(roll);
+    println(deck);
+    println(card);
+
+    auto data = new Map([("title", "Unifer")]);
+    auto json = toJson(data);
+    println(json);
+    println(json.flatMap(title));
+}

@@ -3,6 +3,7 @@ import argparse
 import operator
 import ir
 import numeric
+import library_ops as lib
 from decimal import Decimal
 import re
 import sys
@@ -514,6 +515,18 @@ class Machine:
                 return receiver.fields[0] if receiver.tag in ("Some", "Ok") else args[0][1]
             self.offset = fn.member.offset
             values = [v for _, v in args]
+            if key == "toString":
+                return display(receiver)
+            if isinstance(receiver, Case):
+                return lib.case_call(self, receiver, key, values)
+            if isinstance(receiver, lib.Json):
+                return lib.json_call(receiver, key, values)
+            if isinstance(receiver, lib.Generator) or receiver == Function("Random"):
+                if self.constant and not isinstance(receiver, lib.Generator):
+                    raise Unsupported("ambient random operation in const")
+                return lib.draw(receiver, key, values)
+            if isinstance(receiver, str) and key in ("toIntOrNone", "toRatOrNone"):
+                return lib.parse_number(receiver, key == "toRatOrNone")
             if isinstance(receiver, Collection):
                 if transfer:
                     owner = transfer.incoming[1] if transfer.owns(receiver) else object()
@@ -523,6 +536,10 @@ class Machine:
             if isinstance(receiver, range):
                 return range_call(receiver, key, values)
             if isinstance(receiver, list) and key != "join":
+                if key in ("zip", "unzip", "chunked", "windowed", "first", "last", "get"):
+                    return lib.sequence(receiver, key, values)
+                if key == "average":
+                    return lib.math_call(key, [receiver], self.context)
                 if key in ("sum", "product"):
                     return self.aggregate(key, receiver, site)
                 return array_call(receiver, key, values, equal)
@@ -569,6 +586,8 @@ class Machine:
         if isinstance(fn, LocalFunction):
             return self.invoke(fn.function, args, fn.env.copy())
         name = fn.name
+        if name == "new Random":
+            return lib.Generator(args[0][1] & lib.MASK)
         if name in ("new Map", "new Set"):
             result = Collection(name[4:])
             owner = object() if transfer else None
@@ -603,6 +622,20 @@ class Machine:
             value = self.coerce(values[0], typename(alias.get("type")))
             self.conditions(alias, dict(self.globals, value=value))
             return Distinct(name, value)
+        if name in lib.FUNCTIONS and name not in self.functions:
+            if name in lib.CONSOLE:
+                if self.constant or self.native.get(id(site)) != name:
+                    raise Unsupported("console operations require a direct runtime call")
+                return lib.console(name, values, display)
+            if name in lib.MATH:
+                return lib.math_call(name, values, self.context)
+            if name == "parseJson":
+                return lib.parse_json(values[0])
+            if name == "toJson":
+                return lib.to_json(values[0])
+            if name == "toString":
+                return display(values[0])
+            return lib.parse_number(values[0], name == "toRatOrNone")
         if name in FILES:
             if self.constant or self.native.get(id(site)) != name:
                 raise Unsupported("file operations require a direct runtime call")
@@ -858,7 +891,7 @@ class Machine:
                 return self.objects.member(env["this"], name, env["@owner"])
         if name == "pi" and name not in self.functions:
             return numeric.pi(self.context.prec)
-        if name in MATH_CALLS or name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
+        if name in lib.FUNCTIONS or name == "Random" or name in MATH_CALLS or name in self.functions or name in self.aliases or name in ARRAY_OPS or name in FILES or name in (
                 "println", "fetchText", "int", "abs", "min", "max", "String"):
             return Function(name)
         if any(name in table.methods for table in self.objects.layouts.values()):

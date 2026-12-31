@@ -248,6 +248,44 @@ function formatText(s/*: string*/, ...args/*: unknown[]*/) {
     return formatValue(args[Number(i)]);
   });
 }
+function integerOption(text/*: string*/)/*: Option<bigint>*/ {
+  const s = text.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, "");
+  return /^[+-]?[0-9]+$/.test(s) ? some(BigInt(s)) : none();
+}
+function optionMap/*<T, U>*/(v/*: Option<T>*/, f/*: (x: T) => U*/)/*: Option<U>*/ {
+  return v.tag === "Some" ? some(f(v.value)) : none();
+}
+function optionBind/*<T, U>*/(v/*: Option<T>*/, f/*: (x: T) => Option<U>*/)/*: Option<U>*/ {
+  return v.tag === "Some" ? f(v.value) : none();
+}
+function optionFilter/*<T>*/(v/*: Option<T>*/, f/*: (x: T) => boolean*/)/*: Option<T>*/ {
+  return v.tag === "Some" && f(v.value) ? v : none();
+}
+function safeGet/*<T>*/(a/*: readonly T[]*/, i/*: bigint*/)/*: Option<T>*/ {
+  const n = BigInt(a.length);
+  return -n <= i && i < n ? some(element(a, i)) : none();
+}
+function windows/*<T>*/(a/*: readonly T[]*/, size/*: bigint*/, step/*: bigint*/, partial/*: boolean*/) {
+  if (size <= 0n || step <= 0n) throw Error("DomainError");
+  const out = [];
+  for (let i = 0; i < a.length && (partial || i + Number(size) <= a.length); i += Number(step))
+    out.push(a.slice(i, i + Number(size)));
+  return out;
+}
+function gcdInt(a/*: bigint*/, b/*: bigint*/) {
+  while (b !== 0n) [a, b] = [b, a % b];
+  return a < 0n ? -a : a;
+}
+function lcmInt(a/*: bigint*/, b/*: bigint*/) {
+  const v = a && b ? (a / gcdInt(a, b)) * b : 0n;
+  return v < 0n ? -v : v;
+}
+function factorialInt(n/*: bigint*/) {
+  if (n < 0n) throw Error("DomainError");
+  let result = 1n;
+  for (let i = 2n; i <= n; ++i) result *= i;
+  return result;
+}
 function arrayIndex(length/*: number*/, i/*: bigint*/) {
   const k = i < 0n ? BigInt(length) + i : i;
   if (k < 0n || k >= BigInt(length)) throw new Error("IndexOutOfBounds");
@@ -358,6 +396,9 @@ def callback(op, args):
     closed = "".join(f", r{r}" for r in rest)
     call = f"f{fn}(depth + 1, {inputs}{closed})"
     arrow = f"({params}) => {call}"
+    if op.startswith("option."):
+        helper = {"option.map": "optionMap", "option.flatMap": "optionBind", "option.filter": "optionFilter"}[op]
+        return f"{helper}(r{seq}, {arrow})"
     if op in ("sortedBy", "sortedByDescending"):
         return f"sortItems(r{seq}, {arrow}, {str(op.endswith('Descending')).lower()})"
     if op in ("uniqueBy", "groupBy", "countBy"):
@@ -398,6 +439,16 @@ def expression(op, args, types):
         return " + ".join(regs) or '""'
     a, *rest = regs
     typ = types[args[0]]
+    if op == "toIntOrNone":
+        return f"integerOption({a})"
+    if op == "toString":
+        return f"formatValue({a})"
+    if op in ("gcd", "lcm", "factorial"):
+        return f"{op}Int({', '.join(regs)})"
+    if op in ("floor", "ceil", "round"):
+        return a
+    if op == "isNone":
+        return f'{a}.tag === "None"'
     if op == "..":
         return f"makeRange({a}, {rest[0]} + 1n)"
     if op == "in" and types[args[1]] == "IntRange":
@@ -410,6 +461,16 @@ def expression(op, args, types):
         return f"{helper}({', '.join(regs)})"
     if op.startswith("array."):
         method = op[6:]
+        if method in ("first", "last", "get"):
+            i = rest[0] if rest else "0n" if method == "first" else "-1n"
+            return f"safeGet({a}, {i})"
+        if method == "zip":
+            return f"{a}.slice(0, {rest[0]}.length).map((x, i) => tuple(x, {rest[0]}[i]))"
+        if method == "unzip":
+            return f"tuple({a}.map(p => p[0]), {a}.map(p => p[1]))"
+        if method in ("chunked", "windowed"):
+            step = rest[0] if method == "chunked" else rest[1] if len(rest) > 1 else "1n"
+            return f"windows({a}, {rest[0]}, {step}, {str(method == 'chunked').lower()})"
         if method in ("sorted", "sortedDescending"):
             return f"sortItems({a}, x => x, {str(method.endswith('Descending')).lower()})"
         if method in ("minOrNone", "maxOrNone"):
@@ -455,6 +516,8 @@ def expression(op, args, types):
     if op in ("some", "unwrap", "orElse"):
         return ("fallback" if op == "orElse" else op) + "(" + ", ".join(regs) + ")"
     if op == "isSome":
+        if typ == '{readonly tag: "None"}':
+            return "false"
         return f'{a}.tag === "Some"'
     if op == "in":
         if types[args[1]].startswith(("ReadonlyMap", "ReadonlySet")):

@@ -161,3 +161,151 @@ println(readText("words.txt"));''', self.host),
             self.assertEqual(self.output.read_bytes(), "猫: 2\ncat: 2".encode())
             self.assertEqual(vm.effects["main"],["Console","FileRead","FileWrite"])
             self.assertEqual(vm.effects["report"],[])
+
+class StandardOperations(unittest.TestCase):
+    def compare(self, body, expected, defs="", stdin=""):
+        from unittest.mock import patch
+        for engine, optimize in [("ast", False), ("ir", False), ("ir", True)]:
+            with self.subTest(engine=engine, optimize=optimize):
+                vm = Machine(defs + "\nvoid main() {\n" + body + "\n}", engine=engine, optimize=optimize)
+                with redirect_stdout(StringIO()) as out, patch("sys.stdin", StringIO(stdin)):
+                    vm.run()
+                self.assertEqual(out.getvalue().splitlines(), expected)
+
+    def test_options_and_results(self):
+        self.compare("""
+println("45".toIntOrNone().filter(x => 0 <= x <= 100).map(x => x * 2).orElse(0));
+println("x".toIntOrNone().map(trace).isNone());
+println(Some("1").flatMap(s => s.toIntOrNone()).isSome());
+println(positive(-1).map(trace).mapError(e => e.upper()));
+println(positive(3).map(trace).flatMap(positive).isOk());
+println(positive(2).filter(x => x > 5, "small"));
+println(positive(-1).filter(x => true, "small").isErr());
+""", ["90", "true", "true", "Err(BAD)", "3", "true", "Err(small)", "true"],
+                     """Result<int, String> positive(int x) = x > 0 ? Ok(x) : Err("bad");
+int trace(int x) {
+    println(x);
+    return x;
+}""")
+
+    def test_console_and_conversion(self):
+        self.compare("""
+print("answer=");
+println(readInt().orElse(0));
+println(readLine());
+println(readInt());
+println(readLine());
+println(toIntOrNone("0x10"));
+println(toRatOrNone(" 3/4 ").orElse(0r) === 0.75r);
+println("1/0".toRatOrNone());
+println(12.toString() == toString(12));
+""", ["answer=-42", "Some(猫)", "None", "None", "None", "true", "None", "true"],
+                     stdin=" -42 \r\n猫\ninvalid\n")
+
+    def test_windows_and_zip(self):
+        self.compare("""
+auto xs = [1, 2, 3, 4, 5];
+auto (left, right) = xs.zip(["a", "b"]).unzip();
+println(left);
+println(right);
+println(xs.windowed(3, 2));
+println(xs.chunked(2));
+println(xs.windowed(6));
+println(xs.get(-5));
+println(xs.get(-6));
+println(xs.get(5));
+Array<int> empty = [];
+println(empty.first());
+println(empty.last());
+println(xs.last());
+println(try xs.chunked(0));
+println(try xs.windowed(1, -1));
+""", ["[1, 2]", "['a', 'b']", "[[1, 2, 3], [3, 4, 5]]", "[[1, 2], [3, 4], [5]]",
+      "[]", "Some(1)", "None", "None", "None", "None", "Some(5)", "Err(DomainError)", "Err(DomainError)"])
+
+    def test_math(self):
+        self.compare("""
+println(gcd(-36, 24));
+println(lcm(0, 3));
+println(factorial(0));
+println(factorial(20));
+println(try factorial(-1));
+println(floor(-2.1r));
+println(ceil(-2.1));
+println(round(2.5r));
+println(round(3.5r));
+println(average([1,2]).orElse(0r) === 1.5r);
+println([1.0,2.0].average().orElse(0.0) === 1.5);
+Array<int> empty = [];
+println(empty.average());
+""", ["12", "0", "1", "2432902008176640000", "Err(DomainError)", "-3", "-2",
+      "2", "4", "true", "true", "None"])
+
+    def test_random(self):
+        self.compare("""
+Random rng = new(42);
+auto (a, next) = rng.nextInt(1, 100);
+println(a);
+println(rng.nextInt(1, 100) == new Random(42).nextInt(1, 100));
+auto xs = [10,20];
+auto (choice, tail) = next.choice(xs);
+println(choice);
+auto (cards, after) = tail.shuffle([1,2,3]);
+println(cards);
+println(xs);
+Array<int> empty = [];
+println(after.choice(empty)[0]);
+println(Random.nextInt(5, 5));
+println(Random.shuffle(xs).sorted() == xs);
+println(Random.choice(xs).isSome());
+println(try rng.nextInt(2, 1));
+""", ["22", "true", "Some(20)", "[2, 1, 3]", "[10, 20]", "None", "5", "true", "true", "Err(DomainError)"])
+
+    def test_json(self):
+        self.compare(r'''
+auto text = "{\"n\":9007199254740993,\"xs\":[true,null],\"label\":\"猫\"}";
+auto doc = parseJson(text);
+println(doc.map(j => j.get("n").flatMap(v => v.asInt())));
+println(doc.map(j => j.get("xs").flatMap(v => v.at(1)).map(v => v.isNull())));
+println(doc.map(j => j.get("n").flatMap(v => v.asBool())));
+println(doc.map(j => j.get("missing").isNone()));
+println(doc.flatMap(j => toJson(j)).orElse("") == text);
+println(toJson(new Map([("x", [1,2])])));
+println(toJson(1 / 3));
+println(toJson(0.125r));
+println(parseJson("NaN"));
+println(parseJson("{\"a\":1,\"a\":2}"));
+println(parseJson("[true]") == parseJson("[1]"));
+println(parseJson("0.1").map(j => j.asRat().orElse(0r) === 0.1r));
+''', ["Ok(Some(9007199254740993))", "Ok(Some(true))", "Ok(None)", "Ok(true)", "true",
+      'Ok({"x":[1,2]})', "Err(NonTerminatingDecimal)", "Ok(0.125)", "Err(InvalidJson)",
+      "Err(InvalidJson)", "false", "Ok(true)"])
+
+    def test_standard_effects(self):
+        from unittest.mock import patch
+        vm = Machine("""int trace(int x) {
+    println(x);
+    return x;
+}
+Option<int> input() = readInt();
+Option<int> mapped(Option<int> x) = x.map(trace);
+Array<int> deal(Array<int> xs) = Random.shuffle(xs);
+Array<int> repeatable(Array<int> xs) where {} = new Random(42).shuffle(xs)[0];
+""")
+        with patch("sys.stdin", StringIO("3\n")) as source:
+            vm.run(True)
+            self.assertEqual(source.tell(), 0)
+        self.assertEqual(vm.effects["input"], ["Console"])
+        self.assertEqual(vm.effects["mapped"], ["Console"])
+        self.assertEqual(vm.effects["deal"], ["Random"])
+        self.assertFalse(vm.effects["repeatable"])
+
+    def test_standard_rejections(self):
+        for expr in ("Some(1).filter(x => x)", "Some(1).flatMap(x => x)",
+                     'Some(1).mapError(x => x)', 'Err("bad").flatMap(x => Err(2))',
+                     'Some(1).map(x => println(x))', 'Ok(1).filter(x => true)',
+                     'new Random(true)', 'Random.nextInt(1, false)', 'Random.choice("x")',
+                     '[1].zip(true)', '[1].unzip()', '[1].get(false)', '[1].windowed(true)',
+                     'gcd(true, 1)', 'average([false])', 'parseJson(1)', 'readInt(2)'):
+            with self.subTest(expr=expr), self.assertRaises(Unsupported):
+                Machine("void main() {\n    _ = " + expr + ";\n}").run(True)

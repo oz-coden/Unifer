@@ -1,0 +1,26 @@
+int score(String text) =
+    text.toIntOrNone()
+        .filter(n => 0 <= n <= 100)
+        .map(n => n * 2)
+        .orElse(0);
+
+Option<int> firstNumber(Array<String> words) =
+    words.first().flatMap(s => s.toIntOrNone());
+
+Array<int> rollingSum(Array<int> numbers) =
+    numbers.windowed(3).map(row => row.sum());
+
+void main() {
+    println(score("45"));
+    println(score("bad"));
+    println(firstNumber(["7", "cat"]));
+    println(rollingSum([1, 2, 3, 4, 5]));
+    println([1,2,3].zip(["a", "b"]).unzip());
+    println([1,2,3,4,5].chunked(2));
+    println([1,2,3].get(-1).isSome());
+    println([1,2,3].get(7).isNone());
+    println([1,2,3].last());
+    println(gcd(-18,12));
+    println(lcm(4,6));
+    println(factorial(10).toString());
+}

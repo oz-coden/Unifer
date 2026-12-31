@@ -6,6 +6,25 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 標準ライブラリを試す
+
+```sh
+python3 unifer.py examples/library.uf
+python3 unifer.py --emit-html examples/web_inputs.uf > inputs.html
+```
+
+[乱数と JSON の例](examples/library.uf)ではシード付きのサイコロとカードのシャッフル、JSON の往復を試せます。[入力と配列の例](examples/web_inputs.uf)は生成した inputs.html からも実行できます。score を選び、45、101、abc をそれぞれ入力すると、90、0、0 になります。
+
+```unifer
+int score(String text) =
+    text.toIntOrNone()
+        .filter(n => 0 <= n <= 100)
+        .map(n => n * 2)
+        .orElse(0);
+```
+
+[標準操作の一覧](docs/values.md#入力と変換)と[Web 変換の対応範囲](docs/ir.md#web-向けの変換)を参照してください。
+
 ## ブラウザで関数を試す
 
 ```sh
