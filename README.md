@@ -8,6 +8,8 @@ Python 3.10 以上を使用します。外部パッケージは不要です。�
 
 ## 標準ライブラリとパッケージ
 
+[呼び出し方の例](examples/module_calls.uf)では、標準ライブラリを `import "std:math";` で読み込みます。`math.sum(xs)`、`math::sum(xs)`、`sum(math, xs)` は同じ関数を呼び出します。`use math.sum;` を指定すれば `sum(xs)` とも書けます。
+
 `python3 unifer.py --locked examples/shop` は、同じ名前の関数を持つ二つのパッケージを別名で呼び分けます。標準の math、text、collections、io は必要なものだけを import します。[プロジェクトの作成、依存関係の管理と名前空間](docs/packages.md) に CLI とアクセス範囲をまとめています。
 
 ## テキストファイルの単語を集計する

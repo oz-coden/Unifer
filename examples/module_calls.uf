@@ -1,0 +1,14 @@
+import "std:math";
+import "std:collections" as seq;
+use math.{sum, square as sq};
+
+void main() {
+    auto xs = [1, 2, 3];
+    println(math.sum(xs)); 6
+    println(sum(math, xs)); 6
+    println(sum(xs)); 6
+    println(math::sum(xs)); 6
+    println(sq(3)); 9
+    println(xs.map(math.square)); [1, 4, 9]
+    println(seq.first(xs)); Some(1)
+}

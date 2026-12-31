@@ -3,7 +3,7 @@ from bisect import bisect_right
 from pathlib import Path
 import re
 
-from grammar.parser import check, location
+from grammar.parser import LITERALS, check, location
 from packages import STD, MODULES, Packages, find_root
 from namespaces import bind, slot
 from objects import Unsupported, access
@@ -11,6 +11,8 @@ from objects import Unsupported, access
 IDENT = r'[a-zA-Z_][a-zA-Z_0-9]*'
 NAMESPACE = re.compile(rf'[ \t]*namespace[ \t]+({IDENT}(?:::{IDENT})*)[ \t]*;[^\n]*')
 IMPORT = re.compile(rf'[ \t]*import[ \t]+"([^"\r\n]+)"(?:[ \t]+as[ \t]+({IDENT}))?[ \t]*;[^\n]*')
+USE = re.compile(rf'[ \t]*use[ \t]+({IDENT}(?:::{IDENT})*)(?:\.|::)([^;]+);[^\n]*')
+SELECTION = re.compile(rf'({IDENT})(?:[ \t]+as[ \t]+({IDENT}))?')
 START = re.compile(r'[ \t]*import(?=[ \t"])')
 SYNTAX = re.compile(r'(\d+):(\d+) (.*)', re.S)
 
@@ -34,6 +36,8 @@ class Project:
         self.buffers = buffers or {}
         self.original, self.owners, self.namespaces = {}, {}, {}
         self.aliases, self.imports, self.headers = {}, {}, {}
+        self.uses, self.use_sites = {}, {}
+        self.module_args = set()
         self.resolved, self.declared, self.exports = {}, {}, {}
         self.owners_by_ns = {}
         self.sources, self.starts, self.edges = {}, [], {}
@@ -66,6 +70,40 @@ class Project:
             raise ModuleError(path, line, "use pkg: to cross a package boundary")
         return child, owner
 
+    def accessible_exports(self, path, ns):
+        for name, (src, mode, kind) in self.exports.get(ns, {}).items():
+            same = self.owners[path] == self.owners[src]
+            if mode == "public" or same and (mode == "internal" or
+                    mode == "package" and path.parent == src.parent):
+                yield name, kind
+
+    def use(self, path, number, match):
+        prefix, spec = match.groups()
+        ns = self.aliases[path].get(prefix, prefix)
+        if ns not in self.imports[path]:
+            raise ModuleError(path, number, f"namespace {prefix} is not imported")
+        available = dict(self.accessible_exports(path, ns))
+        spec = spec.strip()
+        if spec == "*":
+            choices = [(name, name) for name in available]
+        else:
+            parts = spec[1:-1].split(",") if spec.startswith("{") and spec.endswith("}") else [spec]
+            choices = []
+            for part in parts:
+                selected = SELECTION.fullmatch(part.strip())
+                if not selected:
+                    raise ModuleError(path, number, "invalid use selection")
+                choices.append((selected[1], selected[2] or selected[1]))
+        for name, alias in choices:
+            if name not in available:
+                raise ModuleError(path, number, f"unknown or inaccessible {prefix}::{name}")
+            if alias in LITERALS or alias in ("main", "readText", "writeText", "fetchText"):
+                raise ModuleError(path, number, f"reserved use name {alias}")
+            full = ns + "::" + name
+            if alias in self.aliases[path] or self.uses[path].setdefault(alias, full) != full:
+                raise ModuleError(path, number, f"ambiguous use name {alias}, specify as")
+            self.use_sites[path, alias] = number
+
     def visit(self, path, owner):
         if path in self.sources:
             if owner != self.owners[path]:
@@ -74,6 +112,8 @@ class Project:
         self.owners[path] = owner
         self.aliases[path], self.imports[path] = {}, set()
         self.headers[path] = 0
+        self.uses[path] = {}
+        selections = []
         if len(self.active) >= 64 or len(self.sources) + len(self.active) >= 256:
             raise ModuleError(path, 1, "module graph too large")
         self.active.append(path)
@@ -102,8 +142,15 @@ class Project:
                 self.headers[path] = i+1
                 lines[i] = line.replace("namespace", ";amespace", 1)
                 continue
+            if match := USE.fullmatch(line):
+                selections.append((i+1, match))
+                self.headers[path] = i+1
+                lines[i] = line.replace("use", ";se", 1)
+                continue
             if not START.match(line):
                 break
+            if selections:
+                raise ModuleError(path, i+1, "imports must precede use declarations")
             m = IMPORT.fullmatch(line)
             if not m:
                 raise ModuleError(path, i+1, 'expected import "path.uf";')
@@ -120,6 +167,8 @@ class Project:
             target = self.namespaces[child]
             if target:
                 self.imports[path].add(target)
+            if not alias and rel.startswith("std:"):
+                alias = rel[4:]
             if alias:
                 if not target or alias in self.aliases[path]:
                     raise ModuleError(path, i+1, "alias requires a namespace and a unique name")
@@ -138,6 +187,8 @@ class Project:
             if alias == ns or (alias in self.imports[path] and alias != target):
                 raise ModuleError(path, 1, f"ambiguous alias {alias}")
         self.namespaces[path] = ns
+        for number, match in selections:
+            self.use(path, number, match)
         self.active.pop()
         text = '\n'.join(lines)
         if path != self.entry:
