@@ -1,0 +1,12 @@
+{
+  "dependencies": {},
+  "entry": "lib.uf",
+  "library": {
+    "exports": [
+      "compute"
+    ],
+    "name": "@example/calc"
+  },
+  "name": "Calc",
+  "version": "0.2.0"
+}

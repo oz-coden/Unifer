@@ -169,7 +169,11 @@ class Effects:
                         self.types.fail(signature, f"unknown effect {item}")
                 excess = sorted(e for e in self.summaries[key] if not covered(e, limit))
                 if excess:
-                    self.violation(fn, f"{self.names[key]} exceeds effect bound", self.reports[key], excess)
+                    reason = f"{self.names[key]} exceeds effect bound"
+                    if self.types.review is None:
+                        self.violation(fn, reason, self.reports[key], excess)
+                    else:
+                        self.types.review.exceeded(signature, reason, self.reports[key], limit, excess)
         hidden = {id(fn) for name in self.vm.objects.abstract
                   for fn in self.vm.objects.constructors[name] or [self.vm.objects.decls[name]]}
         self.public_reports = {self.names[k]: v for k, v in self.reports.items() if k not in hidden}
@@ -432,6 +436,8 @@ class Effects:
             if self.caught_types is not None and id(node) in self.types.try_sites:
                 # Protected paths already belong to a nested try. They do not
                 # enlarge the outer error type, including after substitution.
+                if self.types.review is not None:
+                    self.types.review.catch(node, operand)
                 old = self.caught_types.get(id(node), "Never")
                 self.caught_types[id(node)] = failures.union(old, failures.from_effects(operand.direct))
             return operand.guarded((Step(node.offset, "try"),))

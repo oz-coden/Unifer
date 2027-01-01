@@ -1,0 +1,15 @@
+{
+  "exports": {
+    "compute": {
+      "async": false,
+      "effects": [],
+      "parameters": [
+        "int"
+      ],
+      "returns": "Result<int, DivisionByZero>"
+    }
+  },
+  "format": "unifer.api/1",
+  "name": "@example/calc",
+  "version": "0.1.0"
+}

@@ -271,6 +271,36 @@ python3 unifer.py --check-api dist/my-lib --build-lib dist/my-lib my-lib
 
 比較が成立した場合、互換なら終了コード 0、非互換なら 1 です。比較用 JSON の不備やパッケージ名の不一致は 2 です。型検査やビルド自体も失敗することがあるため、自動処理で差分を分類するには `--api-json` を比較単独で使います。標準出力の `compatible` と `changes` を確認してください。各変更には公開名 `export`、位置 `path`、分類 `kind`、詳細 `detail`、非互換かを示す `breaking` が入ります。入力は UTF-8 の JSON（最大 256 KiB）です。比較元の JavaScript は実行しません。
 
+### 利用側の診断
+
+`--consumer APP` は、`pkg:` でライブラリを取り込む Unifer アプリの入口ファイルまたはプロジェクトを指定します。最後の引数には比較対象のライブラリを指定します。アプリとライブラリは、同じファイルを参照し、unifer.json の依存バージョンが一致している必要があります。推移的な依存も対象です。
+
+```sh
+python3 unifer.py --check-api examples/upgrade/api.json --consumer examples/upgrade examples/upgrade/calc
+```
+
+[旧版の契約](../examples/upgrade/api.json)では `compute` が返す失敗は `DivisionByZero` だけでした。[新版](../examples/upgrade/calc/lib.uf)では、配列の範囲外を表す `IndexOutOfBounds` とコンソール出力が加わっています。[アプリ](../examples/upgrade/main.uf)は両方に対応済みです。手元のコピーで `read` を次の定義に置き換えて、同じコマンドを再実行してください。
+
+```java
+int read(int i) where {} {
+    auto result = find(i);
+    return match (result) {
+        Ok(n) => n,
+        Err(DivisionByZero) => 0
+    };
+}
+```
+
+- `effect-bound` は `where {}` を指します。経路は `Calc::compute` から `println` に続きます。出力を許可する設計なら `where {Console}` を指定します。純粋性を保つ場合は呼び出し先を見直します。
+- `missing-case` は `match` を指します。`Err(IndexOutOfBounds)` を処理する枝が必要です。条件付きの枝だけではその失敗を常に処理できません。
+- 反対に失敗型が縮小すると、残っている枝に `impossible-case` が表示される場合があります。実際に渡される型を確認してから到達不能な枝を削除してください。
+
+`--api-json` を追加すると、`compatible` に公開契約の比較結果、`consumer.ok` に現在の利用側の検査結果が入ります。`consumer.diagnostics` の `file`、`line`、`column` はファイルと 1 始まりの行・列です。列は Unicode コードポイント単位です。`items` は該当するパターンまたは効果、`hint` は対応の候補、`evidence` は確認できた経路です。構文や型の問題で検査を続けられない場合は `consumer.complete` が `false` になります。
+
+終了コードが 0 になるには両方の検査に通る必要があります。`--build-lib` を併用すると、どちらかが失敗した時点でビルドを止めます。`--locked` を指定した場合は両プロジェクトのロックを検証します。
+
+利用側では現在のソースを静的に検査します。アプリや旧版の JavaScript は実行しません。以前から存在する問題も報告されるため、検出された箇所すべてが今回の変更によるとは限りません。TypeScript の利用側は、生成した型宣言と `tsc --strict` で別途検査してください。
+
 ### 既存の npm パッケージを利用する例
 
 [見出し ID の生成](../examples/npm/heading-ids/lib.uf)では change-case の kebabCase を利用します。依存の登録には上記の pkg add を使います。配布する package.json の dependencies には、公開関数から利用する npm パッケージの版を固定して記録します。

@@ -59,11 +59,11 @@ class Machine:
         self.constants = {}
         self.objects = Objects(self)
 
-    def resolve(self, root, entry=None, *, interactive=False):
+    def resolve(self, root, entry=None, *, interactive=False, review=None):
         if self._started:
             self._reset_program()
         self._started = True
-        return frontend.resolve(self, root, entry, interactive=interactive)
+        return frontend.resolve(self, root, entry, interactive=interactive, review=review)
 
     def analyze(self, root, checker, entry=None):
         return frontend.analyze(self, root, checker, entry)
@@ -149,8 +149,8 @@ class Machine:
         with TaskScope(self.fetch_text) as self.tasks:
             self.call(Function("main"), [])
 
-    def check_arms(self, node, name, error=None):
-        frontend.check_arms(self, node, name, error)
+    def check_arms(self, node, name, error=None, *, review=None):
+        frontend.check_arms(self, node, name, error, review=review)
 
     def match_expr(self, node, env):
         value = self.expr(node.get("expr"), env)

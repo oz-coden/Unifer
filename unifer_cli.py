@@ -13,6 +13,31 @@ import numeric
 import npm_bridge
 
 
+def check_api(machine, args, current):
+    """Report both verdicts before the caller may build from this same API."""
+    import library_api
+    if args.check_api is None:
+        sys.stdout.buffer.write(library_api.encode(current).encode("utf-8"))
+        return
+    report = library_api.compare(library_api.load(args.check_api), current)
+    if args.consumer is not None:
+        import consumer_api
+        consumer = machine.from_file(args.consumer, args.debug, precision=args.precision,
+                                     buffers=machine.project.original)
+        report["consumer"] = consumer_api.inspect(consumer, machine.project, locked=args.locked)
+    if args.api_json:
+        output = library_api.encode(report)
+    else:
+        lines = list(library_api.describe(report, machine))
+        if args.consumer is not None:
+            lines.extend(consumer_api.describe(report["consumer"]))
+        output = "\n".join(lines) + "\n"
+    sys.stdout.buffer.write(output.encode("utf-8"))
+    sys.stdout.buffer.flush()
+    if not report["compatible"] or (args.consumer is not None and not report["consumer"]["ok"]):
+        sys.exit(1)
+
+
 def main(Machine, display):
     if sys.argv[1:2] in (["add"], ["remove"], ["install"]):
         sys.argv.insert(1, "pkg")
@@ -44,6 +69,8 @@ def main(Machine, display):
                          help="write a public library API snapshot to stdout")
     cli.add_argument("--check-api", type=Path, metavar="BASELINE",
                      help="check against a snapshot or npm package before an optional --build-lib")
+    cli.add_argument("--consumer", type=Path, metavar="APP",
+                     help="also check the Unifer application importing this library with pkg:")
     cli.add_argument("--api-json", action="store_true", help="print the --check-api report as JSON")
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
@@ -74,6 +101,8 @@ def main(Machine, display):
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
     args.effects = args.effects or args.explain_effects
+    if args.consumer is not None and args.check_api is None:
+        cli.error("--consumer requires --check-api")
     if args.api_json and (args.check_api is None or args.build_lib is not None):
         cli.error("--api-json requires --check-api without --build-lib")
     if args.check_api is not None:
@@ -155,22 +184,11 @@ def main(Machine, display):
             machine.prepare()
             description = None
             if args.target == "api":
-                import library_api
                 description = npm_library.describe(machine)
-                current = description[0]["unifer"]["api"]
-                if args.check_api is None:
-                    sys.stdout.buffer.write(library_api.encode(current).encode("utf-8"))
-                    return
                 try:
-                    report = library_api.compare(library_api.load(args.check_api), current)
+                    check_api(machine, args, description[0]["unifer"]["api"])
                 except PackageError as exc:
                     cli.error(str(exc))
-                output = (library_api.encode(report) if args.api_json else
-                          "\n".join(library_api.describe(report, machine)) + "\n")
-                sys.stdout.buffer.write(output.encode("utf-8"))
-                sys.stdout.buffer.flush()
-                if not report["compatible"]:
-                    sys.exit(1)
                 if args.build_lib is None:
                     return
             if args.build_lib is not None:

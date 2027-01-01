@@ -24,6 +24,7 @@ from intrinsics import ARRAY_OPS, MATH_CALLS, SIGNATURES, native_methods
 class Checker:
     def __init__(self, machine):
         self.vm = machine
+        self.review = None
         self.type_arguments = {}
         self.classes = machine.objects.layouts
         # Call sites are keyed by syntax node identity, not by identifier spelling.
@@ -590,6 +591,8 @@ class Checker:
             if key in names or (env is self.globals and (key in self.vm.functions or key in self.vm.tags)):
                 self.fail(node, f"duplicate binding {key}")
             names.add(key)
+            if self.review is not None and base(typ) == "Result" and not node.get("unpack"):
+                self.review.bind(self, env, key, typ, node)
             env[key] = typ
             env.pop(("@partial", key), None)
             if partial is not None and not (isinstance(typ, Signature) and
@@ -1556,7 +1559,9 @@ class Checker:
         if base(subject) in self.vm.enums:
             error = subject.args[1] if base(subject) == "Result" else None
             self.vm.checked.match_types[id(node)] = subject
-            self.vm.check_arms(node, base(subject), error)
+            if self.review is not None and error is not None:
+                self.review.subject(self, env, node, subject)
+            self.vm.check_arms(node, base(subject), error, review=self.review)
         elif subject is not None:
             self.fail(node, "match currently requires an enum value")
         mapping = self.bindings(subject)

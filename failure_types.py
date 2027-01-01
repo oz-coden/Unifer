@@ -69,6 +69,10 @@ class FailurePattern:
         return isinstance(value, Fault) and covered(str(value), {self.name})
 
 
+class ImpossiblePattern(StaticError):
+    """A known failure type disjoint from the current Err payload."""
+
+
 def pattern(key, error):
     """A lowercase name or _ still binds or ignores the entire Err payload."""
     if not is_failure(error) or not key[0].isupper():
@@ -79,5 +83,5 @@ def pattern(key, error):
         raise StaticError(f"unknown failure pattern Err({key})")
     if error != PENDING and not any(
             covered(key, {t}) or covered(t, {key}) for t in members(error)):
-        raise StaticError(f"impossible pattern Err({key}) for {error}")
+        raise ImpossiblePattern(f"impossible pattern Err({key}) for {error}")
     return FailurePattern(key)

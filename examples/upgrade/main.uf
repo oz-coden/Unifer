@@ -1,0 +1,13 @@
+import "pkg:Calc" as math;
+use math::compute as find;
+
+int read(int i) where {Console} {
+    auto result = find(i);
+    return match (result) {
+        Ok(n) => n,
+        Err(DivisionByZero) => 0,
+        Err(IndexOutOfBounds) => -1
+    };
+}
+
+void main() = println(read(2));

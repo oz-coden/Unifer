@@ -1,0 +1,6 @@
+namespace Calc;
+
+public Result<int, DivisionByZero | IndexOutOfBounds> compute(int i) {
+    println(i);
+    return try (12 // [1, 0][i]);
+}

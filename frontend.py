@@ -70,7 +70,7 @@ def declare_enum(vm, item):
         vm.globals[tag] = Function(tag) if fields else Case(name, tag, ())
 
 
-def check_arms(vm, node, name, error=None):
+def check_arms(vm, node, name, error=None, *, review=None):
     vm.offset = node.offset
     cases = vm.enums[name]
     missing = set(cases)
@@ -104,7 +104,14 @@ def check_arms(vm, node, name, error=None):
             vm.offset = slot.offset
             if not typed_errors and keys[0] in failures.NAMES:
                 raise StaticError(f"Err({keys[0]}) requires a failure type, got {error}")
-            test = failures.pattern(keys[0], error)
+            try:
+                test = failures.pattern(keys[0], error)
+            except failures.ImpossiblePattern as exc:
+                if review is None:
+                    raise
+                review.impossible(node, slot, str(exc))
+                # Preserve the pattern as a test, never as a new variable.
+                test = failures.FailurePattern(keys[0])
             if test:
                 vm.checked.failure_patterns[id(slot)] = test
             if not arm.get("conditional"):
@@ -114,11 +121,18 @@ def check_arms(vm, node, name, error=None):
     missing.update(f"Err({t})" for t in uncovered)
     if missing:
         vm.offset = node.offset
-        raise StaticError(f"non-exhaustive match on {name}: missing {', '.join(sorted(missing))}")
+        message = f"non-exhaustive match on {name}: missing {', '.join(sorted(missing))}"
+        if review is None or not typed_errors:
+            raise StaticError(message)
+        review.missing(node, message, sorted(missing))
 
 
-def check_program(vm, root, entry, try_types=None):
+def check_program(vm, root, entry, try_types=None, *, review=None):
     checker = getattr(vm, "checker_class", Checker)(vm)
+    if review is not None:
+        # Preliminary try types and call targets can change between passes.
+        review.reset()
+        checker.review = review
     checker.try_types = try_types
     checker.run(root)
     if entry is not None:
@@ -130,7 +144,7 @@ def check_program(vm, root, entry, try_types=None):
     return checker
 
 
-def resolve(vm, root, entry=None, *, interactive=False):
+def resolve(vm, root, entry=None, *, interactive=False, review=None):
     """Resolve declarations and check a fresh program without evaluating it."""
     if vm.project:
         vm.project.validate(root, vm)
@@ -175,7 +189,7 @@ def resolve(vm, root, entry=None, *, interactive=False):
     for name in vm.objects.decls:
         vm.objects.layout(name)
     vm.objects.check_permits(interactive)
-    checker = check_program(vm, root, entry)
+    checker = check_program(vm, root, entry, review=review)
     pending = set(checker.try_sites)
     while pending:
         # Resolve calls before inferring failures. Recheck the same tree so
@@ -193,7 +207,7 @@ def resolve(vm, root, entry=None, *, interactive=False):
         pending = waiting
         vm.checked = AnalysisTables()
         vm.objects.clear_selections()
-        checker = check_program(vm, root, entry, inferred)
+        checker = check_program(vm, root, entry, inferred, review=review)
     if vm.project and vm.project.library:
         vm.project.library_names = vm.project.library_functions(vm)
     return checker
@@ -214,6 +228,8 @@ def check_effects(checker):
 
 
 def analyze(vm, root, checker, entry=None):
+    if checker.review is not None:
+        raise StaticError("diagnostic analysis cannot be used for execution or export")
     analysis = check_effects(checker)
     vm.checked.lazy_items.update({site: typ.item for site, typ in checker.suffix_types.items()
                             if isinstance(typ, Applied) and typ.name in ("Stream", "Sequence")})

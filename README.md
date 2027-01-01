@@ -6,6 +6,16 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 0.55.0 の変更点
+
+**ライブラリの更新に合わせて、利用側の `match` と `where` をまとめて検査できます。** `--check-api` に `--consumer` で Unifer アプリを指定します。
+
+```sh
+python3 unifer.py --check-api examples/upgrade/api.json --consumer examples/upgrade examples/upgrade/calc
+```
+
+[更新例](examples/upgrade/main.uf)では、ライブラリが新たに `IndexOutOfBounds` を返し、`Console` を使います。以前の API と互換性がないため、終了コードは 1 です。アプリは両方に対応済みで、利用側の判定は `OK` です。[利用側の診断](docs/packages.md#利用側の診断)では、未対応のコードで問題の位置や発生元を確認する手順を説明します。
+
 ## 0.54.0 の変更点
 
 **npm ライブラリの公開 API を前の版と比較できます。** たとえば `Result<int, DivisionByZero>` を返す関数に `IndexOutOfBounds` が加わると、`return.Err` に新しい失敗型があることを報告します。関数の外に伝わる効果が増えた場合は、発生元までの呼び出し経路を表示します。
