@@ -301,6 +301,31 @@ int read(int i) where {} {
 
 利用側では現在のソースを静的に検査します。アプリや旧版の JavaScript は実行しません。以前から存在する問題も報告されるため、検出された箇所すべてが今回の変更によるとは限りません。TypeScript の利用側は、生成した型宣言と `tsc --strict` で別途検査してください。
 
+### 新旧の依存先での比較
+
+旧版の Unifer ソースを入手できる場合は `--previous-lib OLD` と `--consumer APP` を組み合わせます。現在のアプリが `pkg:` で参照する新版のパッケージを最後に指定します。旧版は別のディレクトリに置きます。Unifer と npm のパッケージ名はそれぞれ新旧で一致する必要があります。
+
+```sh
+python3 unifer.py --previous-lib examples/upgrade/previous --consumer examples/upgrade examples/upgrade/calc
+python3 unifer.py --previous-lib examples/upgrade/previous --consumer examples/upgrade --api-json --new-only examples/upgrade/calc
+```
+
+[旧版](../examples/upgrade/previous/lib.uf)は `DivisionByZero` を返す可能性があります。[新版](../examples/upgrade/calc/lib.uf)では `IndexOutOfBounds` と `Console` が加わります。更新前のアプリを再現するには、前節の `read` に差し替えてください。新規に `where {}` の超過と `Err(IndexOutOfBounds)` の不足が報告されます。さらに `Err(DivisionByZero)` の枝も取り除くと、その不足は既存の問題です。`--new-only` では同じ `match` のうち `Err(IndexOutOfBounds)` の不足だけが残ります。
+
+| 表示 | 意味 |
+|---|---|
+| NEW | 旧版の検査が完了し、新版で初めて観測された問題 |
+| EXISTING | 同じ位置で新旧両方にある問題 |
+| RESOLVED | 新版の検査が完了し、旧版にだけあった問題 |
+| UNKNOWN | 一方の検査を続行できず、問題の増減を確定できない |
+
+比較単位は診断の位置と種類、該当する失敗パターンまたは効果です。同じ行に複数あれば項目ごとに数えます。呼び出し経路だけの変化は新規の問題になりません。分岐や効果以外のエラーは診断文も比較します。構文・型などのエラーで検査が中断した場合、未検査の範囲に問題がないとは判断できません。
+
+- `--api-json` では `consumer.diagnostics` に現在の問題と `status`、`consumer.comparison` に旧版の判定 `previousOk`、完了状態 `previousComplete`、件数 `counts`、旧版だけの問題 `previousOnly` が入ります。`consumer.ok` と `consumer.complete` は新版の結果です。
+- `--new-only` は利用側の診断の表示だけを絞ります。API の非互換、現在のアプリの問題、旧版の検査中断はいずれも終了コード 1 でビルドを止めます。解消された問題だけならビルドを妨げません。
+- `--check-api FILE` を併用すると旧版の公開契約と FILE の一致も確認します。JSON だけでは以前の内部処理を復元できません。`--locked` はアプリと新旧のライブラリについて、各ディレクトリに保存されたロックを検査します。
+- 依存先は間接参照でも切り替えられます。旧版と既存の別の依存関係で同名パッケージの参照先が衝突する場合は比較できません。アプリ自体の変更履歴や外部 JavaScript の実行結果は比較対象外です。
+
 ### 既存の npm パッケージを利用する例
 
 [見出し ID の生成](../examples/npm/heading-ids/lib.uf)では change-case の kebabCase を利用します。依存の登録には上記の pkg add を使います。配布する package.json の dependencies には、公開関数から利用する npm パッケージの版を固定して記録します。

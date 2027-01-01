@@ -1,4 +1,6 @@
 """Check one consumer against the actual Unifer sources of a library update."""
+import re
+
 from contract_review import Issue, Review
 from diagnostics import Unsupported
 from frontend import check_effects
@@ -14,10 +16,16 @@ def position(project, offset):
 
 
 def record(project, issue):
-    evidence = [dict(name=name, steps=[dict(position(project, step.offset), label=step.label)
+    # A captured formal's raw offset includes all preceding dependencies.
+    # Localize it before comparing two independently assembled syntax trees.
+    def localize(text):
+        return re.sub(r"(effectOf\(\w+@)(\d+)\)",
+                      lambda m: m[1] + project.describe(int(m[2])) + ")", text)
+
+    evidence = [dict(name=localize(name), steps=[dict(position(project, step.offset), label=step.label)
                                       for step in path]) for name, path in issue.evidence]
-    return dict(position(project, issue.offset), kind=issue.kind, message=issue.message,
-                items=list(issue.items), hint=issue.hint, evidence=evidence)
+    return dict(position(project, issue.offset), kind=issue.kind, message=localize(issue.message) if issue.kind == "effect-bound" else issue.message,
+                items=list(map(localize, issue.items)), hint=issue.hint, evidence=evidence)
 
 
 def inspect(vm, library, *, locked=False):
@@ -56,9 +64,16 @@ def describe(result):
 
     state = "OK" if result["ok"] else "failed" if result["complete"] else "incomplete"
     yield f"Consumer {result['entry']} ({state})"
-    for item in result["diagnostics"]:
-        yield f"  {at(item)}  {item['message']}"
-        if item["hint"]:
+    items = result["diagnostics"]
+    if comparison := result.get("comparison"):
+        yield "  " + ", ".join(f"{n} {k}" for k, n in comparison["counts"].items())
+        if not comparison["previousComplete"] or not result["complete"]:
+            yield "  Comparison incomplete. Unconfirmed differences are marked unknown."
+        items = items + comparison["previousOnly"]
+    for item in items:
+        status = item["status"].upper() + " " if "status" in item else ""
+        yield f"  {status}{at(item)}  {item['message']}"
+        if item["hint"] and item.get("status") != "resolved":
             yield "    " + item["hint"]
         for evidence in item["evidence"]:
             yield "    " + evidence["name"]

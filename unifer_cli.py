@@ -16,12 +16,18 @@ import npm_bridge
 def check_api(machine, args, current):
     """Report both verdicts before the caller may build from this same API."""
     import library_api
-    if args.check_api is None:
+    import consumer_api
+    if args.check_api is None and args.previous_lib is None:
         sys.stdout.buffer.write(library_api.encode(current).encode("utf-8"))
         return
-    report = library_api.compare(library_api.load(args.check_api), current)
-    if args.consumer is not None:
-        import consumer_api
+    if args.previous_lib is not None:
+        import consumer_delta
+        report = consumer_delta.check_update(machine, current, args.previous_lib, args.consumer,
+                                             precision=args.precision, locked=args.locked,
+                                             new_only=args.new_only, baseline=args.check_api)
+    else:
+        report = library_api.compare(library_api.load(args.check_api), current)
+    if args.consumer is not None and args.previous_lib is None:
         consumer = machine.from_file(args.consumer, args.debug, precision=args.precision,
                                      buffers=machine.project.original)
         report["consumer"] = consumer_api.inspect(consumer, machine.project, locked=args.locked)
@@ -34,7 +40,8 @@ def check_api(machine, args, current):
         output = "\n".join(lines) + "\n"
     sys.stdout.buffer.write(output.encode("utf-8"))
     sys.stdout.buffer.flush()
-    if not report["compatible"] or (args.consumer is not None and not report["consumer"]["ok"]):
+    if (not report["compatible"] or (args.consumer is not None and not report["consumer"]["ok"])
+            or (args.previous_lib is not None and not report["consumer"]["comparison"]["previousComplete"])):
         sys.exit(1)
 
 
@@ -71,6 +78,10 @@ def main(Machine, display):
                      help="check against a snapshot or npm package before an optional --build-lib")
     cli.add_argument("--consumer", type=Path, metavar="APP",
                      help="also check the Unifer application importing this library with pkg:")
+    cli.add_argument("--previous-lib", type=Path, metavar="OLD",
+                     help="compare the same --consumer against old and current library sources")
+    cli.add_argument("--new-only", action="store_true",
+                     help="show only newly observed consumer issues (requires --previous-lib)")
     cli.add_argument("--api-json", action="store_true", help="print the --check-api report as JSON")
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
@@ -101,11 +112,16 @@ def main(Machine, display):
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
     args.effects = args.effects or args.explain_effects
-    if args.consumer is not None and args.check_api is None:
+    comparing = args.check_api is not None or args.previous_lib is not None
+    if args.new_only and args.previous_lib is None:
+        cli.error("--new-only requires --previous-lib")
+    if args.previous_lib is not None and args.consumer is None:
+        cli.error("--previous-lib requires --consumer")
+    if args.consumer is not None and not comparing:
         cli.error("--consumer requires --check-api")
-    if args.api_json and (args.check_api is None or args.build_lib is not None):
-        cli.error("--api-json requires --check-api without --build-lib")
-    if args.check_api is not None:
+    if args.api_json and (not comparing or args.build_lib is not None):
+        cli.error("--api-json requires --check-api or --previous-lib without --build-lib")
+    if comparing:
         if args.target:
             cli.error("--check-api can only be combined with --build-lib")
         args.target = "api"

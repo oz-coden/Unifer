@@ -6,6 +6,16 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 0.56.0 の変更点
+
+**依存先を更新したとき、新たに発生した問題を利用側の既存の問題と区別できます。** 旧版と新版のソースを指定して、同じ Unifer アプリを 2 回検査します。依存バージョンやロックファイルの書き換えは不要です。
+
+```sh
+python3 unifer.py --previous-lib examples/upgrade/previous --consumer examples/upgrade examples/upgrade/calc
+```
+
+[更新例のアプリ](examples/upgrade/main.uf)は新版の失敗型に対応済みです。旧版で到達不能だった分岐が有効になり、解消が 1 件となります。API 自体は非互換のため、終了コードは 1 です。利用側の新規の問題だけを見るには `--new-only` を追加してください。[新旧の依存先での比較](docs/packages.md#新旧の依存先での比較)に判定方法を記載しています。
+
 ## 0.55.0 の変更点
 
 **ライブラリの更新に合わせて、利用側の `match` と `where` をまとめて検査できます。** `--check-api` に `--consumer` で Unifer アプリを指定します。
