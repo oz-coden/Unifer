@@ -1,0 +1,17 @@
+{
+  "exports": {
+    "headingIds": {
+      "async": false,
+      "effects": [
+        "Npm"
+      ],
+      "parameters": [
+        "Array<String>"
+      ],
+      "returns": "Array<String>"
+    }
+  },
+  "format": "unifer.api/1",
+  "name": "@example/heading-ids",
+  "version": "0.1.0"
+}

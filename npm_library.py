@@ -11,7 +11,7 @@ from package_manifest import PackageError, read_json, save
 from overloads import inputs
 import ir_ts
 import ir_types
-import failure_types as failures
+import library_api
 import npm_project
 import scalar_ir
 
@@ -19,21 +19,11 @@ OUTPUTS = ("index.mjs", "index.d.mts", "package.json")
 MARKER = ".unifer-library"
 
 
-def boundary(shape):
-    """Check that a JS caller can create and consume this public shape."""
-    if isinstance(shape, str):
-        return shape in ("string", "boolean", "bigint", "IntRange", "Failure", "None", *ir_types.NUMBERS)
-    kind, *items = shape
-    if kind == "Failures":
-        return all(t in failures.LEAVES for t in items)
-    return (kind.split(":")[0] in ("Array", "Tuple", "Map", "Set", "Option", "Result")
-            and all(map(boundary, items)))
-
-
-def prepare(vm, *, typed=True):
+def describe(vm):
+    """Validate and lower once for inspection, comparison and distribution."""
     project = vm.project
     if not project or not project.library_names:
-        raise PackageError("--build-lib needs the entry of a package with library.exports in unifer.json")
+        raise PackageError("library export needs the entry of a package with library.exports in unifer.json")
     graph = project.packages
     names = project.library_names
     program = scalar_ir.lower(vm, "library", exports=tuple(names.values()))
@@ -46,7 +36,7 @@ def prepare(vm, *, typed=True):
         if required:
             raise Unsupported(f"library export {name} requires a host for {', '.join(sorted(required))}")
         for t in [*fn["types"][:fn["params"]], fn["returns"]]:
-            if t != "void" and not boundary(ir_types.schema(t)):
+            if t != "void" and not library_api.boundary(ir_types.schema(t)):
                 raise Unsupported(f"library export {name} cannot expose {t} to JavaScript")
         bindings.append((name, tuple(p.parts[1] for p in inputs(decl))))
 
@@ -65,7 +55,13 @@ def prepare(vm, *, typed=True):
         "types": "./index.d.mts", "dependencies": dependencies,
         "unifer": {"effects": effects},
     }
-    source = ir_ts.emit(program, typed=typed, npm=project.npm, library=bindings)
+    manifest["unifer"]["api"] = library_api.snapshot(vm, program, package, manifest["version"])
+    return manifest, program, bindings
+
+
+def prepare(vm, *, typed=True, description=None):
+    manifest, program, bindings = description or describe(vm)
+    source = ir_ts.emit(program, typed=typed, npm=vm.project.npm, library=bindings)
     return manifest, source
 
 
@@ -117,8 +113,8 @@ def install(folder, destination):
         raise
 
 
-def build(vm, destination, *, check_only=False):
-    manifest, source = prepare(vm)
+def build(vm, destination, *, check_only=False, description=None):
+    manifest, source = prepare(vm, description=description)
     if check_only:
         return
     graph = vm.project.packages

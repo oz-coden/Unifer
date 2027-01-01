@@ -40,6 +40,11 @@ def main(Machine, display):
     exports = cli.add_mutually_exclusive_group()
     exports.add_argument("--build-lib", type=Path, metavar="DIR",
                          help="build an npm library from unifer.json (with --check: validate without writing)")
+    exports.add_argument("--emit-api", dest="target", action="store_const", const="api",
+                         help="write a public library API snapshot to stdout")
+    cli.add_argument("--check-api", type=Path, metavar="BASELINE",
+                     help="check against a snapshot or npm package before an optional --build-lib")
+    cli.add_argument("--api-json", action="store_true", help="print the --check-api report as JSON")
     exports.add_argument("--emit-ir-json", dest="target", action="store_const", const="json",
                          help="export standalone int/bool IR as JSON")
     exports.add_argument("--emit-c", dest="target", action="store_const", const="c",
@@ -69,10 +74,16 @@ def main(Machine, display):
     hosts.add_argument("--allow-url", action="append", help="allow GET of this exact HTTPS URL (repeatable)")
     args = cli.parse_args()
     args.effects = args.effects or args.explain_effects
-    if args.build_lib is not None:
-        args.target = "library"
+    if args.api_json and (args.check_api is None or args.build_lib is not None):
+        cli.error("--api-json requires --check-api without --build-lib")
+    if args.check_api is not None:
+        if args.target:
+            cli.error("--check-api can only be combined with --build-lib")
+        args.target = "api"
+    if args.build_lib is not None or args.target == "api":
+        args.target = args.target or "library"
         if args.responses or args.allow_url or args.allow_list or args.allow_read or args.allow_write:
-            cli.error("--build-lib does not take host grants")
+            cli.error("library inspection and builds do not take host grants")
     suite = args.test or args.bench is not None
     if suite and (not args.file or args.target or args.emit_ir or args.check or args.effects):
         cli.error("test and benchmark modes require a file and no other action")
@@ -139,11 +150,31 @@ def main(Machine, display):
         if suite:
             machine.run(check_only=True, suite=True)
             sys.exit(0 if machine.run_suite(args.bench) else 1)
-        if args.build_lib is not None or (machine.project.library and args.target in ("ts", "js")):
+        if args.target in ("api", "library") or (machine.project.library and args.target in ("ts", "js")):
             import npm_library
             machine.prepare()
+            description = None
+            if args.target == "api":
+                import library_api
+                description = npm_library.describe(machine)
+                current = description[0]["unifer"]["api"]
+                if args.check_api is None:
+                    sys.stdout.buffer.write(library_api.encode(current).encode("utf-8"))
+                    return
+                try:
+                    report = library_api.compare(library_api.load(args.check_api), current)
+                except PackageError as exc:
+                    cli.error(str(exc))
+                output = (library_api.encode(report) if args.api_json else
+                          "\n".join(library_api.describe(report, machine)) + "\n")
+                sys.stdout.buffer.write(output.encode("utf-8"))
+                sys.stdout.buffer.flush()
+                if not report["compatible"]:
+                    sys.exit(1)
+                if args.build_lib is None:
+                    return
             if args.build_lib is not None:
-                npm_library.build(machine, args.build_lib, check_only=args.check)
+                npm_library.build(machine, args.build_lib, check_only=args.check, description=description)
             else:
                 _, source = npm_library.prepare(machine, typed=args.target == "ts")
                 sys.stdout.buffer.write((source + "\n").encode("utf-8"))

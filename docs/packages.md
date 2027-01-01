@@ -238,6 +238,39 @@ int と nat は bigint に変換します。nat の引数は負数を拒否し�
 
 非同期処理を待つ関数は Promise を返します。package.json の unifer.effects に公開関数ごとの推論結果を記録します。TypeScript の型検査は Unifer の効果を強制しません。Network、FileRead、FileWrite のように別途ホスト設定が必要な操作は、ライブラリ出力では診断します。依存する npm パッケージは利用先の Node.js の権限で動作します。
 
+### 公開 API の互換性検査
+
+リリース済みのライブラリと開発中の版を比較します。`--emit-api` は `library.exports` に指定した関数の契約を標準出力に書き出します。次の例では旧版のソースを `old-lib`、開発中のソースを `my-lib` に置きます。両方に同じ `library.name` が必要です。
+
+```sh
+python3 unifer.py --emit-api old-lib > api.json
+python3 unifer.py --check-api api.json my-lib
+python3 unifer.py --check-api api.json --api-json my-lib
+```
+
+比較用の `api.json` はリリースごとに保存します。検査の直前に開発中の版から作り直すと差分を検出できません。0.54.0 以降で作成した npm パッケージは `package.json` の `unifer.api` に同じ情報を含みます。`--check-api` にはこのファイルか、それを含むディレクトリも指定できます。0.53.0 以前の `unifer.effects` だけでは引数や失敗型が分からないため、旧版のソースで 0.54.0 の `--emit-api` を実行してください。
+
+```sh
+python3 unifer.py --check-api dist/my-lib --build-lib dist/my-lib my-lib
+```
+
+この例では既存の配布物を読み、互換性を保つ場合だけ再ビルドします。差分の検査は tsc の起動や出力先の変更より前に行います。初回は `--build-lib` 単独で作成できます。`--check` を併用すると変換まで検査し、書き込みません。比較だけなら npm 依存のインストールや tsc は不要です。`--locked` は通常どおり依存の復元状態も検査します。
+
+| 変更 | 判定の理由 |
+|---|---|
+| 公開関数の追加、削除 | 追加は互換です。削除と改名は既存の import を壊します。 |
+| 引数の個数、同期と Promise の切り替え | 呼び出し方が変わるため、いずれも非互換です。 |
+| 外へ伝わる効果の追加 | `Console` や未捕捉の `DivisionByZero` などの追加は非互換です。削除は互換です。 |
+| 戻り値の失敗型の拡大 | `return.Err` に新しい失敗型が加わると利用側の分岐が不足し得ます。縮小は互換です。 |
+| 引数の失敗型の縮小 | 以前渡せた値が拒否されるため非互換です。拡大は互換です。 |
+| 整数の引数 | `int` から `nat` に変わると負数を渡せなくなります。逆方向は互換です。 |
+
+失敗型は上位型の関係を含めて比較します。`Never` は空集合です。`DivisionByZero` は `MathError` の範囲内です。入れ子の `Result` は `return.Ok.Err` のように位置を区別します。ほかの型変更は原則として非互換と判定します。`try` が捕捉した失敗は外へ伝わる効果に含めません。公開戻り値が初めから `Result<int, Failure>` の場合、その範囲内で実装の失敗が増えても型の差分はありません。
+
+検査対象は npm 向けに変換された公開契約です。引数名、宣言順、内部関数の名前やパッケージの版番号だけを変更しても非互換にはなりません。通常の事前条件は `PreconditionViolation` の可能性として記録します。条件式の強弱、計算結果、依存パッケージの実際の挙動は判定しません。
+
+比較が成立した場合、互換なら終了コード 0、非互換なら 1 です。比較用 JSON の不備やパッケージ名の不一致は 2 です。型検査やビルド自体も失敗することがあるため、自動処理で差分を分類するには `--api-json` を比較単独で使います。標準出力の `compatible` と `changes` を確認してください。各変更には公開名 `export`、位置 `path`、分類 `kind`、詳細 `detail`、非互換かを示す `breaking` が入ります。入力は UTF-8 の JSON（最大 256 KiB）です。比較元の JavaScript は実行しません。
+
 ### 既存の npm パッケージを利用する例
 
 [見出し ID の生成](../examples/npm/heading-ids/lib.uf)では change-case の kebabCase を利用します。依存の登録には上記の pkg add を使います。配布する package.json の dependencies には、公開関数から利用する npm パッケージの版を固定して記録します。

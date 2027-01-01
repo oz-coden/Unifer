@@ -6,6 +6,16 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 0.54.0 の変更点
+
+**npm ライブラリの公開 API を前の版と比較できます。** たとえば `Result<int, DivisionByZero>` を返す関数に `IndexOutOfBounds` が加わると、`return.Err` に新しい失敗型があることを報告します。関数の外に伝わる効果が増えた場合は、発生元までの呼び出し経路を表示します。
+
+```sh
+python3 unifer.py --check-api examples/npm/heading-ids/api.json examples/npm/heading-ids
+```
+
+[公開 API の互換性検査](docs/packages.md#公開-api-の互換性検査)には、比較用 JSON の作成方法、互換性の判定基準、ビルド前に検査する手順を掲載しています。
+
 ## 0.53.0 の変更点
 
 **`try` が捕捉する失敗を型で確認できます。** [配列から除数を選ぶ例](examples/effects/failures.uf)では、添字が範囲外の場合と、選んだ値が 0 の場合を区別します。
