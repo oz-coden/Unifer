@@ -11,6 +11,7 @@ from package_manifest import PackageError, read_json, save
 from overloads import inputs
 import ir_ts
 import ir_types
+import failure_types as failures
 import npm_project
 import scalar_ir
 
@@ -23,6 +24,8 @@ def boundary(shape):
     if isinstance(shape, str):
         return shape in ("string", "boolean", "bigint", "IntRange", "Failure", "None", *ir_types.NUMBERS)
     kind, *items = shape
+    if kind == "Failures":
+        return all(t in failures.LEAVES for t in items)
     return (kind.split(":")[0] in ("Array", "Tuple", "Map", "Set", "Option", "Result")
             and all(map(boundary, items)))
 

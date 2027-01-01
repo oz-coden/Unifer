@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 
 from diagnostics import StaticError
+import failure_types as failures
 from grammar.parser import Node
 
 
@@ -108,6 +109,8 @@ def refine_evidence(left, right):
     """
     if left is None:
         return right
+    if failures.is_failure(left) and failures.is_failure(right):
+        return failures.union(left, right)
     if isinstance(left, Nominal) and isinstance(right, Nominal) and left.name == right.name:
         return Nominal(left.name, tuple(map(refine_evidence, left.args, right.args)))
     if isinstance(left, Applied) and isinstance(right, Applied) and left.name == right.name:
@@ -158,6 +161,11 @@ def typename(node):
     if not node:
         return "void"
     typ = unwrap(node)
+    if typ.kind == "type" and len(typ.parts) > 1:
+        alternatives = [typename(part) for part in typ.parts[::2]]
+        if not all(failures.is_failure(t) for t in alternatives):
+            raise StaticError("union types require failure types")
+        return failures.union(*alternatives)
     if typ.kind == "simpleType" and typ.parts[0] == "typeOf":
         raise StaticError("typeOf requires a binding declaration")
     if typ.kind == "namedType" and typ.parts[0] == "Range":

@@ -5,6 +5,7 @@ from native_runner import run
 from ir_schema import BRANCHES, COMPARE, tail_sites, validate
 from diagnostics import Unsupported
 import typed_ops
+import failure_types as failures
 
 MATH = {"+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "**": "POW",
         "//": "QUOT", "%": "MOD", "gcd": "GCD", "lcm": "LCM"}
@@ -39,6 +40,10 @@ def compare(op, x, y):
     if op in ("==", "===", "!=", "!=="):
         return f"boolean({'!' if op[0]=='!' else ''}equal({x},{y},{int(len(op)==3)}))"
     return f"boolean(compare({x},{y}) {COMPARE[op]} 0)"
+
+
+def failure_test(value, typ):
+    return " || ".join(f"!strcmp({value},{literal(name)})" for name in failures.runtime_names(typ)) or "0"
 
 
 def expression(op, a, typ, tags):
@@ -81,9 +86,18 @@ def expression(op, a, typ, tags):
     if op == "call":
         return f"v = f{a[0]}(depth+1,{args(a[1:])});"
     if op == "attempt":
-        return (f"v = f{a[0]}(depth+1,{args(a[1:])});\n"
+        error, captures = typed_ops.attempt_args(a)
+        check = "" if error == "Failure" else (
+            f'if (fault && !({failure_test("fault", error)})) fatal("UnexpectedFailure");\n')
+        return (f"v = f{a[0]}(depth+1,{args(captures)});\n{check}"
                 "if (fault) { v = wrap(ERR,text(fault,strlen(fault))); fault = NULL; }\n"
                 "else v = wrap(OK,v);")
+    if op == "result.failureIs":
+        item = f"{x}->items[0]"
+        test = " || ".join(
+            f"({item}->n == {len(name)} && !memcmp({item}->bytes,{literal(name)},{len(name)}))"
+            for name in failures.runtime_names(a[1]))
+        return f"v = boolean({x}->kind == ERR && ({test}));"
     if op == "instance":
         return f"v = group(OBJECT,{tags[a[0]]},{literal(a[0])},{len(a)-1},{args(a[1:])});"
     if op == "namedTuple":

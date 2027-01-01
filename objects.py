@@ -53,6 +53,12 @@ class Objects:
         self.selected_methods = {}
         self.permitted = {}
 
+    def clear_selections(self):
+        self.selected_ctors.clear()
+        self.selected_methods.clear()
+        self.creation_names.clear()
+        self.delegations.clear()
+
     def declare(self, decl):
         name = decl.parts[1]
         if name in self.decls:

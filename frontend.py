@@ -7,7 +7,8 @@ from types import MappingProxyType
 from declarations import expand_aliases, prepare_constants
 from diagnostics import Unsupported, StaticError
 from effects import Effects
-from grammar.parser import check
+import failure_types as failures
+from grammar.parser import Node, check
 import ir
 from numeric import NUMERIC
 from overloads import groups, normalize
@@ -32,6 +33,8 @@ class AnalysisTables:
     type_arguments: dict = field(default_factory=dict)
     case_types: dict = field(default_factory=dict)
     enum_parameters: dict = field(default_factory=dict)
+    failure_patterns: dict = field(default_factory=dict)
+    match_types: dict = field(default_factory=dict)
 
     def snapshot(self, checker):
         """Detach the published tables from mutable checking and inference state."""
@@ -67,31 +70,64 @@ def declare_enum(vm, item):
         vm.globals[tag] = Function(tag) if fields else Case(name, tag, ())
 
 
-def check_arms(vm, node, name):
+def check_arms(vm, node, name, error=None):
     vm.offset = node.offset
     cases = vm.enums[name]
     missing = set(cases)
+    uncovered = set()
+    typed_errors = name == "Result" and failures.is_failure(error)
+    if typed_errors:
+        missing.remove("Err")
+        if error != failures.PENDING:
+            uncovered = failures.members(error)
     for arm in node.all("arm"):
         pattern = arm.get("pattern")
         tag = pattern.parts[0]
         if tag == "_":
             if not arm.get("conditional"):
                 missing.clear()
+                uncovered.clear()
             continue
         if tag not in cases:
             raise Unsupported(f"unknown {name} case: {tag}")
-        keys = [p.parts[0] for p in pattern.all("pattern")]
+        slots = pattern.all("pattern")
+        keys = [p.parts[0] for p in slots]
         if len(keys) != len(cases[tag]):
             raise Unsupported(f"wrong pattern arity: {tag}")
         names = [k for k in keys if k != "_"]
         if (len(set(names)) != len(names) or any(
                 not k.isidentifier() or k in vm.tags or k in ("true", "false")
-                for k in names) or any(len(p.parts) > 1 for p in pattern.all("pattern"))):
+                for k in names) or any(len(p.parts) > 1 for p in slots)):
             raise Unsupported("expected distinct bindings or _ in case pattern")
+        if name == "Result" and tag == "Err" and error is not None:
+            slot = slots[0]
+            vm.offset = slot.offset
+            if not typed_errors and keys[0] in failures.NAMES:
+                raise StaticError(f"Err({keys[0]}) requires a failure type, got {error}")
+            test = failures.pattern(keys[0], error)
+            if test:
+                vm.checked.failure_patterns[id(slot)] = test
+            if not arm.get("conditional"):
+                uncovered = {e for e in uncovered if test and not failures.accepts(test.name, e)}
         if not arm.get("conditional"):
             missing.discard(tag)
+    missing.update(f"Err({t})" for t in uncovered)
     if missing:
-        raise Unsupported(f"non-exhaustive match on {name}: missing {', '.join(sorted(missing))}")
+        vm.offset = node.offset
+        raise StaticError(f"non-exhaustive match on {name}: missing {', '.join(sorted(missing))}")
+
+
+def check_program(vm, root, entry, try_types=None):
+    checker = getattr(vm, "checker_class", Checker)(vm)
+    checker.try_types = try_types
+    checker.run(root)
+    if entry is not None:
+        checker.check_type_uses(entry)
+        if expr := entry.get("expr"):
+            checker.entry_type = checker.infer(expr, checker.globals)
+        else:
+            checker.block(Node("block", [entry], 0), checker.globals.copy(), "void")
+    return checker
 
 
 def resolve(vm, root, entry=None, *, interactive=False):
@@ -123,7 +159,7 @@ def resolve(vm, root, entry=None, *, interactive=False):
             declare_enum(vm, item)
         elif item.kind == "alias" and item.parts[0] == "distinct":
             name = item.parts[2]
-            if name in vm.aliases or name in NUMERIC | {"bool", "String", "Array", "Task", "Running", "Failure", "Self"}:
+            if name in vm.aliases or name in NUMERIC | failures.TYPES | {"bool", "String", "Array", "Task", "Running", "Self"}:
                 raise StaticError(f"conflicting distinct type {name}")
             vm.aliases[name] = item
         elif item.kind not in ("binding", "constant", "alias"):
@@ -139,8 +175,25 @@ def resolve(vm, root, entry=None, *, interactive=False):
     for name in vm.objects.decls:
         vm.objects.layout(name)
     vm.objects.check_permits(interactive)
-    checker = getattr(vm, "checker_class", Checker)(vm)
-    checker.run(root)
+    checker = check_program(vm, root, entry)
+    pending = set(checker.try_sites)
+    while pending:
+        # Resolve calls before inferring failures. Recheck the same tree so
+        # annotations, joins, generic calls and editor hints see final types.
+        checker.finish_arguments()
+        analysis = Effects(checker)
+        analysis.solve()
+        inferred = analysis.infer_try_types()
+        # Nested overloaded calls may require another round. Every round
+        # must finish at least one site and never reopen a completed one.
+        waiting = {key for key, error in inferred.items() if error is failures.PENDING}
+        if waiting and not waiting < pending:
+            checker.fail(next(node for key, node in checker.try_sites.items() if key in waiting),
+                         "cyclic try inference: annotate the Result argument")
+        pending = waiting
+        vm.checked = AnalysisTables()
+        vm.objects.clear_selections()
+        checker = check_program(vm, root, entry, inferred)
     if vm.project and vm.project.library:
         vm.project.library_names = vm.project.library_functions(vm)
     return checker
@@ -151,6 +204,10 @@ def check_effects(checker):
     checker.finish_arguments()
     analysis = Effects(checker)
     analysis.public_effects = analysis.run()
+    if checker.try_types is not None:
+        for key, actual in analysis.infer_try_types().items():
+            if not failures.accepts(checker.try_types.get(key, "Failure"), actual):
+                checker.fail(checker.try_sites[key], "unstable try inference: specify the call signature")
     checker.vm.effects = analysis.public_effects
     checker.vm.effect_reports = MappingProxyType(analysis.public_reports)
     return analysis

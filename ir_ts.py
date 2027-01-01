@@ -14,6 +14,8 @@ def ts_type(shape):
     if isinstance(shape, str):
         return '{readonly tag: "None"}' if shape == "None" else shape
     kind, *args = shape
+    if kind == "Failures":
+        return " | ".join(map(string, args)) or "never"
     if kind == "Instance":
         return "Instance" if not args else "Instance<" + " | ".join(map(string, args)) + ">"
     body = ", ".join(map(ts_type, args))
@@ -201,10 +203,22 @@ def statement(ins, pc, types, web, npm=None, suspended=(), typed=False, raw=(), 
             expr = web_numeric.emit(op, args, raw[dst])
             return f"r{dst} = {expr};"
         if op == "attempt":
-            params = "".join(f", r{r}" for r in args[1:])
+            error, captures = typed_ops.attempt_args(args)
+            params = "".join(f", r{r}" for r in captures)
             prefix = "await " if args[0] in suspended else ""
+            payload = "failure(e)"
+            if error != "Failure":
+                shape = typed_ops.schema(error)
+                payload = f"checked({payload}, {string(shape)})"
+                if typed:
+                    payload += " as " + ts_type(shape)
             return (f"try {{ r{dst} = ok({prefix}f{args[0]}(depth + 1{params})); }} "
-                    f"catch (e) {{ r{dst} = err(failure(e)); }}")
+                    f"catch (e) {{ r{dst} = err({payload}); }}")
+        if op == "result.failureIs":
+            from failure_types import runtime_names
+            names = string(runtime_names(args[1]))
+            src = f"r{args[0]}"
+            return f'r{dst} = {src}.tag === "Err" && {names}.includes({src}.value);'
         if op in typed_ops.CLASS_OPS:
             return class_statement(op, dst, args, suspended)
         if typed_ops.handles(op) or op in COMPARE:

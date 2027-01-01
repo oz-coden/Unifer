@@ -6,12 +6,38 @@ import operator
 import re
 
 from diagnostics import Fault, Unsupported
+from failure_types import FailurePattern
 from grammar.parser import Node
 import lazy_ops
 import numeric
 from objects import Instance, Method
 from taskhost import Task
 from valueops import Case, Collection, Distinct, TupleValue, underlying
+
+
+def checked_arm(vm, arm):
+    pattern = arm.get("pattern")
+    slots = tuple(vm.checked.failure_patterns.get(id(x), x.parts[0])
+                  for x in pattern.all("pattern"))
+    return pattern.parts[0], slots, arm.get("conditional"), arm.get("expr")
+
+
+def select_arm(vm, subject, arms, env, offset):
+    vm.offset = offset
+    if not isinstance(subject, Case):
+        raise Unsupported("match currently requires an enum value")
+    for tag, slots, guard, body in arms:
+        if tag not in ("_", subject.tag):
+            continue
+        if slots and isinstance(slots[0], FailurePattern):
+            if not slots[0].matches(subject.fields[0]):
+                continue
+            slots = ()
+        local = env.copy()
+        local.update((key, field) for key, field in zip(slots, subject.fields) if key != "_")
+        if guard is None or boolean(vm.expr(guard, local)):
+            return vm.expr(body, local)
+    raise Unsupported("no matching case")
 
 
 class TailCall(Exception):

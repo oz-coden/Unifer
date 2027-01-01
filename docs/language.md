@@ -175,9 +175,29 @@ int 同士と rat 同士の add があるとき、`auto f = add(_, _);` をロ�
 
 試作版の効果検査では、コールバックを実行する箇所が try の内側か外側かを区別します。[例](../examples/effects/callback.uf)の `recover` は `effectOf(f)` を持ちます。呼び出し側で具体的な関数を渡すと、その関数が起こす失敗を try で処理し、外部効果を呼び出し側に伝えます。同じ f を try の外でも呼ぶ場合は、その呼び出しからの失敗も伝わります。別名、ローカル関数による参照、既定引数を経由しても、関数引数を宣言位置で区別します。
 
-`--explain-effects` は解析で特定できた失敗を表示します。試作版の try の結果型は `Result<T, Failure>` です。失敗の和型の推論と、それを使った網羅性検査は今後の仕様です。
+### try の結果型と網羅性
 
-設計上、単独の try が返す `Result<T, E>` の E は、対象式から伝播し得る失敗型の和型です。重複は一つにまとめます。例えば int を返す呼び出しの効果が `{FileRead, FileNotFound, DivisionByZero}` なら、結果は `Result<int, FileNotFound | DivisionByZero>` で、FileRead は式の外部効果として残ります。match では Err の中の失敗型についても網羅性を検査します。公開された上限しか分からない場合、その範囲より狭い失敗型を仮定しません。
+`try expr` の型は `Result<T, E>` です。`T` は expr の型、`E` は expr から伝わる可能性のある失敗の集合です。実際の入力によって起きた失敗は、多くてもそのうちの一つです。`--explain-effects` で発生元を確認できます。
+
+| 式 | 推論する型 | 外に伝わる効果 |
+|---|---|---|
+| `try (12 // d)`（d は任意の int） | `Result<int, DivisionByZero>` | なし |
+| `try (12 // [3, 0][i])` | `Result<int, DivisionByZero \| IndexOutOfBounds>` | なし |
+| `try (12 // 2)` | `Result<int, Never>` | なし |
+| `try await fetchText(url)` | `Result<String, NetworkError \| PermissionDenied>` | Network |
+
+`Never` はここでは失敗の空集合です。`where d != 0` が成り立つ関数内の `try (12 // d)` も `Result<int, Never>` になります。呼び出し側で事前条件を証明できない場合、その呼び出しには `PreconditionViolation` が残ります。`try (try expr)` の外側は内側で処理した失敗を含みません。
+
+`|` で結合できるのは組み込みの失敗型です。`type Issues = DivisionByZero | IndexOutOfBounds;` のように別名を付けられます。順序と重複は無視し、`MathError | DivisionByZero` は `MathError` にまとめます。`Result<int, DivisionByZero>` は `Result<int, MathError>` や `Result<int, Failure>` に代入できます。逆向きの代入は拒否します。条件分岐を合流するときと `flatMap` で二つの失敗型を組み合わせるときは和を取ります。
+
+[実行例](../examples/effects/failures.uf)のように `match` で失敗ごとに分岐できます。
+
+- `Ok(n)` は成功時の値を束縛します。`Result<T, Never>` はこの枝だけで網羅できます。
+- `Err(DivisionByZero)` はその失敗だけに一致します。`Err(MathError)` はゼロ除算、オーバーフロー、定義域エラーに一致します。型名は変数を導入しません。
+- `Err(error)` は任意の失敗を束縛します。`Err(_)` は失敗を破棄し、外側の `_` は成功と失敗の両方に一致します。ガード付きの枝は網羅性の判定に数えません。
+- 引数のコールバック次第で失敗が変わる関数本体など、種類を限定できない場合は `Failure` を使います。上位型で宣言した結果を分解するときは、その型全体を受け取る枝が必要です。個々の下位型の列挙だけでは、将来の追加分を網羅できません。
+
+**移行時の注意**　`Failure` の系統の名前と `Never` は型名として予約されます。失敗を受け取る `Err` の中で大文字で始まる名前は型として検査します。以前のコードで変数として使っていた場合は小文字で始まる名前に変更してください。`readText` や `parseJson` が通常の戻り値として返す `Result<T, String>` では `Err(reason)` で文字列を受け取ります。`Err(DivisionByZero)` は文字列の比較には使えません。
 
 ## 実行と移植性
 

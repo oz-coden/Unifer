@@ -246,3 +246,34 @@ invalid(() => values.push(3n));
         subprocess.run(["tsc", "--strict", "--target", "ES2022", "--module", "NodeNext", "consumer.mts"],
                        check=True, cwd=app, timeout=90)
         subprocess.run(["node", "consumer.mjs"], check=True, cwd=app, timeout=20)
+
+    @unittest.skipUnless(shutil.which("tsc") and shutil.which("node"), "requires TypeScript and Node.js")
+    def test_failure_union_consumer(self):
+        self.project("""private int readAt(int i) = 12 // [3, 0][i];
+Result<int, DivisionByZero | IndexOutOfBounds> compute(int i) = try readAt(i);
+int recover(Result<int, DivisionByZero | IndexOutOfBounds> r) = match (r) {
+    Ok(x) => x, Err(DivisionByZero) => -1, Err(IndexOutOfBounds) => -2
+};
+Result<int, Never> safe() = try (1 + 2);
+""", ["compute", "recover", "safe"])
+        self.cli("--build-lib", "dist", ".")
+        (self.root / "consumer.mts").write_text("""import {compute, recover, safe} from "./dist/index.mjs";
+const issue = compute(1n);
+if (issue.tag === "Ok") throw Error("expected Err");
+const value: "DivisionByZero" | "IndexOutOfBounds" = issue.value;
+if (value !== "DivisionByZero" || recover(issue) !== -1n) throw Error("wrong failure");
+const sure = safe();
+if (sure.tag === "Err") {
+    const impossible: never = sure.value;
+    throw Error(impossible);
+}
+let rejected = false;
+try {
+    // @ts-expect-error The public contract excludes other members of MathError.
+    recover({tag:"Err", value:"Overflow"});
+} catch (e) { rejected = e instanceof TypeError; }
+if (!rejected) throw Error("missing boundary check");
+""", encoding="utf-8")
+        subprocess.run(["tsc", "--strict", "--target", "ES2022", "--module", "NodeNext", "consumer.mts"],
+                       check=True, cwd=self.root, timeout=90)
+        subprocess.run(["node", "consumer.mjs"], check=True, cwd=self.root, timeout=20)

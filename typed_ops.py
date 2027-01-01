@@ -3,6 +3,7 @@ from ir_schema import index, require
 import npm_bridge
 import ir_numeric
 import ir_library
+import failure_types as failures
 from ir_types import (ARRAYS, GROUPS, ITEMS, JSON_ITEMS, MAPS, NUMBERS, OPTIONS,
                       RESULT_ITEMS, SETS, accepts, array, class_container, class_item,
                       class_tag, comparable, error_type, fields, is_result, labels,
@@ -91,7 +92,7 @@ ARRAY_METHODS = {
 
 
 def handles(op):
-    if op in ir_library.OPS or op in ir_numeric.OPS or op == "attempt" or op in JSON_OPS or op in RESULT_OPS + LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
+    if op in ir_library.OPS or op in ir_numeric.OPS or op in ("attempt", "result.failureIs") or op in JSON_OPS or op in RESULT_OPS + LAZY_OPS + LAZY_CALLBACKS + ("memo.new", "memo.call"):
         return True
     return op in ("array.zip", "array.unzip", "array.chunked", "array.windowed", "isNone") or op in STANDARD or op in RANGE_METHODS or op in ARRAY_METHODS or op in TEXT or op in CALLBACKS or op in COLLECTIONS or op in (
         "npm", "tuple", "namedTuple", "field", "newMap", "newSet", "none", "some", "isSome", "unwrap", "orElse",
@@ -167,11 +168,13 @@ def check_callback(op, args, read, funcs):
         require(fn["types"][:fn["params"]] == [item, *map(read, args[2:])], "Result callback")
         out = fn["returns"]
         if op == "result.flatMap":
+            if is_result(out) and all(failures.valid(error_type(t)) for t in (seq, out)):
+                return f"Result<{primary(out)}, {failures.union(error_type(seq), error_type(out))}>"
             require(is_result(out) and error_type(seq) == error_type(out), "Result flatMap")
             return out
         if op == "result.mapError":
-            require(out == "String", "Result error type")
-            return f"Result<{primary(seq)}, String>"
+            require(out == "String" or failures.valid(out), "Result error type")
+            return f"Result<{primary(seq)}, {out}>"
         require(result_item(out), "Result map")
         return f"Result<{out}, {error_type(seq)}>"
     if op in OPTION_CALLBACKS:
@@ -224,6 +227,14 @@ def check_callback(op, args, read, funcs):
     return {"any": "bool", "all": "bool", "count": "int"}.get(op, seq)
 
 
+def attempt_args(args):
+    """Legacy attempts carry just captures. Refined attempts also name their error type."""
+    if len(args) > 1 and isinstance(args[1], str):
+        require(failures.valid(args[1]), "try failure type")
+        return args[1], args[2:]
+    return "Failure", args[1:]
+
+
 def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
     if op in ir_library.OPS:
         return ir_library.check(op, list(map(read, args)))
@@ -232,9 +243,15 @@ def check(op, args, read, funcs, npm=npm_bridge.DEFAULT):
     if op == "attempt":
         require(args and index(args[0], len(funcs)), "try expression")
         fn = funcs[args[0]]
-        require(fn["types"][:fn["params"]] == list(map(read, args[1:])) and result_item(fn["returns"]),
+        error, captures = attempt_args(args)
+        require(fn["types"][:fn["params"]] == list(map(read, captures)) and result_item(fn["returns"]),
                 "try signature")
-        return f'Result<{fn["returns"]}, Failure>'
+        return f'Result<{fn["returns"]}, {error}>'
+    if op == "result.failureIs":
+        require(len(args) == 2 and isinstance(args[1], str) and args[1] in failures.NAMES, "failure pattern")
+        source = read(args[0])
+        require(is_result(source) and failures.valid(error_type(source)), "failure receiver")
+        return "bool"
     if op in JSON_OPS:
         inputs, output = JSON_OPS[op]
         require(list(map(read, args)) == inputs, "JSON arguments")

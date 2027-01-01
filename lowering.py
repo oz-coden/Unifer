@@ -2,6 +2,7 @@
 from fractions import Fraction
 from ir_conversions import adapt_callback, convert, move, pack
 import numeric
+from failure_types import FailurePattern
 from diagnostics import Unsupported
 from type_model import Applied, Nominal, Product, Signature, typename
 import ir_types
@@ -99,9 +100,10 @@ class Lower:
             if ins.op == "try" and id(ins.data) in self.vm.plans:
                 names.update(self.free_names(self.vm.plans[id(ins.data)]))
             if ins.op == "match":
-                for _, slots, _, body in ins.data:
-                    if id(body) in self.vm.plans:
-                        names.update(self.free_names(self.vm.plans[id(body)]) - set(slots))
+                for _, slots, guard, body in ins.data:
+                    for expr in (guard, body):
+                        if id(expr) in self.vm.plans:
+                            names.update(self.free_names(self.vm.plans[id(expr)]) - set(slots))
             if ins.op == "closure":
                 params, body = ins.data
                 nested = self.vm.plans.get(id(body))
@@ -299,33 +301,43 @@ class Lower:
                       "Err": (ir_types.error_type(typ), "result.errValue")}
         else:
             self.reject("expected Option or Result")
-        cases = {tag: (slots, body) for tag, slots, _, body in arms}
-        if len(arms) != 2 or any(a[2] for a in arms) or set(cases) != set(tags):
-            self.reject(f"expected unguarded {tags[0]} and {tags[1]} arms")
-
-        def emit_arm(tag):
+        # The checker proves coverage using only unguarded arms. The last
+        # such arm is the fallback for every path that gets this far.
+        last = max(i for i, arm in enumerate(arms) if arm[2] is None)
+        exits = []
+        for i, (tag, slots, guard, body) in enumerate(arms):
             saved = self.locals.copy()
-            slots, body = cases[tag]
-            if slots and slots[0] != "_":
+            skip = []
+            special = slots and isinstance(slots[0], FailurePattern)
+            if tag != "_" and i != last:
+                cond = self.reg("bool")
+                if special:
+                    self.code.append(["result.failureIs", cond, src, slots[0].name])
+                else:
+                    self.code.append([test, cond, src])
+                skip.append(["if_false" if special or tag == tags[0] else "if_true", None, cond])
+                self.code.append(skip[-1])
+            if slots and not special and slots[0] != "_":
                 item, op = fields[tag]
                 value = self.reg(item)
                 self.code.append([op, value, src])
                 self.locals[slots[0]] = value
+            if guard is not None:
+                cond = self.expression(self.vm.plans[id(guard)])
+                skip.append(["if_false", None, cond])
+                self.code.append(skip[-1])
             reg = self.expression(self.vm.plans[id(body)])
             self.locals = saved
             if dest is not None:
                 move(self, dest, reg)
-
-        cond = self.reg("bool")
-        self.code.append([test, cond, src])
-        branch = ["if_false", None, cond]
-        self.code.append(branch)
-        emit_arm(tags[0])
-        jump = ["jump", None]
-        self.code.append(jump)
-        branch[1] = len(self.code)
-        emit_arm(tags[1])
-        jump[1] = len(self.code)
+            if not skip:
+                break
+            exits.append(["jump", None])
+            self.code.append(exits[-1])
+            for branch in skip:
+                branch[1] = len(self.code)
+        for jump in exits:
+            jump[1] = len(self.code)
 
     def expression(self, plan):
         constants = {}
@@ -445,7 +457,8 @@ class Lower:
                 self.code.append([op, target, regs[inputs[0]]])
             elif self.typed and op == "try":
                 idx, closed = self.callback(("closure", ((), data)), [])
-                self.code.append(["attempt", target, idx, *closed])
+                error = ir_types.error_type(self.types[target])
+                self.code.append(["attempt", target, idx, error, *closed])
             elif self.typed and op == "match":
                 self.case_match(regs[inputs[0]], data, target)
             elif self.typed and op == "tuple":

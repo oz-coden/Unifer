@@ -1,5 +1,7 @@
 """ES2020 helpers and expressions for the Web IR. Type annotations are optional."""
 import re
+import json
+import failure_types as failures
 
 from typed_ops import CALLBACKS
 
@@ -128,8 +130,7 @@ function quoteText(s/*: string*/) {
   return out + q;
 }
 /*type Failure = string;*/
-const faultNames = new Set(["PreconditionViolation", "PostconditionViolation", "InvariantViolation",
-    "ConstraintViolation", "DivisionByZero", "Overflow", "IndexOutOfBounds", "DomainError", "FormatError", "PermissionDenied", "NetworkError", "AssertionError"]);
+const faultNames = new Set(FAILURE_NAMES);
 function failure(e/*: unknown*/)/*: Failure*/ {
   if (e instanceof Error && faultNames.has(e.message)) return e.message;
   throw e;
@@ -148,7 +149,7 @@ function errValue/*<T,E>*/(v/*: Result<T,E>*/)/*: E*/ {
 function mapResult/*<T,U,E>*/(v/*: Result<T,E>*/, f/*: (x:T) => U*/)/*: Result<U,E>*/ {
   return v.tag === "Ok" ? ok(f(v.value)) : v;
 }
-function bindResult/*<T,U,E>*/(v/*: Result<T,E>*/, f/*: (x:T) => Result<U,E>*/)/*: Result<U,E>*/ {
+function bindResult/*<T,U,E,F>*/(v/*: Result<T,E>*/, f/*: (x:T) => Result<U,F>*/)/*: Result<U,E | F>*/ {
   return v.tag === "Ok" ? f(v.value) : v;
 }
 function mapError/*<T,E,F>*/(v/*: Result<T,E>*/, f/*: (x:E) => F*/)/*: Result<T,F>*/ {
@@ -509,6 +510,7 @@ function inputValue(v/*: unknown*/, shape/*: Shape*/)/*: unknown*/ {
     if ((kind === "Sequence" || kind === "Stream") && v && typeof v === "object"
         && pipelines.get(v)?.key === JSON.stringify(shape)) return v;
     /*CLASS_INPUT*/
+    if (kind === "Failures" && typeof v === "string" && args.includes(v)) return v;
     if (kind === "Result" && v && typeof v === "object" && "tag" in v && "value" in v) {
       if (v.tag === "Ok") return ok(inputValue(v.value, args[0]));
       if (v.tag === "Err") return err(inputValue(v.value, args[1]));
@@ -737,6 +739,7 @@ def helpers(typed, classes=False, *, public=True, library=False, precision=34, o
     if "intText" in ops:
         numbers += web_numeric.integer_parser()
     source = (CLASS_HELPERS if classes else "") + numbers + HELPERS + web_std.HELPERS
+    source = source.replace("FAILURE_NAMES", json.dumps(sorted(failures.LEAVES)))
     if not public:
         source = source.replace("export function formatValue", "function formatValue")
     # A standalone library exposes no makeNumber factory. Reconstruct a number

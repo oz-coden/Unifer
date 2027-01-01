@@ -6,6 +6,31 @@ Unifer は、不変な値とクラスによるカプセル化を組み合わせ�
 
 Python 3.10 以上を使用します。通常の実行と型検査には外部パッケージは不要です。npm を使う例の実行には Node.js と依存パッケージを使用します。リポジトリ直下で実行してください。Windows では python3 を py に置き換えられます。
 
+## 0.53.0 の変更点
+
+**`try` が捕捉する失敗を型で確認できます。** [配列から除数を選ぶ例](examples/effects/failures.uf)では、添字が範囲外の場合と、選んだ値が 0 の場合を区別します。
+
+```java
+int divideAt(int i) = 12 // [3, 0][i];
+
+String describe(int i) = match (try divideAt(i)) {
+    Ok(n) => $"value = {n}",
+    Err(DivisionByZero) => "zero divisor",
+    Err(IndexOutOfBounds) => "invalid index"
+};
+```
+
+`try divideAt(i)` の型は `Result<int, DivisionByZero | IndexOutOfBounds>` です。最後の枝を削除すると、実行前に `missing Err(IndexOutOfBounds)` と報告します。例のファイルでは同じ型を `compute` の戻り値として明示し、別の関数で分岐します。
+
+```sh
+python3 unifer.py examples/effects/failures.uf
+python3 unifer.py --explain-effects examples/effects/failures.uf
+```
+
+REPL で `:type try (1f32 / 0f32)` を入力すると、式を実行せずに `Result<f32, DivisionByZero | Overflow>` を確認できます。失敗の種類が確定する場合、生成する TypeScript と npm ライブラリの型宣言にも文字列リテラルの和型が残ります。
+
+[失敗型の規則](docs/language.md#try-の結果型と網羅性)では、上位の型による一括処理、ガード、失敗のない式、従来のコードからの移行を説明します。
+
 ## 0.52.0 の変更点
 
 **効果の発生元を追跡できます。** [コールバックの例](examples/effects/callback.uf)では、同じ関数でゼロ除算を処理しても、渡す関数によって出力の有無が変わります。
@@ -709,11 +734,11 @@ Option<rat> divide(int x, int y) {
 - `new Box(42)` はコンストラクタの引数から `Box<int>` を推論します。`new Box<Option<rat>>(None)` のように型引数を明示することもできます。型引数はフィールド、メソッド、with、match の束縛に反映されます。
 - `Some(3)` は `Option<int>` です。None や Err のようにケースの値だけで型が決まらない場合は、`Option<int> x = None;` や `Err<int, String>("error")` のように指定できます。
 - `orElse` は Some と Ok では中の値、None と Err では引数を返します。引数は先に評価されます。
-- 試作版の try は失敗型を Failure にまとめます。失敗の和型の推論と入れ子のパターンは未対応です。型引数は静的検査に使用し、実行時には保持しません。
+- `try` が返す失敗をまとめて扱うときは、`Result<T, Failure>` に代入するか、`Err(e)` または `Err(_)` で受け取れます。個別に処理するときは `auto` または失敗型を列挙した型注釈を使います。
 
 ### enum と match の実行範囲
 
-`python3 unifer.py examples/delivery.uf` は pending と UF-42 を順に出力します。引数のないケースは値、データ付きケースは構築関数です。単純な束縛、破棄記号、ガード、既定の枝に対応し、選択した枝だけを評価します。ケース名はファイル内で一意にします。入れ子のパターンとリテラルによる分解は未対応です。
+`python3 unifer.py examples/delivery.uf` は pending と UF-42 を順に出力します。引数のないケースは値、データ付きケースは構築関数です。単純な束縛、破棄記号、ガード、既定の枝に対応し、選択した枝だけを評価します。ケース名はファイル内で一意にします。`Err(MathError)` のような失敗型の照合に対応します。一般の入れ子パターンとリテラルによる分解は未対応です。
 
 対象の列挙型を推論できる match では、main の前に分岐の網羅性を調べます。それ以外の match では対象値を評価した時点で検査します。ガード付きの枝だけでは、そのケース全体を処理したことにはなりません。
 

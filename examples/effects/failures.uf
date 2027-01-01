@@ -1,0 +1,15 @@
+int divideAt(int i) = 12 // [3, 0][i];
+
+Result<int, DivisionByZero | IndexOutOfBounds> compute(int i) = try divideAt(i);
+
+String describe(int i) = match (compute(i)) {
+    Ok(n) => $"value = {n}",
+    Err(DivisionByZero) => "zero divisor",
+    Err(IndexOutOfBounds) => "invalid index"
+};
+
+void main() {
+    println(describe(0));
+    println(describe(1));
+    println(describe(2));
+}

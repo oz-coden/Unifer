@@ -3,6 +3,7 @@
 None means that the prototype cannot yet infer the type. It never denotes void.
 """
 import standard_values as std
+import failure_types as failures
 import re
 
 from grammar.parser import Node
@@ -28,6 +29,8 @@ class Checker:
         # Call sites are keyed by syntax node identity, not by identifier spelling.
         self.calls = {}
         self.expr_types = {}
+        self.try_sites = {}
+        self.try_types = None
         self.step_types = {}
         self.suffix_types = {}
         self.tuple_indices = set()
@@ -96,6 +99,8 @@ class Checker:
     def fits(self, want, got):
         if want is None or got is None:
             return True
+        if failures.is_failure(want) and failures.is_failure(got):
+            return failures.accepts(want, got)
         if isinstance(want, Applied) and isinstance(got, Applied):
             return (want.name == got.name and (want.length is None or want.length == got.length)
                     and self.fits(want.item, got.item))
@@ -110,6 +115,10 @@ class Checker:
             return projected is not None and self.fits(want, projected)
         if isinstance(want, Nominal) and isinstance(got, Nominal):
             # A case such as None carries no evidence about the missing type.
+            if (want.name == got.name == "Result" and failures.is_failure(want.args[1])
+                    and failures.is_failure(got.args[1])):
+                return (self.fits(want.args[0], got.args[0]) and self.fits(got.args[0], want.args[0])
+                        and self.fits(want.args[1], got.args[1]))
             return (want.name == got.name and len(want.args) == len(got.args)
                     and all(self.fits(a, b) and self.fits(b, a) for a, b in zip(want.args, got.args)))
         if isinstance(want, Signature) and isinstance(got, Signature):
@@ -217,6 +226,13 @@ class Checker:
     def join(self, node, left, right):
         if left is None or right is None:
             return None
+        if failures.is_failure(left) and failures.is_failure(right):
+            return failures.union(left, right)
+        if (isinstance(left, Nominal) and isinstance(right, Nominal)
+                and left.name == right.name == "Result"
+                and all(failures.is_failure(t.args[1]) for t in (left, right))):
+            error = failures.union(left.args[1], right.args[1])
+            left, right = (Nominal("Result", (t.args[0], error)) for t in (left, right))
         if isinstance(left, Applied) and isinstance(right, Applied) and left.name == right.name == "array":
             length = left.length if left.length == right.length else None
             item = left.item if right.item is None else right.item if left.item is None else self.join(node, left.item, right.item)
@@ -257,9 +273,12 @@ class Checker:
 
     def check_type_uses(self, node, scope=frozenset(), parent=None):
         if params := node.get("typeParams"):
+            if conflicts := failures.TYPES.intersection(params.parts[1:-1:2]):
+                self.fail(params, f"reserved failure type {min(conflicts)}")
             scope = scope.union(params.parts[1:-1:2])
         if node.kind == "type" and len(node.parts) > 1:
-            self.fail(node, "union types are not implemented")
+            self.vm.offset = node.offset
+            typename(node)
         if node.kind == "namedType":
             name = node.parts[0]
             args = node.all("typeArg")
@@ -271,7 +290,7 @@ class Checker:
                     typ = typename(arg.get("type"))
                     if not arg.get("type") or typ is None:
                         self.fail(node, f"unsupported type argument to {name}")
-                    if (isinstance(typ, str) and typ not in self.variables and typ not in scope
+                    if (isinstance(typ, str) and not failures.is_failure(typ) and typ not in self.variables and typ not in scope
                             and typ not in self.vm.aliases and typ not in NUMERIC
                             and typ not in ("String", "bool", "Failure", "Self", "Json", "Random", *std.CONSTRUCTORS)):
                         self.fail(arg, f"unknown type argument {typ}")
@@ -284,7 +303,7 @@ class Checker:
                     self.fail(node, "Comparable requires a type argument")
             elif args:
                 self.fail(node, f"unknown generic type {name}")
-            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | {"String", "bool", "Failure", "Range", "Json", "Random", *std.CONSTRUCTORS}:
+            elif name not in scope and name not in self.vm.aliases and name not in NUMERIC | failures.TYPES | {"String", "bool", "Range", "Json", "Random", *std.CONSTRUCTORS}:
                 self.fail(node, f"unknown type {name}")
         for part in node.parts:
             if isinstance(part, Node):
@@ -297,7 +316,7 @@ class Checker:
                 name = d.parts[1]
                 params = d.get("typeParams")
                 keys = tuple(params.parts[1:-1:2]) if params else ()
-                if name in ("Range", "Random", "Json", "Sequence", "Stream", *std.CONSTRUCTORS) or name in self.variables or len(keys) != len(set(keys)):
+                if name in failures.TYPES or name in ("Range", "Random", "Json", "Sequence", "Stream", *std.CONSTRUCTORS) or name in self.variables or len(keys) != len(set(keys)):
                     self.fail(d, f"duplicate type or type parameter in {name}")
                 self.variables[name] = keys
             for v in d.all("variant"):
@@ -755,6 +774,8 @@ class Checker:
             self.fail(node, "constructor delegation and new(...) require complete arguments")
         target = decl
         ctors = self.vm.objects.constructors[name]
+        if len(ctors) > 1 and self.pending_overload(node, args):
+            return self.instance(name, dict(zip(self.variables[name], explicit)))
         if ctors:
             from overloads import choose, inputs
             target = ctors[0] if len(ctors) == 1 else choose(self, node, name, ctors, args, explicit)
@@ -1078,12 +1099,24 @@ class Checker:
             return inputs[0]
         return Applied("array", sig.output, seq.length)
 
+    def pending_overload(self, node, args):
+        # Neither source order nor a broad Failure overload should decide a
+        # call whose argument is still waiting on its own effect summary.
+        if any(isinstance(t, Nominal) and t.name == "Result" and t.args[1] is failures.PENDING
+               for _, (_, t) in args):
+            self.calls[id(node)] = (failures.PENDING, args)
+            return True
+        return False
+
     def overloaded(self, node, key, args, env, explicit=()):
         self.accessible(node, key)
         from overloads import choose
         if self.pending_lambda and any(expr is not None and t is None for _, (expr, t) in args):
             self.calls[id(node)] = (None, args)
             return None
+        if self.pending_overload(node, args):
+            returns = {typename(fn.get("type")) for fn in self.vm.groups[key]}
+            return returns.pop() if len(returns) == 1 else None
         fn = choose(self, node, key, self.vm.groups[key], args, explicit)
         if fn is None:
             # choose() has verified that all remaining overloads agree on fixed inputs.
@@ -1114,6 +1147,8 @@ class Checker:
             self.require(expr, "bool", out)
             if is_result:
                 other, got = args[1][1]
+                if failures.is_failure(error) and failures.is_failure(got):
+                    return Nominal("Result", (primary, failures.union(error, got)))
                 self.require(other, error, got)
                 error = got if error is None else callable_origins(error, got, merge=True)
                 return Nominal("Result", (primary, error))
@@ -1125,6 +1160,8 @@ class Checker:
                 self.fail(expr, f"flatMap requires a {receiver.name} result")
             if is_result:
                 got = out.args[1]
+                if failures.is_failure(error) and failures.is_failure(got):
+                    return Nominal("Result", (out.args[0], failures.union(error, got)))
                 if not self.fits(got, error) or not self.fits(error, got):
                     self.fail(expr, "flatMap error types must match")
                 error = got if error is None else callable_origins(error, got, merge=True)
@@ -1256,6 +1293,8 @@ class Checker:
             group = self.classes[base(receiver)].methods[key]
             selected = None
             if len(group) > 1:
+                if self.pending_overload(node, args):
+                    return None
                 if self.pending_lambda and any(e is not None and t is None for _, (e, t) in args):
                     return None
                 bindings = {id(f): self.owner_bindings(receiver, owner) for owner, _, f in group.values()}
@@ -1515,7 +1554,9 @@ class Checker:
     def match(self, node, env):
         subject = self.infer(node.get("expr"), env)
         if base(subject) in self.vm.enums:
-            self.vm.check_arms(node, base(subject))
+            error = subject.args[1] if base(subject) == "Result" else None
+            self.vm.checked.match_types[id(node)] = subject
+            self.vm.check_arms(node, base(subject), error)
         elif subject is not None:
             self.fail(node, "match currently requires an enum value")
         mapping = self.bindings(subject)
@@ -1525,7 +1566,8 @@ class Checker:
             local = env.copy()
             items = self.cases.get(pattern.parts[0], [])
             for slot, typ in zip(pattern.all("pattern"), items):
-                local[slot.parts[0]] = substitute(typ, mapping)
+                if id(slot) not in self.vm.checked.failure_patterns:
+                    local[slot.parts[0]] = substitute(typ, mapping)
             if guard := arm.get("conditional"):
                 self.require(guard, "bool", self.infer(guard, local))
             results.append(self.infer(arm.get("expr"), local))
@@ -1560,7 +1602,7 @@ class Checker:
             if None in types:
                 self.fail(node, "expected type argument")
             for typ in types:
-                if (isinstance(typ, str) and typ not in NUMERIC | {"String", "bool", "Failure", "Json", "Random", *std.CONSTRUCTORS} | self.generic
+                if (isinstance(typ, str) and not failures.is_failure(typ) and typ not in NUMERIC | {"String", "bool", "Json", "Random", *std.CONSTRUCTORS} | self.generic
                         and typ not in self.classes and typ not in self.vm.enums and typ not in self.vm.aliases):
                     self.fail(node, "unknown type argument " + typ)
             args = self.arguments(node.get("arguments"), env)
@@ -1653,7 +1695,9 @@ class Checker:
                 self.task_effects[id(node)] = {"Npm"}
                 return typ.item
             if p[0] == "try":
-                return Nominal("Result", (typ, "Failure"))
+                self.try_sites[id(node)] = node
+                error = failures.PENDING if self.try_types is None else self.try_types.get(id(node), "Failure")
+                return Nominal("Result", (typ, error))
             if p[0] in ("await", "spawn"):
                 if not isinstance(typ, Applied) or typ.name not in ("Task", "Running"):
                     self.fail(node, f"{p[0]} expects a task, got {typ}")

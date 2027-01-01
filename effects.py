@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 
 import standard_values as std
+import failure_types as failures
 from fractions import Fraction
 from numeric import literal
 from valueops import FILES
@@ -78,6 +79,7 @@ class Effects:
         self.formals = {}
         self.implementations = defaultdict(list)
         self.checking = False
+        self.caught_types = None
         self.defaults = set()
 
     def register(self, name, fn):
@@ -90,7 +92,7 @@ class Effects:
         for ancestor in self.lineage(fn):
             self.implementations[id(ancestor)].append(key)
 
-    def run(self):
+    def solve(self):
         for name, group in self.vm.groups.items():
             for fn in group:
                 self.register(overload_label(fn) if len(group) > 1 else name, fn)
@@ -117,6 +119,27 @@ class Effects:
                     queued.add(caller)
                     pending.append(caller)
         self.current = None
+
+    def infer_try_types(self):
+        """Read each operand after recursive summaries have reached a fixed point."""
+        self.caught_types = {}
+        for fn in self.entries.values():
+            self.function(fn)
+            # A declaration may be called later with different arguments.
+            # Its default's type cannot depend on which calls we saw today.
+            for param in parameters(fn):
+                if default := param.get("expr"):
+                    self.visit(default, set())
+        # A global, REPL entry, unused default or uncalled lambda may have no
+        # enclosing invocation. Start without any caller's nonzero facts.
+        for key, node in self.types.try_sites.items():
+            if key not in self.caught_types:
+                self.visit(node, set())
+        result, self.caught_types = self.caught_types, None
+        return result
+
+    def run(self):
+        self.solve()
         self.reports = {key: flow.report(self.formals[key]) for key, flow in self.flows.items()}
         self.summaries = {key: {name for name, _ in report.escaping} for key, report in self.reports.items()}
         self.checking = True
@@ -238,6 +261,9 @@ class Effects:
         target, args = self.types.calls.get(id(node), (None, []))
         site = site or node
         effects = Flow()
+        if target is failures.PENDING:
+            effects.add(failures.PENDING, site, "unresolved overload")
+            return effects
         if id(node) in self.types.callbacks:
             restricted = self.types.restricted_callbacks.get(id(node))
             if restricted and restricted[1] not in ("parallelMap", "parallelFilter"):
@@ -402,7 +428,13 @@ class Effects:
         if k in ("lambda", "function", "type"):
             return Flow()
         if k == "prefix" and p[0] == "try":
-            return self.visit(p[1], facts).guarded((Step(node.offset, "try"),))
+            operand = self.visit(p[1], facts)
+            if self.caught_types is not None and id(node) in self.types.try_sites:
+                # Protected paths already belong to a nested try. They do not
+                # enlarge the outer error type, including after substitution.
+                old = self.caught_types.get(id(node), "Never")
+                self.caught_types[id(node)] = failures.union(old, failures.from_effects(operand.direct))
+            return operand.guarded((Step(node.offset, "try"),))
         if k == "block":
             effects = Flow()
             local = facts.copy()
@@ -437,7 +469,8 @@ class Effects:
         if k == "arm":
             facts = facts.copy()
             for slot in node.get("pattern").all("pattern"):
-                facts.difference_update({slot.parts[0], f"int({slot.parts[0]})"})
+                if id(slot) not in self.vm.checked.failure_patterns:
+                    facts.difference_update({slot.parts[0], f"int({slot.parts[0]})"})
         effects = Flow()
         for child in p:
             if isinstance(child, Node):

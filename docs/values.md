@@ -38,7 +38,7 @@ int score(String text) =
 | 操作 | Option | Result |
 | --- | --- | --- |
 | `map(f)` | Some の値を変換 | Ok の値を変換 |
-| `flatMap(f)` | f が返す Option をそのまま返す | f が返す Result をそのまま返す。エラー型は共通 |
+| `flatMap(f)` | f が返す Option をそのまま返す | Ok の場合に f を実行。組み込みの失敗型は和を取り、それ以外のエラー型は共通 |
 | `filter(p)` | 条件を満たさない場合は None | `filter(p, error)` で条件を満たさない場合は Err(error) |
 | `mapError(f)` | 対象外 | Err の値を変換 |
 | 状態の判定 | `isSome()`、`isNone()` | `isOk()`、`isErr()` |

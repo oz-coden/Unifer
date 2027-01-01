@@ -5,13 +5,14 @@ from copy import deepcopy
 from grammar.parser import Node
 from diagnostics import Fault, Unsupported
 from numeric import NUMERIC
+import failure_types as failures
 from diagnostics import StaticError
 from type_model import typename
 
 
 def expand_aliases(root, entry=None):
     aliases = {}
-    reserved = NUMERIC | {"bool", "String", "Array", "Range", "Json", "Random", "Sequence", "Stream", *std.CONSTRUCTORS, "Map", "Set", "Task", "Running", "Failure", "Self"}
+    reserved = NUMERIC | failures.TYPES | {"bool", "String", "Array", "Range", "Json", "Random", "Sequence", "Stream", *std.CONSTRUCTORS, "Map", "Set", "Task", "Running", "Self"}
     for decl in root.parts:
         item = decl.parts[-1]
         if item.kind in ("classDecl", "enumDecl"):
@@ -43,10 +44,14 @@ def expand_aliases(root, entry=None):
                 if named.all("typeArg"):
                     raise StaticError(f"alias {name} takes no type arguments")
                 target = aliases[name]
-                if len(target.parts) != 1:
-                    raise StaticError("union aliases are not implemented")
                 expand(target, path + (name,))
-                node.parts = deepcopy(target.get("simpleType").parts)
+                if len(target.parts) == 1:
+                    node.parts = deepcopy(target.get("simpleType").parts)
+                else:
+                    # Preserve the whole failure union when it appears as
+                    # one alternative of a larger (possibly aliased) type.
+                    typename(target)
+                    node.parts = [deepcopy(target)]
                 return
         for child in node.parts:
             if isinstance(child, Node):
@@ -55,7 +60,7 @@ def expand_aliases(root, entry=None):
     for name, target in aliases.items():
         expand(target, (name,))
         typ = typename(target)
-        if typ is None or isinstance(typ, str) and typ not in reserved:
+        if typ is None or isinstance(typ, str) and typ not in reserved and not failures.valid(typ):
             raise StaticError(f"unsupported or unknown alias target for {name}")
     expand(root)
     if entry:
@@ -94,7 +99,8 @@ def prepare_constants(vm, root, entry=None):
                 env.pop(node.parts[3], None)
             if node.kind == "arm":
                 for slot in node.get("pattern").all("pattern"):
-                    env.pop(slot.parts[0], None)
+                    if id(slot) not in vm.checked.failure_patterns:
+                        env.pop(slot.parts[0], None)
         for child in node.parts:
             if isinstance(child, Node):
                 visit(child, env)

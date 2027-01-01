@@ -369,9 +369,13 @@ u.last("猫🐾");                  // "🐾"
 
 [得点の例](../examples/web_scores.uf)で parseJson、toJson、Result の分岐を試せます。生成モジュールは JSON の整数を bigint として読み、整数と小数を区別します。重複キー、対応のないサロゲート、構文エラーは `Err(InvalidJson)` になります。Json は get、at、asArray、asString、asBool、asInt、isNull に対応します。小数部を持つ値を asInt で取得すると None を返します。asRat は対象外です。
 
-Result はエラー型が String または Failure の場合に対応します。成功型にはスカラー値、Json、基本型の配列、クラスやタプルなどを使えます。isOk、isErr、map、flatMap、String を返す mapError、orElse、ガードなしの Ok と Err による match に対応します。toJson は int、bool、String、Json、これらの一次元配列、基本型の二次元配列、Web で扱える文字列キーの Map が対象です。
+Result はエラー型が String、組み込みの失敗型、その和型、Never の場合に対応します。成功型にはスカラー値、Json、基本型の配列、クラス、タプル、入れ子の Result などを使えます。isOk、isErr、map、flatMap、mapError、orElse に対応します。match は Ok と Err、失敗型、ガード、既定の枝を上から順に処理します。toJson は int、bool、String、Json、これらの一次元配列、基本型の二次元配列、Web で扱える文字列キーの Map が対象です。
 
 `try expr` は検査済みの式を内部関数に変換し、成功した値を Ok、ゼロ除算、範囲外アクセス、制約違反などの Unifer の失敗を Err として返します。捕捉対象外の JavaScript の例外は呼び出し元に伝わります。
+
+`attempt` 命令は出力レジスタ、内部関数番号、失敗型、キャプチャするレジスタを順に持ちます。失敗型のない旧形式は `Failure` として読み込みます。`result.failureIs` は Result レジスタの Err が指定した失敗型に属するかを判定します。これらの型付き命令を含む新しい出力には 0.53.0 以降の変換器が必要です。
+
+[失敗型の例](../examples/effects/failures.uf)の `compute` は TypeScript で `Result<bigint, "DivisionByZero" | "IndexOutOfBounds">` を返します。`Never` は `never` になります。具体的な型を指定した公開引数の Err に別の失敗名を渡すと、JavaScript からの呼び出しでも TypeError になります。
 
 
 Web 向けの直接変換と `--emit-web-ir-json` は `unifer.web/1` を使用します。スカラー IR と命令の検証を共有し、Web 固有の型、メソッドの引数、コールバックの署名も検査します。functions の先頭 public 個が公開関数です。後続の関数にはラムダ本体を格納し、外側のスコープから参照する値を通常の引数に続けて渡します。C99 向けには従来どおり `--emit-ir-json` で `unifer.scalar/1` を生成してください。

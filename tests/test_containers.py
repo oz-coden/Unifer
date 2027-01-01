@@ -102,7 +102,8 @@ class Containers(unittest.TestCase):
 
     def test_exhaustive(self):
         self.reject(main('println(match (Some(2)) { Some(v) => v });'), 'missing None')
-        self.reject(main('println(match (try 1) { Ok(v) => v });'), 'missing Err')
+        self.assertEqual(output(main('println(match (try 1) { Ok(v) => v });')), ["1"])
+        self.reject(main('println(match (try (1 // 0)) { Ok(v) => v });'), 'missing Err')
         self.reject(main('println(match (Some(1)) { Ok(v) => v, _ => 0 });'), 'unknown Option')
         self.reject(main('println(match (try 1) { Ok(v) => v, Err(_) => false });'), 'incompatible')
 

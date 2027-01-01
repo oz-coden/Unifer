@@ -82,12 +82,6 @@ class Session:
             root = Node("program", declarations.copy(), 0)
             extra = None if declaration else entry
             checker = vm.resolve(root, extra, interactive=True)
-            if not declaration:
-                checker.check_type_uses(entry)
-                if expr:
-                    typ = checker.infer(expr, checker.globals)
-                else:
-                    checker.block(Node("block", [entry], 0), checker.globals.copy(), "void")
             analysis = vm.analyze(root, checker, extra)
             vm.globals.update(self.values)
             if declaration and not binding:
@@ -95,7 +89,7 @@ class Session:
                 return
             effects = analysis.visit(binding or entry, set())
             if query == ":type":
-                return str(typ) if typ is not None else "?"
+                return str(checker.entry_type) if checker.entry_type is not None else "?"
             if query == ":effects":
                 return "{" + ", ".join(sorted(effects)) + "}"
             vm.require_host(effects, entry.offset)

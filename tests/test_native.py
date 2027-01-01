@@ -75,10 +75,27 @@ class Execution(unittest.TestCase):
 
     def test_samples(self):
         for name in ("arrays", "battle", "containers", "effects", "generics", "loops", "numbers",
-                     "queries", "web_counts", "web_text", "wordcount", "sequence", "status", "structures", "web_inputs", "web_labels", "web/scoreboard"):
+                     "queries", "web_counts", "web_text", "wordcount", "sequence", "status", "structures", "web_inputs", "web_labels",
+                     "web/scoreboard", "effects/failures"):
             with self.subTest(name=name):
                 path = EXAMPLES / (name + ".uf")
                 self.compare(Machine.from_file(path), Machine.from_file(path, engine="ast"))
+
+    def test_nested_failure_dispatch(self):
+        source = """int read(int i) = match (try (try (12 // [4,0][i]))) {
+    Ok(inner) => match (inner) {
+        Err(MathError) if i == 1 => -1,
+        Err(IndexOutOfBounds) => -2,
+        Ok(n) => n,
+        Err(_) => -3
+    }
+};
+void main() {
+    println(read(0));
+    println(read(1));
+    println(read(2));
+}"""
+        self.compare(Machine(source), Machine(source, engine="ast"))
 
     def test_callback_with_caught_failure(self):
         source = """int noisy(int n) {

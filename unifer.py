@@ -12,7 +12,7 @@ import npm_bridge
 import numeric
 from objects import Instance, Method, Objects, Super
 from runtime_calls import bound_call, builtin_call
-from runtime_values import (BoundCall, Closure, Composition, Function, HOLE, LocalFunction,
+from runtime_values import (checked_arm, select_arm, BoundCall, Closure, Composition, Function, HOLE, LocalFunction,
                             Returned, TailCall, binary, boolean, display, equal, literal, spread, unary, unescape)
 import standard_values as std
 from taskhost import Task, TaskScope, fixture_host, https_host
@@ -149,26 +149,15 @@ class Machine:
         with TaskScope(self.fetch_text) as self.tasks:
             self.call(Function("main"), [])
 
-    def check_arms(self, node, name):
-        frontend.check_arms(self, node, name)
+    def check_arms(self, node, name, error=None):
+        frontend.check_arms(self, node, name, error)
 
     def match_expr(self, node, env):
         value = self.expr(node.get("expr"), env)
-        if not isinstance(value, Case):
-            raise Unsupported("match currently requires an enum value")
-        self.check_arms(node, value.enum)
-        for arm in node.all("arm"):
-            pattern = arm.get("pattern")
-            if pattern.parts[0] not in ("_", value.tag):
-                continue
-            local = env.copy()
-            for key, field in zip(pattern.all("pattern"), value.fields):
-                if key.parts[0] != "_":
-                    local[key.parts[0]] = field
-            guard = arm.get("conditional")
-            if not guard or boolean(self.expr(guard, local)):
-                return self.expr(arm.get("expr"), local)
-        raise Unsupported("no matching case")
+        if isinstance(value, Case) and id(node) not in self.checked.match_types:
+            self.check_arms(node, value.enum)
+        arms = (checked_arm(self, arm) for arm in node.all("arm"))
+        return select_arm(self, value, arms, env, node.offset)
 
     @staticmethod
     def bind_args(name, names, args):

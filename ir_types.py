@@ -1,5 +1,6 @@
 """Type descriptors and structural relations for the shared serialized IR."""
 import re
+import failure_types as failures
 
 import ir_library
 import ir_numeric
@@ -102,12 +103,24 @@ NUMBERS = ir_numeric.KINDS
 
 
 def result_item(t):
-    return t == "Range" or t in RESULT_ITEMS + NUMBERS + ir_library.VALUES or class_item(t) or product(t)
+    return (t == "Range" or t in RESULT_ITEMS + NUMBERS + ir_library.VALUES
+            or failures.valid(t) or class_item(t) or product(t) or is_result(t))
 
 
 def is_result(t):
-    return (isinstance(t, str) and t.startswith("Result<") and t.endswith((", String>", ", Failure>"))
-            and result_item(primary(t)))
+    if not isinstance(t, str) or not t.startswith("Result<"):
+        return False
+    # Peel nested attempts iteratively. Limit the depth of emitted JS schemas.
+    for _ in range(64):
+        if not t.endswith(">") or ", " not in t:
+            return False
+        error = error_type(t)
+        if error != "String" and not failures.valid(error):
+            return False
+        t = primary(t)
+        if not t.startswith("Result<"):
+            return result_item(t)
+    return False
 
 
 def primary(t):
@@ -138,7 +151,7 @@ def memo(t):
 
 
 def valid(t):
-    return isinstance(t, str) and "@" not in t and (is_result(t) or t in NUMBERS + ir_library.VALUES + ir_library.TASKS or t in ("None", "Range", "Json", "Failure") or t in ITEMS + SETS + MAPS or product(t) or array(t)
+    return isinstance(t, str) and "@" not in t and (is_result(t) or t in NUMBERS + ir_library.VALUES + ir_library.TASKS or t in ("None", "Range", "Json") or failures.valid(t) or t in ITEMS + SETS + MAPS or product(t) or array(t)
             or option(t) or lazy(t) or memo(t))
 
 
@@ -156,6 +169,8 @@ def schema(t, kinds=None):
         return "UTask" if t.startswith("Task") else "URunning"
     if t in ("None", "Json", "Failure") + NUMBERS:
         return t
+    if failures.valid(t):
+        return ["Failures", *failures.runtime_names(t)]
     if t in ITEMS:
         return {"int": "bigint", "bool": "boolean", "String": "string"}[t]
     if product(t):
@@ -196,4 +211,8 @@ def comparable(a, b):
 
 
 def accepts(want, got):
+    if is_result(want) and is_result(got) and primary(want) == primary(got):
+        want, got = error_type(want), error_type(got)
+    if failures.valid(want) and failures.valid(got):
+        return failures.accepts(want, got)
     return got == "None" and option(want)

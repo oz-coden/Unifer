@@ -6,7 +6,7 @@ from ir_opt import optimize
 from ownership import Summary, Transfer, collection_edits, result_site, summarize, transfers
 from type_model import base, typename, unwrap
 from diagnostics import Fault, Unsupported
-from runtime_values import (Closure, Function, HOLE, LocalFunction, Returned, binary,
+from runtime_values import (checked_arm, select_arm, Closure, Function, HOLE, LocalFunction, Returned, binary,
                             boolean, display, literal, spread, unary, unescape)
 from valueops import Case, TupleValue
 
@@ -246,20 +246,6 @@ class Plan:
             yield f"  {pc:03}  {prefix}{op} {' '.join(operands)}"
 
 
-def select_arm(vm, subject, arms, env, offset):
-    vm.offset = offset
-    if not isinstance(subject, Case):
-        raise Unsupported("match currently requires an enum value")
-    for tag, slots, guard, body in arms:
-        if tag not in ("_", subject.tag):
-            continue
-        local = env.copy()
-        local.update((key, field) for key, field in zip(slots, subject.fields) if key != "_")
-        if guard is None or boolean(vm.expr(guard, local)):
-            return vm.expr(body, local)
-    raise Unsupported("no matching case")
-
-
 class Builder:
     def __init__(self, checker):
         self.checker = checker
@@ -384,9 +370,7 @@ class Builder:
         if k == "matchExpr" and base(self.checker.expr_types.get(id(node.get("expr")))) in self.vm.enums:
             arms = []
             for arm in node.all("arm"):
-                pattern = arm.get("pattern")
-                slots = tuple(x.parts[0] for x in pattern.all("pattern"))
-                arms.append((pattern.parts[0], slots, arm.get("conditional"), arm.get("expr")))
+                arms.append(checked_arm(self.vm, arm))
                 self.bridges.append(arm)
             return self.emit("match", node, typ, (self.lower(node.get("expr")),), tuple(arms))
         if k == "creation":
